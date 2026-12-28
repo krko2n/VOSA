@@ -1,0 +1,117 @@
+{
+ "qwen4-35b": {
+  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+  "files": {
+   "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": {
+    "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "size": 24719106144,
+    "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"
+   },
+   "mmproj-F16.gguf": {
+    "path": "mmproj-F16.gguf",
+    "size": 899283200,
+    "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+   },
+   "Qwen4-35B-A3B-engram-Q5_1.gguf_file": {
+    "path": "engram/Qwen4-35B-A3B-engram-Q5_1.gguf_file",
+    "size": 15360344256,
+    "sha256": "00cb6246372f4365b26eeda2fbda9c73f3a4292477e856be90e61aaf5759d0ae"
+   },
+   "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": {
+    "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+    "size": 11520258240,
+    "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+   }
+  }
+ },
+ "ornith-9b": {
+  "repo": "OBLITERATUS/Ornith-1.5-9B-OBLITERATED",
+  "files": {
+   "Ornith-1.5-9B-OBLITERATED-Q8_0.gguf": {
+    "path": "Ornith-1.5-9B-OBLITERATED-Q8_0.gguf",
+    "size": 9786060064,
+    "sha256": "e632573df9285acbceac28293ca19d95ffdbd108c05f39d54604d7f97ea4330c"
+   },
+   "mmproj-Ornith-1.5-9B-bf16.gguf": {
+    "path": "mmproj-Ornith-1.5-9B-bf16.gguf",
+    "size": 921704384,
+    "sha256": "77c83186b512033e2a283b4542943e9349570b588128ae3c6343d752c41acf70"
+   }
+  }
+ },
+ "coder-next": {
+  "repo": "unsloth/Qwen3-Coder-Next-GGUF",
+  "files": {
+   "Qwen3-Coder-Next-UD-Q4_K_XL.gguf": {
+    "path": "Qwen3-Coder-Next-UD-Q4_K_XL.gguf",
+    "size": 49608478720,
+    "sha256": "4bb93f0a0221ef4ff963ca9094df629c8dfdfabc3b4fdd85c1a2e4c0624fce36"
+   }
+  }
+ },
+ "inkling-2": {
+  "repo": "pfftdammitchris/inkling-2-mini-uncensored-ad-q6k-gguf",
+  "files": {
+   "Inkling-2-Mini-Uncensored-AD-Q6_K.gguf": {
+    "path": "Inkling-2-Mini-Uncensored-AD-Q6_K.gguf",
+    "size": 23870638048,
+    "sha256": "5443f77c622a7e7f349a9cf33b3c7b9d620df43d5b8d7b8da8350de09bd34855"
+   },
+   "mmproj-Inkling-2-Mini-Uncensored-F16.gguf": {
+    "path": "mmproj-Inkling-2-Mini-Uncensored-F16.gguf",
+    "size": 639348448,
+    "sha256": "5a72e0b6e2bef13c3f455f4edb85df0c752b92ff76ab46af879eae088163efe6"
+   }
+  }
+ },
+ "qwen4-35b-uncensored": {
+  "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+  "files": {
+   "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf": {
+    "path": "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf",
+    "size": 28292243744,
+    "sha256": "59f5ab174851114b90f556ecd40520cbaa04dd2053b5c89bf5bdc78f9cff57bc"
+   },
+   "mmproj-Qwen4-35B-A3B-F16.gguf": {
+    "path": "mmproj-Qwen4-35B-A3B-F16.gguf",
+    "size": 899283104,
+    "sha256": "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855"
+   },
+   "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf": {
+    "path": "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf",
+    "size": 15360344256,
+    "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+   }
+  }
+ },
+ "coder-next-abliterated": {
+  "repo": "bartowski/huihui-ai_Qwen3-Coder-Next-abliterated-GGUF",
+  "files": {
+   "huihui-ai_Qwen3-Coder-Next-abliterated-Q4_K_M.gguf": {
+    "path": "huihui-ai_Qwen3-Coder-Next-abliterated-Q4_K_M.gguf",
+    "size": 48556632000,
+    "sha256": "8e2dc7bbc8d65b0a2ea8c86586bf71e457c2171f59d726117e13b19dbede305d"
+   }
+  }
+ },
+ "qwen4-small": {
+  "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+  "files": {
+   "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf": {
+    "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    "size": 15537914144,
+    "sha256": "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033"
+   }
+  }
+ },
+ "qwen4-abl-small": {
+  "repo": "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF",
+  "files": {
+   "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf": {
+    "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf",
+    "size": 15537914144,
+    "sha256": "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3"
+   }
+  }
+ }
+}

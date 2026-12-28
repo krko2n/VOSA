@@ -1,0 +1,97 @@
+// Small helpers: DOM, server calls, live events, shared state.
+import { listen, calm, EASE } from './smooth.js';
+export const S = { chats: [], projects: [], models: [], slots: {}, mem: {}, view: 'home', mode: 'chat', chat: null, msgs: [], tree: null, changes: [], term: {}, draft: {}, files: [] };
+export const actions = {};  // home screen chips; a chip shows only when its action exists
+const listeners = {};
+export const on = (k, f) => (listeners[k] ??= []).push(f);
+export const fire = (k, d) => (listeners[k] || []).forEach(f => f(d));
+
+export function h(tag, props, ...kids) {
+  const [name, ...cls] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (cls.length) el.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false && !k.startsWith('aria-') && k !== 'data-open') continue;
+    if (k.startsWith('on')) listen(el, k.slice(2), v);
+    else if (k === 'class') el.className += ' ' + v;
+    else if (k === 'style' || k === 'title' || k.includes('-') || k === 'role') el.setAttribute(k, v);
+    else { el[k] = v; if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'hidden') (el._p ??= {})[k] = v; }
+  }
+  for (const x of kids.flat(9)) if (x != null && x !== false) el.append(x.nodeType ? x : String(x));
+  return el;
+}
+export function icon(name, size = '') {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('class', 'i ' + size); s.setAttribute('aria-hidden', 'true');
+  const u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + name); s.append(u);
+  return s;
+}
+let open = 0;
+/** When every answer that a new page waits for has arrived (or after 0.6 s). */
+export const settled = async () => { const t = Date.now(); do await new Promise(r => setTimeout(r, 16)); while (open && Date.now() - t < 600); await new Promise(r => setTimeout(r)); };
+export async function get(path, q) {
+  open++; let r; try { r = await fetch('/api/' + path + (q ? '?' + new URLSearchParams(q) : '')); } finally { open--; }
+  const d = await r.json().catch(() => ({ error: 'VOSA did not answer.' }));
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+export async function post(path, body) {
+  const r = await fetch('/api/' + path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) });
+  const d = await r.json().catch(() => ({ error: 'VOSA did not answer.' }));
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+const leave = (el, ms = 140) => { if (calm() || !el.isConnected) return el.remove(); el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: EASE, fill: 'forwards' }).onfinish = () => el.remove(); };
+export function toast(text, bad, act) {
+  document.querySelector('.toast')?.remove(); if (S.test) (S.toasts ??= []).push(text);  // a failed self-test tells what was shown
+  const t = h('div.toast', { class: bad ? 'bad' : '', role: 'status' }, text, act && h('button.btn', { onclick: () => { t.remove(); act[1](); } }, act[0]));
+  document.getElementById('float').append(t);
+  setTimeout(() => leave(t), bad || act ? 8000 : 3000);
+}
+export const guardErr = f => async (...a) => { try { return await f(...a); } catch (e) { toast(e.message, true); } };
+export function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => { const m = JSON.parse(e.data); fire(m.type, m.data); };
+  ws.onopen = () => fire('online');
+  ws.onclose = () => setTimeout(connect, 1500);
+}
+export function when(t) {
+  const d = new Date(t * 1000), now = new Date(), days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 7) return d.toLocaleDateString('en-GB', { weekday: 'short' });
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+export const K = n => n >= 1048576 ? Math.round(n / 104857.6) / 10 + 'M' : Math.round(n / 1024) + 'K';
+export const gb = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0).replace('.0', '');
+export const model = id => S.models.find(m => m.id === id);
+
+// Pop-up menu next to a button. Closes on Escape, on a click elsewhere and on a choice.
+export function pop(anchor, content, width) {
+  closePop();
+  const p = h('div.pop', { role: 'menu', style: width ? `width:${width}px` : '' }, content);
+  document.getElementById('float').append(p);
+  const a = anchor.getBoundingClientRect(), b = p.getBoundingClientRect();
+  p.style.left = Math.max(8, Math.min(a.left, innerWidth - b.width - 8)) + 'px';
+  const below = a.bottom + 6 + b.height < innerHeight - 8;
+  p.style.top = (below ? a.bottom + 6 : Math.max(8, a.top - b.height - 6)) + 'px';
+  p.anchor = anchor;
+  setTimeout(() => document.addEventListener('pointerdown', outside));
+  (p.querySelector('.opt, input, button') || p).focus?.();
+  return p;
+}
+const outside = e => { const p = document.querySelector('.pop'); if (p && !p.contains(e.target)) closePop(); };
+export function closePop() { document.querySelectorAll('#float .pop').forEach(p => { p.anchor?.focus?.({ focusVisible: false }); p.remove(); }); document.removeEventListener('pointerdown', outside); }
+export function opt(ic, label, small, props = {}) {
+  const { on: sel, tag, cls, run } = props;
+  return h('button.opt', { role: 'menuitem', class: (sel ? 'on ' : '') + (cls || ''), onclick: () => { closePop(); run?.(); } }, ic && icon(ic, 'sm'),
+    h('div', {}, label, tag && h('span.tag2', {}, tag), small && h('small', {}, small)), sel && h('span.tick', {}, icon('check', 'sm')));
+}
+export function dialog(title, body, acts) {
+  const d = h('div.dlg', { role: 'dialog', 'aria-label': title }, h('div', {}, h('h3', {}, title), body,
+    h('div.acts', {}, h('button.btn', { onclick: () => d.remove() }, 'Cancel'), acts.map(a => h('button.btn', { class: a.cls || 'primary', onclick: guardErr(async () => { if (await a.run() !== false) d.remove(); }) }, a.label)))));
+  document.getElementById('float').append(d);
+  d.querySelector('input,textarea,button')?.focus();
+  return d;
+}
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.querySelector('#float .pop')) closePop(); else document.querySelector('.dlg')?.remove(); } });

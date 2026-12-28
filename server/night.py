@@ -1,0 +1,149 @@
+"""Night job: one long job while nobody is there. No time limit and higher limits for everything, the PC stays awake,
+every permission is given before the start; what was not allowed is left out and listed for the morning, never allowed by itself."""
+import ctypes
+import re
+import threading
+import time
+
+import guard
+
+STEPS = 1000            # instead of 60
+COMMAND = 3 * 3600      # seconds one command may take, instead of 10 minutes
+LOADING = 3600          # seconds a model may load, instead of 15 minutes
+PATIENCE = 24           # so many times longer until something counts as stuck; then the night helps itself, because nobody can click
+CRASHES, RESTARTS = 5, 3
+OFFER = ("files", "commands", "delete", "install", "web")
+NEED = {"files": "changing files", "commands": "running commands", "delete": "deleting files", "install": "installing packages", "web": "using the internet"}
+LOCAL = re.compile(r"^(https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)|file:|about:|$)", re.I)
+
+
+class Awake:
+    """Keeps Windows from going to sleep while a job runs. The screen may still turn off."""
+
+    def __init__(self):
+        self.end, self.held = threading.Event(), threading.Event()
+        threading.Thread(target=self._hold, daemon=True).start()
+        self.held.wait(5)
+
+    def _hold(self):
+        state = ctypes.windll.kernel32.SetThreadExecutionState
+        state.argtypes, state.restype = [ctypes.c_uint], ctypes.c_uint
+        state(0x80000001)  # continuous, system required; it belongs to this thread and ends with it
+        self.held.set()
+        self.end.wait()
+        state(0x80000000)
+
+    def close(self):
+        self.end.set()
+
+
+class Night:
+    def __init__(self, agent, chat, turn, allow):
+        self.agent, self.chat, self.turn = agent, chat, turn
+        self.allow = {x for x in allow if x in OFFER}
+        self.skipped, self.decided, self.restarts, self.t0 = [], [], 0, time.time()
+        self.awake, self.old, agent.models.patience = Awake(), agent.models.patience, LOADING
+        turn.add(type="note", text="Night job. No time limit, and the PC stays awake. Allowed: " + (", ".join(NEED[x] for x in OFFER if x in self.allow) or "only reading") +
+                                   ". Everything else is left out and listed at the end.")
+
+    # ---------- permissions ----------
+    def may(self, action, d, value=None):
+        """(allowed, reason): only what was ticked before the start."""
+        kind, module, c = d["kind"], d["module"], d.get("class")
+        look = kind in ("read", "look") or c == "read"
+        if d["protected"]:
+            return False, d["why"] or "This touches something protected."
+        if d.get("secret"):
+            return False, "This file holds secrets."
+        if value == "block":
+            return False, "This is switched off in Settings, Permissions."
+        if kind == "send":
+            return False, "This sends something in your name."
+        if module == "desktop":
+            return False, "A night job does not use the mouse and the windows of this PC."
+        if module in ("web", "browser"):
+            need = "commands" if module == "browser" and LOCAL.match(action.get("url") or "") else "web"
+        elif look:
+            return True, ""
+        elif d["outside"]:
+            return False, "This is outside the project folder."
+        elif module == "commands":
+            if c in ("danger", "system"):
+                return False, "This command can destroy data or change Windows."
+            need = {"install": "install", "network": "web", "delete": "delete"}.get(c, "commands")
+        elif module == "files":
+            need = "delete" if kind == "delete" else "files"
+        elif module == "generate":
+            need = "files"
+        else:
+            return False, "This was not offered for the night."
+        return (True, "") if need in self.allow else (False, f"{NEED[need].capitalize()} was not allowed for this night job.")
+
+    async def permit(self, action, d, title, body, mono):
+        """The same three values as Agent.permit, without ever asking."""
+        mode, value = self.agent.mode_for(self.chat), self.agent.db.get(f"perm.{self.chat['mode']}.{guard.row(d)}")
+        ok, why = self.may(action, d, value)
+        if ok and mode == "auto" and guard.decide_for(mode, value, d)[0] == "check":  # Auto's own safety check still has its say
+            verdict, why = await self.agent.safety_check(self.chat, action, d)
+            ok = verdict == "allow"
+        if ok:
+            return True, "", False
+        self.skip(title, mono or body, why)
+        return False, (f"Not done: {why} This is a night job and nobody can be asked. Leave this part out, do everything else, and do not look for another way around it. "
+                       "It is on the list for the morning."), False
+
+    def skip(self, title, what, why):
+        same = next((x for x in self.skipped if (x["title"], x["what"]) == (title, what)), None)
+        if same:
+            same["times"] += 1
+            return
+        self.skipped.append({"title": title, "what": what, "why": why, "times": 1})
+        self.turn.add(type="step", icon="shield", text=f"Left out for the morning: {why}", detail=what, status="blocked")
+
+    def question(self, color, title, body, mono, options):
+        """Nobody can answer. A red question is a no; a decision takes the recommended choice and is listed."""
+        if color == "red":
+            self.skip(title, mono or body, "This needs your yes.")
+            return next((o["id"] for o in options or [] if o["id"] in ("deny", "no", "cancel")), None)
+        main = next((o for o in options or [] if o.get("main")), (options or [None])[0])
+        if main:
+            self.decided.append({"title": title, "answer": main["label"]})
+            self.turn.add(type="step", icon="check", kind="decided", text=f"Chose: {main['label']}", detail=f"{title}\n{body}".strip(), status="done")
+        return main and main["id"]
+
+    # ---------- when something hangs ----------
+    async def stuck(self, beat, why):
+        """Nobody can click the card: a silent command is stopped, a model that does nothing is started again, at most three times."""
+        beat.last = beat.moved = time.time()
+        if beat.phase == "command":
+            self.turn.add(type="note", text=f"{why} The night job stopped it and goes on.")
+            await self.agent.sandbox.call("stop", target=self.agent.commands.get(self.chat["id"]))
+            return
+        self.restarts += 1
+        if self.restarts > RESTARTS:
+            self.turn.add(type="note", text=f"{why} It was already started again {RESTARTS} times, so the night job ends here.")
+            await self.agent.stop(self.chat["id"])
+            return
+        beat.restart = True
+        s = self.agent.models.slots["main"]
+        if s.proc and s.proc.poll() is None:
+            s.proc.kill()
+
+    # ---------- the end ----------
+    def close(self, state):
+        """The report for the morning, whatever the end was."""
+        self.awake.close()
+        self.agent.models.patience = self.old
+        steps = [b for b in self.turn.blocks if b["type"] == "step"]
+        runs = [b for b in steps if b.get("kind") == "command"]
+        tests = next((b["good"] for b in reversed(runs) if b.get("good")), None)
+        files = {x["path"] for x in self.agent.db.q("select path from changes where chat=? and turn=?", self.chat["id"], self.turn.mid)} | {b["path"] for b in steps if b.get("path") and b.get("kind") in ("create", "edit", "delete")}
+        self.turn.add(type="night", state="stopped" if self.turn.stopped else state, start=self.t0, end=time.time(), steps=len(steps), commands=len(runs), files=len(files), tests=tests,
+                      restarts=self.restarts, skipped=self.skipped, decided=self.decided)
+
+
+def begin(agent, chat, turn):
+    """A night job, when the last message asks for one."""
+    last = next((m for m in reversed(agent.db.messages(chat["id"])) if m["role"] == "user"), None)
+    b = next((b for b in (last or {}).get("blocks", []) if b["type"] == "night"), None)
+    return Night(agent, chat, turn, b["allow"]) if b else None

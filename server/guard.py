@@ -1,0 +1,274 @@
+"""The safety guard. Every action of every agent passes decide() before it happens. It runs outside the model, so no
+prompt can switch a question off. Result: allow, ask (red card, work waits) or block."""
+import os
+import re
+from pathlib import Path
+from urllib.parse import urlparse
+
+from paths import OUTPUT, SYSTEM_DRIVE
+
+MODES = ("auto", "manual", "accept", "plan", "yolo")
+# rows of the permission table in Settings; each can follow the chat's mode or have its own value, separately in Chat and Code
+MODULES = ("read", "edit", "delete", "commands", "install", "browser", "desktop", "web", "memory", "google", "discord", "spotify", "github", "generate")
+CONNECTORS = ("google", "discord", "spotify", "github")
+VALUES = ("mode", "allow", "project", "ask", "auto", "block")
+
+GOOGLE_LOGIN = re.compile(r"(^|\.)accounts\.google\.|(^|\.)myaccount\.google\.|google\.[a-z.]+/(accounts|signin|ServiceLogin)", re.I)
+BANK_HOST = re.compile(r"(^|[.\-])(csob|kb|mojebanka|csas|george|moneta|airbank|fio|rb|raiffeisen|unicredit(bank)?|mbank|creditas|"
+                       r"equabank|ing|revolut|wise|n26|paypal|partnersbanka|trinitybank|bankofamerica|chase|hsbc|barclays|santander)\.", re.I)
+BANK_WORD = re.compile(r"internet.?banking|internetov\w* bankovnictv|online.?bank|bankovn[ i\u00ed]+ ?identit|\bbank ?id\b|"
+                       r"p[r\u0159]ihl[a\u00e1][s\u0161]en[i\u00ed] do bank", re.I)
+PAY = re.compile(r"checkout|pay(ment|gate|\.google)|/pay\b|platba|platebn|pokladna|objednat a zaplatit|zaplatit|gopay|comgate|"
+                 r"stripe\.com|place (your )?order|buy now|card number|[c\u010d][i\u00ed]slo karty|\bcvv\b|\bcvc\b|\biban\b", re.I)
+# words on the page itself: only what stands where money is really paid, because every shop page mentions its checkout
+PAY_TEXT = re.compile(r"card number|expiry date|security code|\bcvv\b|\bcvc\b|[c\u010d][i\u00ed]slo karty|platnost karty|objednat a zaplatit|zaplatit kartou|"
+                      r"place (your )?order|pay now|confirm (the )?payment|potvrdit platbu", re.I)
+SECRET_FILE = re.compile(r"api ?keys?\b.*\.txt$|\.pem$|\.pfx$|id_rsa|id_ed25519|\.kdbx$|credentials|login data$|cookies$|\.env$", re.I)
+
+INSTALL = re.compile(r"\b(npm|pnpm|yarn|bun)(\.cmd)?\s+(i|install|ci|add|create|init)\b|\bnpx\b|\bpip3?(\.exe)?\s+(install|download)|"
+                     r"-m\s+pip\s+(install|download)|\buv\s+(add|pip|sync|tool)|\b(winget|choco|scoop)\s+(install|upgrade)|"
+                     r"\bcargo\s+(install|add)|\bdotnet\s+(add|tool|workload)|\bmsiexec\b|\bgo\s+(get|install)|\bInstall-(Module|Package)", re.I)
+# changes to Windows itself: these count as the C: drive on the protected list
+# these names count where a program is started (at the start of a command, or in a call like system("...")), not as words of a text: .format(), "file format"
+SYSTEM = re.compile(r"(^|[&|;(\n]\s*|\b(sudo|start|call|then|do|else|xargs|exec|cmd(\.exe)?\s+/\w+)\s+|\b(system|run|call|check_\w+|popen|exec\w*|spawn\w*)\(\s*[\[\"'f\s]*)[\"']?([\w:.%~-]*[\\/])*"
+                    r"(format|diskpart|bcdedit|vssadmin|wbadmin|dism|sfc|bootrec|takeown|setx|schtasks|netsh|wevtutil|fsutil|mountvol)(\.(exe|com))?\b(?!\s*[.=(])|"
+                    r"\breg(\.exe)?\s+(add|delete|import|copy|restore|load)|\bsc(\.exe)?\s+(create|delete|config|stop)|\bnet\s+(user|localgroup|stop|share)|"
+                    r"(Set|New|Remove)-(ItemProperty|Service|ScheduledTask|LocalUser|NetFirewall\w*)|Register-ScheduledTask|HK(LM|CU|CR):|"
+                    r"Set-MpPreference|Clear-Disk|Format-Volume|\bshutdown\b|Stop-Computer|Restart-Computer", re.I)
+DANGER = re.compile(r"\b(del|erase)\b[^&|]*\s/[sq]\b|\b(rd|rmdir)\b[^&|]*\s/s\b|\brm\s+(-\w*[rf]\w*|--recursive|--force)|"
+                    r"Remove-Item[^;|]*-(r|recurse|force)\b|git\s+push\b[^&|]*(--force|-f\b)|git\s+(reset\s+--hard|clean\s+-\w*[fdx])|"
+                    r"-e(nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{24,}|\b(iex|Invoke-Expression)\b|DownloadString|\bcertutil\b.*-urlcache|"
+                    r"\btaskkill\b|Stop-Process|\bcipher\s+/w|\bicacls\b|\bcacls\b|\brunas\b|-Verb\s+RunAs|\bmshta\b|\bregsvr32\b|\brundll32\b|"
+                    r"\bcurl\b[^|&]*\|\s*(sh|bash|cmd|powershell|python)|:\(\)\s*\{|"
+                    # the same in the words of bash: deleting without rm, running what was decoded or built from text, ending programs
+                    r"\bfind\b[^|;&\n]*\s-(delete|exec(dir)?|ok(dir)?|fprintf?|fls)\b|\bxargs\b[^|;&\n]*\s(rm|unlink|shred|mv)\b|\b(shred|truncate|mkfs\S*|pkill|killall)\b|"
+                    r"\bdd\s+\w+=|\beval\b|\|\s*(sudo\s+)?(ba|da|z)?sh\b|\b(ba|da|z)?sh\s+<\(|\brg\b[^|;&\n]*\s--pre\b|\bgit\b[^|;&\n]*\s--output\b", re.I)
+DELETE = re.compile(r"(^|[&|;(\n`{]\s*|\b(then|do|else|xargs|sudo|command|exec)\s+)(del|erase|rd|rmdir|rm|unlink|ri|Remove-Item)\b", re.I)
+READONLY = re.compile(r"^\s*(dir|ls|type|cat|more|tree|where|whoami|ver|hostname|date /t|time /t|echo|cd|pwd|findstr|find|rg|fc|sort|"
+                      r"head|tail|wc|e?grep|stat|du|df|uname|basename|dirname|realpath|diff|cut|nl|true|test|"
+                      r"Get-(ChildItem|Content|Item|Date|Location|Command)|Select-String|Test-Path|"
+                      r"git\s+(status|log|diff|show|branch|remote -v|ls-files|rev-parse|blame)|"
+                      r"(python|py|node|npm|git|dotnet|tsc|gcc|cargo|go)(\.exe|\.cmd)?\s+(--version|-V|-v|version))\b[^&|;<>`$\n]*$", re.I)
+HARMLESS = re.compile(r"^\s*(((python|py)(\.exe)?\s+(-[uBI]\s+)*(-m\s+(unittest|pytest|compileall|json\.tool|doctest)\b|[\w .\\/\-\"]+\.py\b))|"
+                      r"node(\.exe)?\s+(--test\b|[\w.\\/\-]+\.(js|mjs|cjs|ts)\b)|pytest\b|(npm|pnpm|yarn)(\.cmd)?\s+(test|t|start|run\s+[\w:\-]+)\b|"
+                      r"git\s+(add|commit|init|switch|checkout -b|stash|tag)\b|tsc\b|dotnet\s+(build|test|run)|cargo\s+(build|test|run|check)|"
+                      r"go\s+(build|test|run|vet)|mkdir\b|md\b|copy\b|xcopy\b|move\b|ren\b|cp\b|mv\b|touch\b)[^&|;<>`$\n]*$", re.I)
+NETWORK = re.compile(r"\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|Start-BitsTransfer|bitsadmin|ftp|scp|ssh|git\s+(push|clone|fetch|pull))\b", re.I)
+SYS_PATH = re.compile(r"(?<![A-Za-z])" + re.escape(SYSTEM_DRIVE[0]) + r":[\\/]|%(windir|systemroot|programfiles\S*|systemdrive|public|allusersprofile|"
+                      r"programdata)%|\$env:(windir|systemroot|programfiles|systemdrive|programdata)|\\\\\?\\|\\\\\.\\|"
+                      r"\$\{?(windir|systemroot|programfiles\w*|systemdrive|programdata|allusersprofile|public)\b", re.I)
+ANY_PATH = re.compile(r"(?<![A-Za-z])([A-Za-z]):[\\/][^\"'<>|&;\s]*|\"([A-Za-z]:[\\/][^\"]*)\"")
+
+
+# written for the Windows command line: its own words at the start of a command, and %NAME%. Everything else runs in bash, which the models know best; for_bash turns paths with backslashes round.
+CMD = re.compile(r"(^|[&|(]\s*)(dir|type|del|erase|copy|xcopy|robocopy|move|ren|rename|rd|md|start|setlocal|set\s+[^-\s]|if\s+(not\s+)?(exist|errorlevel|\")|for\s+(/\w\s+)?%|"
+                 r"findstr|cls|ver|where|title|chcp|call|ping\s+-n|cd\s+/d|rmdir\s+/|cmd(\.exe)?\s+/)(?![\w-])", re.I)
+CMD_NAME = re.compile(r"%[A-Z_][A-Z0-9_]+%|%(path|temp|tmp|cd|errorlevel|username|userprofile|windir|appdata|localappdata|date|time|random)%")
+BASH_ONLY = re.compile(r"\bfor\s+\w+\s+in\b|\$\(|\$\?|;\s*(do|then|fi|done)\b|\[\[\s")
+QUOTED = re.compile(r"""(?P<end>"(?:[A-Za-z]:|\.{1,2})\\[^"$`\n]*\\"(?=[\s;&|)]|$))|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+WIN_PATH = re.compile(r"(?<![\w\\/$}])(?:[A-Za-z]:|\.{1,2}|~|[\w.-]+)(?:\\[\w.*-]+)+\\?|(?<![\w\\/])[A-Za-z]:\\(?=\s|$)")
+MSYS_PATH = re.compile(r"(?<![\w/.\-:~$}\\*?\]])(?:/cygdrive|/proc/cygdrive)?/([A-Za-z])(?=/|[\s\"';|&)>]|$)")
+
+
+def shell_for(cmd):
+    """Which shell a command is written for: bash or cmd. What stands between quotes (a path with backslashes, code) says nothing about it."""
+    if "<<" in cmd:
+        return "bash"
+    bare = QUOTED.sub("Q", cmd)
+    return "cmd" if CMD_NAME.search(re.sub(r"'[^']*'", "Q", cmd)) or (CMD.search(bare) and not BASH_ONLY.search(bare)) else "bash"
+
+
+def for_bash(cmd):
+    """A command for bash with Windows habits in it: .\\src\\a.py becomes ./src/a.py, "E:\\AI\\" becomes "E:/AI/", >nul becomes >/dev/null. Texts between quotes and after <<EOF stay as they are."""
+    cut = cmd.find("\n", cmd.find("<<")) if "<<" in cmd else len(cmd)
+    cut = len(cmd) if cut < 0 else cut
+    out, at = [], 0
+
+    def turn(t):
+        return re.sub(r">\s*nul\b(?!\.)", ">/dev/null", WIN_PATH.sub(lambda m: m[0].replace("\\", "/"), t), flags=re.I)
+    for m in QUOTED.finditer(cmd, 0, cut):
+        out += [turn(cmd[at:m.start()]), m[0].replace("\\", "/") if m["end"] else m[0]]
+        at = m.end()
+    return "".join(out) + turn(cmd[at:cut]) + cmd[cut:]
+
+
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n\s*\2[ \t]*(?=\n|$)", re.S)
+
+
+def without_texts(cmd):
+    """(what the shell runs, code for python or node, whether a text is only written to a file). A text between <<'EOF' and EOF is not a list of commands."""
+    code = []
+
+    def take(m):
+        first = cmd[:m.start()].rsplit("\n", 1)[-1]
+        if re.match(r"(.*[&|;]\s*)?(cat|tee)\b[^|;&]*$", first) and (m[1] or not re.search(r"\$\(|`", m[4])) and not re.search(r"\|\s*\S", m[3]):
+            return "<<" + m[2] + m[3]  # the content of a file, like in write_file
+        if re.search(r"\b(python|py|node)(\.exe)?\b[^|;&]*$", first):
+            code.append(m[4])
+            return "<<" + m[2] + m[3]
+        return m[0]
+    return HEREDOC.sub(take, cmd), "\n".join(code)
+
+
+def plain(cmd):
+    """The command as the rules read it: /c/Windows is C:/Windows, and output that is thrown away does not count as writing."""
+    if shell_for(cmd) == "bash":
+        cmd = MSYS_PATH.sub(lambda m: f"{m[1]}:" + ("" if cmd[m.end():m.end() + 1] == "/" else "/"), cmd)
+    return re.sub(r"\s*\d?>{1,2}\s*(/dev/null|nul\b|&\d)|\s*&>\s*/dev/null", "", cmd, flags=re.I)
+
+
+def norm(p, base=None):
+    p = os.path.expandvars(str(p)).strip().strip('"')
+    p = Path(p) if os.path.isabs(p) else Path(base or OUTPUT) / p
+    return Path(os.path.realpath(p))  # follows links, so a link cannot lead out of the project
+
+
+def inside(p, folder):
+    if not folder:
+        return False
+    a, b = str(p).lower(), str(Path(os.path.realpath(folder))).lower().rstrip("\\")
+    return a == b or a.startswith(b + "\\")
+
+
+def url_risk(url, title="", text=""):
+    """Which protected thing a web page or window is, or None."""
+    host = urlparse(url if "//" in url else "//" + url).netloc.lower() if url else ""
+    bare = f"{host}{urlparse(url).path if '//' in url else ''}"
+    if GOOGLE_LOGIN.search(bare) or re.search(r"(sign in|p[r\u0159]ihl[a\u00e1][s\u0161]\S*)\W.*google (account|\u00fa[c\u010d]et)|google accounts", title, re.I):
+        return "google"
+    if BANK_HOST.search("." + host) or BANK_WORD.search(f"{bare} {title}") or BANK_WORD.search(text[:4000]):
+        return "bank"
+    if PAY.search(f"{bare} {title}") or PAY_TEXT.search(text[:20000]):
+        return "payment"
+    return None
+
+
+PROTECTED_NAMES = {"c-drive": "the C: drive", "google": "your Google account", "bank": "banking", "payment": "a payment"}
+
+
+def classify_command(cmd):
+    cmd, code = without_texts(plain(cmd))
+    if SYSTEM.search(cmd) or SYSTEM.search(code):
+        return "system"
+    if DANGER.search(cmd) or DANGER.search(code):
+        return "danger"
+    if code:  # what it does is up to the code: never counted as reading only
+        return "network" if NETWORK.search(cmd) else "unknown"
+    if INSTALL.search(cmd):
+        return "install"
+    if DELETE.search(cmd):
+        return "delete"
+    if READONLY.match(cmd):
+        return "read"
+    if NETWORK.search(cmd):
+        return "network"
+    if HARMLESS.match(cmd):
+        return "harmless"
+    parts = [x for x in re.split(r"&&|\|\||[|;\n]", cmd) if x.strip()]  # a chain is as harmless as its parts; a bar inside quotes makes a part unknown, never allowed
+    if len(parts) > 1 and all(READONLY.match(x) or HARMLESS.match(x) for x in parts):
+        return "read" if all(READONLY.match(x) for x in parts) else "harmless"
+    return "unknown"
+
+
+def describe(action, project):
+    """Facts about an action that the rules need: its kind, whether it leaves the project, and what is protected."""
+    kind, module = action["kind"], action["module"]
+    out = {"kind": kind, "module": module, "outside": False, "protected": None, "why": ""}
+    if module == "files":
+        paths = [norm(p, project) for p in action["paths"]]
+        out["paths"] = [str(p) for p in paths]
+        out["outside"] = any(not inside(p, project) for p in paths)
+        if kind != "read" and any(p.drive.upper() == SYSTEM_DRIVE for p in paths):
+            out["protected"], out["why"] = "c-drive", "It would change something on the C: drive."
+        out["secret"] = any(SECRET_FILE.search(p.name) for p in paths)
+    elif module == "commands":
+        out["class"] = c = classify_command(action["command"])
+        cmd, code = without_texts(plain(action["command"]))
+        cmd += "\n" + code
+        if c == "system":
+            out["protected"], out["why"] = "c-drive", "It would change Windows itself."
+        elif c != "read" and SYS_PATH.search(cmd):
+            out["protected"], out["why"] = "c-drive", "It names a place on the C: drive."
+        found = [m[2] or m[0] for m in ANY_PATH.finditer(cmd)]
+        out["outside"] = c != "read" and (any(not inside(norm(p), project) for p in found) or
+                                          bool(re.search(r"(^|[\s\"'=])(\.\.|~|\$\{?(HOME|USERPROFILE)\}?)([\\/]|\s|$)", cmd)))
+        out["secret"] = bool(re.search(r"api ?keys?[^\s]*\.txt|(^|[\s/\\\"'=@])\.env\b|id_rsa|id_ed25519|\.(pem|pfx|kdbx)\b|\.git-credentials|login data", cmd, re.I))
+    elif module in ("browser", "desktop"):
+        out["protected"] = url_risk(action.get("url", ""), action.get("title", ""), action.get("text", "")) if kind != "look" else None
+        if module == "desktop" and not out["protected"] and kind != "look" and \
+                re.search(r"^" + SYSTEM_DRIVE[0] + r":\\(windows|program files|programdata)?", action.get("title", ""), re.I):
+            out["protected"] = "c-drive"
+        if out["protected"]:
+            out["why"] = f"This touches {PROTECTED_NAMES[out['protected']]}."
+    if action.get("payment"):
+        out["protected"], out["why"] = "payment", "This would pay for something."
+    return out
+
+
+def decide(mode, d):
+    """Rules for one described action. Returns (verdict, reason); verdict 'check' asks the small safety model (Auto only)."""
+    kind, module = d["kind"], d["module"]
+    look = kind in ("read", "look") or d.get("class") == "read"
+    if mode == "plan":
+        return ("allow", "") if look and not d.get("secret") else ("block", "Plan mode only reads. Approve the plan first.")
+    if d["protected"]:
+        return "ask", d["why"]
+    if kind == "send" and module in CONNECTORS:
+        return "ask", "This sends or changes something in your account."
+    if mode == "yolo":
+        return "allow", ""
+    if d.get("secret"):
+        return ("block", "This file holds secrets.") if mode == "auto" else ("ask", "This file holds secrets.")
+    if look:
+        return "allow", ""
+    if mode == "manual":
+        return "ask", ""
+    c = d.get("class")
+    if mode == "accept":
+        if module == "files" and not d["outside"]:
+            return "allow", ""
+        return "ask", "This is outside the project folder." if d["outside"] else ""
+    # auto: lower-risk actions run, the rest are blocked
+    if module == "files":
+        if d["outside"]:
+            return "block", "Auto mode does not change files outside the project folder."
+        return "allow", ""
+    if module == "commands":
+        if c == "danger":
+            return "block", "Auto mode does not run commands that can destroy data or take over the PC."
+        if d["outside"]:
+            return "block", "Auto mode does not run commands that reach outside the project folder."
+        return ("allow", "") if c == "harmless" else ("check", "")
+    if kind == "send":
+        return "ask", "This sends something in your name."
+    return "allow", ""
+
+
+def row(d):
+    """Which row of the permission table an action belongs to."""
+    if d["module"] == "files":
+        return "read" if d["kind"] == "read" else "delete" if d["kind"] == "delete" else "edit"
+    if d["module"] == "commands" and d.get("class") == "install":
+        return "install"
+    return d["module"]
+
+
+def decide_for(mode, value, d):
+    """The verdict with the module's own setting on top of the chat's mode. The protected list is never loosened."""
+    if value in (None, "mode") or mode == "plan":
+        return decide(mode, d)
+    if value == "block":
+        return "block", "This is switched off in Settings, Permissions."
+    if d["protected"]:
+        return "ask", d["why"]
+    if d["kind"] == "send" and d["module"] in CONNECTORS:
+        return decide("manual", d)
+    if value == "auto":
+        return decide("auto", d)
+    if d["kind"] == "send":
+        return "ask", "This sends something in your name."
+    if value == "ask":
+        return ("allow", "") if d["kind"] == "look" or d.get("class") == "read" else ("ask", "")
+    if d.get("secret"):
+        return "ask", "This file holds secrets."
+    return ("ask", "This is outside the project folder.") if d["outside"] and row(d) != "read" else ("allow", "")

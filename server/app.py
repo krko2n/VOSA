@@ -1,0 +1,564 @@
+"""VOSA's app server. Only on 127.0.0.1, and only for a caller that knows the token of this start."""
+import asyncio
+import importlib
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from aiohttp import WSMsgType, web
+
+import catalog
+import diffs
+import guard
+import hw as hwmod
+import me
+import memory as mem
+import readers
+import router
+from agent import Agent, slug
+from db import DB
+from models import LoadError, Manager
+from paths import DATA, OUTPUT, ROOT, UI
+from sandbox import Sandbox, label_low
+import tools as toolset
+
+PORT = int(os.environ.get("VOSA_PORT") or 11700)
+TOKEN = os.environ.pop("VOSA_TOKEN", "") or secrets.token_urlsafe(32)
+DRAFT = {"id": "", "mode": "chat", "folder": None, "perm": None, "project": None, "extra": {}}  # what a new chat looks like
+FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates")  # each has install(app) and adds its own routes, tools and prompt lines
+IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".opus"}
+VIDEO = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+
+
+def file_kind(name):
+    e = Path(name).suffix.lower()
+    return "image" if e in IMAGE else "audio" if e in AUDIO else "video" if e in VIDEO else "file"
+
+
+def _careful(f):
+    """A part that cannot start, for example because its program is missing or an antivirus holds it, must not keep the window closed."""
+    async def start(app):
+        try:
+            await f(app)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+    return start
+
+
+class App:
+    def __init__(self):
+        self.sockets, self.port = set(), PORT
+        self.db = DB()
+        me.load(self.db)
+        self.hw = hwmod.detect()
+        self.models = Manager(self.hw, self.emit)
+        self.sandbox = Sandbox()
+        self.agent = Agent(self.db, self.models, self.sandbox, self.emit)
+        self.web = web.Application(middlewares=[self.gate], client_max_size=2**31)
+        self.routes()
+        for name in FEATURES:
+            importlib.import_module(name).install(self)
+        self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
+        self.db.x("update chats set state='done' where state in ('working','needs you')")
+
+    # ---------- events ----------
+    def emit(self, kind, data):
+        msg = json.dumps({"type": kind, "data": data})
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # called from a worker thread
+            self.loop.call_soon_threadsafe(self._spread, msg)
+        else:
+            self._spread(msg)
+
+    def _spread(self, msg):
+        for ws in list(self.sockets):
+            if not ws.closed:
+                self.loop.create_task(self._send(ws, msg))
+
+    async def _send(self, ws, msg):
+        try:
+            await ws.send_str(msg)
+        except (ConnectionError, RuntimeError):
+            self.sockets.discard(ws)
+
+    # ---------- door ----------
+    @web.middleware
+    async def gate(self, req, handler):
+        if req.host.split(":")[0] not in ("127.0.0.1", "localhost"):  # a web page cannot reach VOSA under another name
+            return web.Response(status=403)
+        if req.path not in ("/open", "/oauth", "/ui/enter.html", "/ui/enter.js"):  # /oauth checks the state of the sign-in it belongs to
+            sent = req.cookies.get("vosa") or req.headers.get("X-Vosa", "")
+            if not secrets.compare_digest(sent.encode(), TOKEN.encode()):
+                return web.Response(status=403, text="Open VOSA with VOSA.exe.")
+            origin = req.headers.get("Origin")
+            if origin and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"):
+                return web.Response(status=403)
+        try:
+            r = await handler(req)
+        except web.HTTPException:
+            raise
+        except (KeyError, ValueError, RuntimeError, LoadError, OSError) as e:
+            return web.json_response({"error": str(e) or type(e).__name__}, status=400)
+        except Exception as e:  # a bug: say what it was instead of a bare "500"
+            import traceback
+            traceback.print_exc()
+            return web.json_response({"error": f"{type(e).__name__}: {e}"}, status=500)
+        if req.path == "/":
+            r.headers["Content-Security-Policy"] = (
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; "
+                f"frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'")
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    async def open(self, req):
+        """The window hands over the token once in a POST body; after that the cookie carries it."""
+        given = (await req.post()).get("token", "")
+        if not secrets.compare_digest(str(given).encode(), TOKEN.encode()):
+            return web.Response(status=403)
+        r = web.HTTPSeeOther("/")
+        r.set_cookie("vosa", TOKEN, httponly=True, samesite="Strict")
+        return r
+
+    # ---------- routes ----------
+    def routes(self):
+        a = self.web.router
+        a.add_post("/open", self.open)
+        a.add_get("/", lambda r: _file(UI / "index.html"))
+        a.add_get("/ws", self.ws)
+        for name in ("state", "chats", "chat", "messages", "search", "settings", "memory", "changes", "tree", "file", "raw", "projects",
+                     "limits", "library", "media", "about"):
+            a.add_get(f"/api/{name}", getattr(self, "get_" + name))
+        for name in ("chat", "send", "stop", "answer", "branch", "worktree", "settings", "memory", "review", "upload", "project", "compact", "load",
+                     "unload", "feedback", "reveal", "delete_chat", "context", "edit_file", "terminal"):
+            a.add_post(f"/api/{name}", getattr(self, "post_" + name))
+        if os.environ.get("VOSA_TEST"):  # this door does not exist outside the self-tests
+            a.add_post("/api/test_script", self.post_test_script)
+            a.add_get("/api/test_history", lambda r: _answer(self.models.history))
+            a.add_get("/api/test_prompt", self.get_test_prompt)
+        a.add_static("/ui", UI)
+        self.web.on_startup.insert(0, self.startup)
+        self.web.on_cleanup.append(self.cleanup)
+
+    async def startup(self, _):
+        self.loop = asyncio.get_running_loop()
+        for d in (ROOT / "temp").glob("tmp*"):  # the voice library leaves a copy of its DLL behind at every start
+            if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
+                shutil.rmtree(d, ignore_errors=True)
+        self.ticker = asyncio.create_task(self.tick())
+
+        if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
+            self.early = asyncio.create_task(self.preload())
+
+    async def preload(self):
+        """Load the everyday model while the user is still reading the home screen; the first words then come without the load."""
+        await asyncio.sleep(1.5)
+        mid = next((m for m in ((catalog.here(self.models.models, "qwen4-35b"), catalog.here(self.models.models, "ornith-9b")) if self.hw["ram_mb"] >= 24000 else (catalog.here(self.models.models, "ornith-9b"),)) if m in self.models.models), None)
+        used, total = await asyncio.to_thread(hwmod.gpu_memory)
+        if mid and not self.agent.tasks and not self.agent.gpu.locked() and self.models.slots["main"].proc is None and (not total or used < total // 2):  # another program may need the card
+            async with self.agent.gpu:
+                try:
+                    await self.models.ensure(mid, self.agent.default_ctx(mid))
+                    tools = toolset.for_chat("chat", self.agent.switches()) + [s for s, on, _ in self.agent.extra_tools.values() if on(DRAFT)]
+                    if not await self.models.recall(mid, self.agent.system(DRAFT), tools):  # else the instructions are read now, not at the first question
+                        await self.models.keep(mid, self.agent.system(DRAFT), tools)
+                    # a few words of practice bring the often used parts of the model from the SSD into memory
+                    await self.models.chat("main", [{"role": "system", "content": self.agent.system(DRAFT)}, {"role": "user", "content": "Name 3 rivers and 3 towns."}], tools, max_tokens=60)
+                except (LoadError, RuntimeError, OSError) as e:
+                    print("preload:", e, file=sys.stderr)
+
+    async def cleanup(self, _):
+        self.ticker.cancel()
+        if getattr(self, "early", None):
+            self.early.cancel()
+        for t in list(self.agent.tasks.values()):
+            t.cancel()
+        await self.models.close()
+        await self.sandbox.stop()
+
+    async def tick(self):
+        while True:
+            if self.sockets:
+                self.emit("memory_use", await asyncio.to_thread(hwmod.memory, self.hw))
+            await asyncio.sleep(3)
+
+    async def ws(self, req):
+        ws = web.WebSocketResponse(heartbeat=30)
+        await ws.prepare(req)
+        self.sockets.add(ws)
+        try:
+            async for m in ws:
+                if m.type == WSMsgType.ERROR:
+                    break
+        finally:
+            self.sockets.discard(ws)
+            if os.environ.get("VOSA_LAST_WINDOW") and not self.sockets:
+                self.loop.call_later(5, self.alone)
+        return ws
+
+    def alone(self):
+        """In the Edge window there is nobody else to notice that the window was closed."""
+        if not self.sockets:
+            import signal
+            signal.raise_signal(signal.SIGINT)
+
+    # ---------- reading ----------
+    async def get_state(self, req):
+        return _json({"hw": self.hw, "memory": await asyncio.to_thread(hwmod.memory, self.hw), "models": list(self.models.models.values()),
+                      "slots": self.models.status(), "busy": self.agent.gpu.locked(), "chats": self.db.q("select * from chats order by updated desc limit 400"),
+                      "projects": self.db.q("select * from projects order by name"), "switches": self.agent.switches(),
+                      "output": str(OUTPUT), "root": str(ROOT), "layout": self.db.get("layout") or {}, "speeds": self.db.get(f"speeds.{self.hw['computer']}") or {}, "visual": self.db.get("visual") or "rich",
+                      "perm": {m: self.db.get(f"perm.{m}") or d for m, d in (("chat", "auto"), ("code", "accept"))},
+                      "locked": not self.vault.open, "auto": {m: router.usual(self.agent, m) for m in ("chat", "code")}, "ctx": self.agent.default_ctx(router.usual(self.agent, "chat")) if self.models.models else 32768, "test": bool(os.environ.get("VOSA_TEST")), "cueSet": self.db.get("cues") or {}, "notes": self.db.one("select count(*) n from memory")["n"], "user": me.name})
+
+    async def get_chats(self, req):
+        return _json(self.db.q("select * from chats order by updated desc limit 400"))
+
+    async def get_chat(self, req):
+        return _json(self.db.chat(req.query["id"]))
+
+    async def get_messages(self, req):
+        return _json(self.db.messages(req.query["chat"]))
+
+    async def get_search(self, req):
+        return _json(self.db.search(req.query["q"]))
+
+    async def get_settings(self, req):
+        return _json({r["key"]: json.loads(r["value"]) for r in self.db.q("select * from settings")})
+
+    async def get_memory(self, req):
+        used = sum(len(r["text"]) + 3 for r in self.db.q("select text from memory where scope='global'"))
+        return _json({"items": self.db.q("select m.*, c.title from memory m left join chats c on c.id=m.chat order by pinned desc, m.created desc"),
+                      "used": used // 4, "cap": mem.cap_chars(self.agent) // 4})
+
+    async def get_changes(self, req):
+        out = []
+        for c in self.db.q("select * from changes where chat=? and status='open' order by created", req.query["chat"]):
+            add, rem = diffs.counts(c["before"], c["after"])
+            out.append({"id": c["id"], "path": c["path"], "add": add, "rem": rem, "new": c["before"] is None, "gone": c["after"] is None,
+                        "hunks": diffs.hunks(c["before"], c["after"])})
+        return _json(out)
+
+    async def get_tree(self, req):
+        chat = self.db.chat(req.query["chat"])
+        if not chat or not chat["folder"] or not os.path.isdir(chat["folder"]):
+            return _json({"folder": chat and chat["folder"], "files": [], "branch": None})
+        files = await asyncio.to_thread(self.agent._list_files, chat["folder"], {}, chat["folder"])
+        git = Path(chat["folder"]) / ".git"
+        if git.is_file():  # a worktree: the file names the real place
+            git = Path(chat["folder"]) / git.read_text("utf8").split("gitdir:")[-1].strip()
+        head = git / "HEAD"
+        branch = head.read_text().strip().split("refs/heads/")[-1] if head.is_file() else None
+        marks = {c["path"]: "new" if c["before"] is None else "M" for c in self.db.q("select path,before from changes where chat=? and status='open'", chat["id"])}
+        return _json({"folder": chat["folder"], "branch": branch, "marks": marks, "files": [] if files == "(empty)" else files.split("\n")})
+
+    def visible(self, path):
+        """Files the window may show: the SSD's Output and data, project folders and folders of chats."""
+        p = guard.norm(path)
+        roots = [str(OUTPUT), str(DATA / "uploads")] + [r["folder"] for r in self.db.q("select folder from chats where folder is not null union "
+                                                                         "select folder from projects where folder is not null")]
+        if not any(guard.inside(p, r) for r in roots) or guard.SECRET_FILE.search(p.name):
+            raise ValueError("VOSA does not show files from there.")
+        return p
+
+    async def get_file(self, req):
+        p = self.visible(req.query["path"])
+        return _json({"path": str(p), "name": p.name, "kind": file_kind(p.name), "text": readers.as_text(p)[:400_000] if file_kind(p.name) == "file" else None})
+
+    async def get_raw(self, req):
+        r = web.FileResponse(self.visible(req.query["path"]))
+        r.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'"
+        r.headers["X-Content-Type-Options"] = "nosniff"
+        return r
+
+    async def get_projects(self, req):
+        out = self.db.q("select * from projects order by name")
+        for p in out:
+            p["files"] = [r["path"] for r in self.db.q("select path from project_files where project=?", p["id"])]
+        return _json(out)
+
+    async def get_limits(self, req):
+        return _json(await asyncio.to_thread(self.models.limits, req.query["model"]))
+
+    async def get_library(self, req):
+        return _json(self.db.q("select * from library order by created desc limit 300"))
+
+    async def get_media(self, req):
+        return _json(getattr(self, "generators", []))
+
+    async def get_about(self, req):
+        """The facts behind the small "i" at every model, with the speed that was measured on this very PC."""
+        f = json.loads((ROOT / "server/about.json").read_text("utf8"))
+        names, speeds = {g["id"]: g["model"] for g in getattr(self, "generators", [])}, self.db.get(f"speeds.{self.models.hw['computer']}") or {}
+        for k, x in f.items():
+            x["name"], x["here"] = names.get(k) or {"hearing": "Whisper turbo", "speaking": "Kokoro and Piper"}.get(k), speeds.get(k)
+        return _json(f)
+
+    # ---------- changing ----------
+    async def post_chat(self, req):
+        d = await req.json()
+        allowed = {"title", "mode", "project", "folder", "model", "perm", "thinking", "ctx"}
+        if "persona" in d and d.get("id"):
+            c = self.db.chat(d["id"])
+            self.db.set_chat(d["id"], extra={**c["extra"], "persona": d["persona"]})
+        f = {k: v for k, v in d.items() if k in allowed}
+        if f.get("perm") and f["perm"] not in guard.MODES:
+            raise ValueError("Unknown permission mode.")
+        if f.get("model") and f["model"] != "auto" and f["model"] not in self.models.models:
+            raise ValueError("That model is not on this SSD.")
+        if f.get("project") and not f.get("folder"):
+            f["folder"] = (self.db.one("select folder from projects where id=?", f["project"]) or {}).get("folder")
+        if f.get("folder"):
+            await asyncio.to_thread(label_low, f["folder"])
+        if d.get("id"):
+            old = self.db.chat(d["id"])
+            if "model" in f and f["model"] != old["model"]:
+                self.db.record("model_switch", chat=d["id"], old=old["model"], new=f["model"])
+            if f:
+                self.db.set_chat(d["id"], **f)
+            c = self.db.chat(d["id"])
+        else:
+            c = self.db.new_chat(**f)
+            if d.get("persona"):
+                self.db.set_chat(c["id"], extra={"persona": d["persona"]})
+                c = self.db.chat(c["id"])
+        self.emit("chat", c)
+        return _json(c)
+
+    async def post_send(self, req):
+        d = await req.json()
+        for a in d.get("files") or []:
+            self.visible(a["path"])
+        text = d["text"].strip()
+        if not text and not d.get("files"):
+            raise ValueError("Write a message first.")
+        if not self.models.models and d["chat"] not in self.agent.scripts:
+            raise ValueError("There is no language model yet. Open Models and press Get a new model.")
+        if d["chat"] in self.agent.tasks:  # it is still working: steer it now, or wait in line
+            if d.get("now") and not d.get("files") and not d.get("flow") and self.agent.steer(d["chat"], text):
+                return _json({"steered": True})
+            if d.get("night") is not None:
+                raise ValueError("This chat is still working. Start the night job when it is done.")
+            return _json({"waiting": self.agent.inbox.add(d["chat"], text, d.get("files"), d.get("flow"))})
+        return _json({"message": self.agent.start(d["chat"], text, d.get("files"), d.get("flow"), d.get("night"))})
+
+    async def post_test_script(self, req):
+        d = await req.json()
+        self.agent.scripts[d["chat"]] = {"calls": d["calls"], "more": d.get("more", 0), "check": d.get("check"), **{k: d[k] for k in ("then", "top") if k in d}}  # more: this many messages after it get a plain answer too
+        return _json({})
+
+    async def get_test_prompt(self, req):
+        c = self.db.chat(req.query["chat"])
+        return _json({"system": self.agent.system(c), "history": self.agent.history(c),
+                      "tools": toolset.for_chat(c["mode"], self.agent.switches()) + [t for t, on, _ in self.agent.extra_tools.values() if on(c)]})
+
+    async def post_stop(self, req):
+        await self.agent.stop((await req.json())["chat"])
+        return _json({})
+
+    async def post_answer(self, req):
+        d = await req.json()
+        ok = self.agent.answer(d["id"], d["value"])
+        return _json({"ok": ok})
+
+    async def post_branch(self, req):
+        d = await req.json()
+        c = self.db.branch(d["chat"], int(d["seq"]))
+        self.emit("chat", c)
+        return _json(c)
+
+    async def post_worktree(self, req):
+        """A second working copy of a git project on its own branch, so that a session does not disturb the other files."""
+        d = await req.json()
+        c = self.db.chat(d["chat"]) if d.get("chat") else None
+        src = Path(c["folder"] if c else d["folder"])
+        if not (src / ".git").exists():
+            raise ValueError("This folder is not a git project.")
+        name = slug(d.get("name") or "") or f"session-{time.strftime('%m%d-%H%M%S')}"
+        to = OUTPUT / f"{src.name}-{name}"
+        r = await self.sandbox.call("command", cmd=f'git worktree add -b {name} "{to}"', cwd=str(src), timeout=120)
+        if not r["ok"] or r["code"]:
+            raise ValueError(r.get("out") or r.get("error"))
+        if c:
+            self.db.set_chat(c["id"], folder=str(to))
+            c = self.db.chat(c["id"])
+            self.emit("chat", c)
+        return _json({"folder": str(to), "branch": name, "chat": c})
+
+    async def post_settings(self, req):
+        d = await req.json()
+        for k, v in d.items():
+            if k.startswith("perm.") and v not in (guard.MODES if k.count(".") == 1 else guard.VALUES):
+                raise ValueError("Unknown permission mode.")
+            self.db.set(k, v)
+        me.load(self.db)
+        self.emit("settings", d)
+        return _json({})
+
+    async def post_memory(self, req):
+        d = await req.json()
+        if d["do"] == "delete":
+            self.db.x("delete from memory where id=?", d["id"])
+        elif d["do"] == "edit":
+            self.db.x("update memory set text=? where id=?", d["text"][:400], d["id"])
+        elif d["do"] == "pin":
+            self.db.x("update memory set pinned=? where id=?", int(d["pinned"]), d["id"])
+        elif d["do"] == "move":
+            self.db.x("update memory set scope=? where id=?", "global" if d["scope"] == "global" else "chat", d["id"])
+        elif d["do"] == "add":
+            mem.save(self.agent, {"id": d.get("chat")}, None, d["text"], "global")
+        mem.shrink(self.agent)
+        return _json({})
+
+    async def post_review(self, req):
+        """Keep or reject a file, or one hunk of it."""
+        d = await req.json()
+        c = self.db.one("select * from changes where id=?", d["id"])
+        if d["do"] == "keep":
+            self.db.x("update changes set status='kept' where id=?", c["id"])
+        else:
+            now = readers.as_text(c["path"]) if os.path.isfile(c["path"]) else None
+            if now != c["after"]:
+                raise ValueError("The file changed since this review was made. Reload the review.")
+            new = c["before"] if d.get("hunk") is None else diffs.reject(c["before"], c["after"], int(d["hunk"]))
+            r = await (self.sandbox.call("delete", path=c["path"]) if new is None else self.sandbox.call("write", path=c["path"], text=new))
+            if not r["ok"]:
+                raise RuntimeError(r["error"])
+            if new == c["before"]:
+                self.db.x("update changes set status='rejected' where id=?", c["id"])
+            else:
+                self.db.x("update changes set after=? where id=?", new, c["id"])
+        self.db.record("review", do=d["do"], hunk=d.get("hunk"))
+        self.emit("changes", {"chat": c["chat"]})
+        return _json({})
+
+    async def post_edit_file(self, req):
+        """The user edits a file in the canvas himself."""
+        d = await req.json()
+        p = self.visible(d["path"])
+        before = readers.as_text(p) if p.is_file() else None
+        r = await self.sandbox.call("write", path=str(p), text=d["text"])
+        if not r["ok"]:
+            raise RuntimeError(r["error"])
+        self.by_hand(p)
+        self.db.x("update changes set before=case when before=? then before else before end, after=? where path=? and status='open'", before, d["text"], str(p))
+        return _json({})
+
+    async def post_terminal(self, req):
+        """A command the user types himself in the terminal pane. It runs in the sandbox like the agent's."""
+        d = await req.json()
+        chat = self.db.chat(d["chat"])
+        folder = await self.agent.folder(chat)
+        self.emit("terminal", {"chat": chat["id"], "cmd": d["cmd"], "cwd": folder})
+        r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}),
+                                    cmd=d["cmd"], cwd=folder, timeout=900)
+        return _json({"code": r.get("code"), "error": r.get("error")})
+
+    async def post_upload(self, req):
+        out = []
+        folder = DATA / "uploads" / uuid.uuid4().hex[:8]
+        folder.mkdir(parents=True)
+        async for part in await req.multipart():
+            if part.filename:
+                name = Path(part.filename.replace("\\", "/")).name
+                p = folder / name
+                with open(p, "wb") as f:
+                    while chunk := await part.read_chunk(2**20):
+                        f.write(chunk)
+                out.append({"path": str(p), "name": name, "kind": file_kind(name), "size": p.stat().st_size})
+        return _json(out)
+
+    async def post_project(self, req):
+        d = await req.json()
+        if d.get("do") == "delete":
+            self.db.x("delete from projects where id=?", d["id"])
+            self.db.x("update chats set project=null where project=?", d["id"])
+            return _json({})
+        if d.get("id"):
+            self.db.x("update projects set name=?, instructions=? where id=?", d["name"], d.get("instructions", ""), d["id"])
+            return _json(self.db.one("select * from projects where id=?", d["id"]))
+        name = d["name"].strip()
+        if not name:
+            raise ValueError("Give the project a name.")
+        folder = d.get("folder") or str(OUTPUT / (slug(name) or "project"))
+        await asyncio.to_thread(label_low, folder)
+        pid = uuid.uuid4().hex[:10]
+        self.db.x("insert into projects values(?,?,?,?,?)", pid, name, folder, d.get("instructions", ""), time.time())
+        p = self.db.one("select * from projects where id=?", pid)
+        self.emit("project", p)
+        return _json(p)
+
+    async def post_compact(self, req):
+        return _json({"used": await self.agent.compact((await req.json())["chat"])})
+
+    async def post_context(self, req):
+        d = await req.json()
+        top = await asyncio.to_thread(self.models.limits, d["model"])
+        self.db.set_chat(d["chat"], ctx=max(4096, min(int(d["ctx"]), top["max"])))
+        c = self.db.chat(d["chat"])
+        self.emit("chat", c)
+        return _json(c)
+
+    async def post_load(self, req):
+        d = await req.json()
+        await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
+        return _json(self.models.status())
+
+    async def post_unload(self, req):
+        await self.models.unload((await req.json()).get("slot", "main"))
+        return _json(self.models.status())
+
+    async def post_feedback(self, req):
+        d = await req.json()
+        self.db.record("feedback", **d)
+        if "good" in d:  # good, bad, or null when it is taken back; the message remembers it
+            self.learn.rate(d["message"], d["good"])
+            m = self.db.one("select meta from messages where id=?", d["message"])
+            if m:
+                self.db.x("update messages set meta=? where id=?", json.dumps({**json.loads(m["meta"] or "{}"), "rated": d["good"]}), d["message"])
+        return _json({})
+
+    async def post_reveal(self, req):
+        p = self.visible((await req.json())["path"])
+        subprocess.Popen(["explorer.exe", "/select,", str(p)] if p.is_file() else ["explorer.exe", str(p)])
+        return _json({})
+
+    async def post_delete_chat(self, req):
+        cid = (await req.json())["id"]
+        await self.agent.stop(cid)
+        self.db.delete_chat(cid)
+        self.emit("chat_gone", {"id": cid})
+        return _json({})
+
+
+def _json(d):
+    return web.json_response(d)
+
+
+async def _answer(d):
+    return _json(d)
+
+
+async def _file(p):
+    return web.FileResponse(p)
+
+
+def main():
+    app = App()
+    # VOSA.exe waits for this line; aiohttp calls it only when the port is really open
+    ready = (lambda *_: print(f"READY {PORT}", flush=True)) if "--ready" in sys.argv else None
+    web.run_app(app.web, host="127.0.0.1", port=PORT, print=ready, access_log=None)
+
+
+if __name__ == "__main__":
+    main()

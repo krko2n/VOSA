@@ -1,0 +1,68 @@
+"""Reading what the user attaches: sound is written down, a video becomes frames plus its transcript."""
+import asyncio
+import uuid
+
+import numpy as np
+
+from paths import DATA
+
+
+def sound(path, limit=3600):
+    """Any audio or video file as 16 kHz mono WAV bytes, or None when it has no sound."""
+    import av
+
+    from voice import to_wav
+    with av.open(str(path)) as c:
+        if not c.streams.audio:
+            return None, 0
+        rs, out = av.AudioResampler(format="flt", layout="mono", rate=16000), []
+        for f in c.decode(c.streams.audio[0]):
+            for g in rs.resample(f):
+                out.append(g.to_ndarray().reshape(-1))
+            if sum(map(len, out[-1:])) and len(out) * 1024 > limit * 16000:
+                break
+    x = np.concatenate(out) if out else np.zeros(0, np.float32)
+    return (to_wav(x, 16000), len(x) / 16000) if len(x) > 1600 else (None, 0)
+
+
+def frames(path, n=6):
+    """Evenly spaced pictures of a video, saved as JPEG. Returns [(second, path)]."""
+    import av
+    out, folder = [], DATA / "uploads" / uuid.uuid4().hex[:8]
+    folder.mkdir(parents=True)
+    with av.open(str(path)) as c:
+        v = c.streams.video[0]
+        total = float((v.duration or 0) * v.time_base) if v.duration else float((c.duration or 0) / 1e6)
+        want, i = [total * (k + 0.5) / n for k in range(n)], 0
+        for f in c.decode(v):
+            t = float(f.time or 0)
+            if i < n and t >= want[i] - 0.02:
+                im = f.to_image()
+                im.thumbnail((768, 768))
+                p = folder / f"frame-{i}.jpg"
+                im.save(p, quality=85)
+                out.append((round(t, 1), str(p)))
+                i += 1
+    return out, total
+
+
+def install(app):
+    async def read(chat, turn, msg):
+        changed = False
+        for b in msg["blocks"]:
+            if b["type"] != "file" or b.get("kind") not in ("audio", "video") or b.get("transcript") is not None:
+                continue
+            wav, sec = await asyncio.to_thread(sound, b["path"])
+            text = await app.voice.listen(wav, "auto", "") if wav else ""
+            what = f"Spoken words ({sec:.0f} s of sound): {text}" if text else "There are no spoken words in it." if wav else "It has no sound."
+            if b["kind"] == "video":
+                b["frames"], total = await asyncio.to_thread(frames, b["path"])
+                what = f"A video of {total:.0f} s. The attached pictures are its frames at {', '.join(f'{t} s' for t, _ in b['frames'])}. " + what
+                turn.add(type="step", icon="video", kind="watch", text=f"Watched `{b['name']}`", detail=what)
+            else:
+                turn.add(type="step", icon="wave", kind="listen", text=f"Listened to `{b['name']}`", detail=what)
+            b["transcript"], changed = what, True
+        if changed:
+            await app.voice.close()  # its graphics memory belongs to the chat model again
+            app.db.save_message(msg["id"], msg["text"], msg["blocks"], msg["llm"] or [], msg["meta"])
+    app.agent.before_answer.append(read)

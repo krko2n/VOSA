@@ -1,0 +1,2 @@
+// Only for the Edge window: hand over the token that stands behind the #, then forget it.
+addEventListener('DOMContentLoaded', () => { const t = location.hash.slice(1); history.replaceState(null, '', location.pathname); const f = document.createElement('form'), i = document.createElement('input'); f.method = 'post'; f.action = '/open'; i.name = 'token'; i.type = 'hidden'; i.value = t; f.append(i); document.body.append(f); f.submit(); });

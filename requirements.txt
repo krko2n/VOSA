@@ -1,0 +1,16 @@
+aiohttp
+av
+comtypes
+cryptography
+kokoro-onnx
+numpy
+onnxruntime
+openpyxl
+pillow
+playwright
+psutil
+pyffish
+pypdf
+python-docx
+PyYAML
+segno

@@ -1,0 +1,182 @@
+// The conversation: messages, live updates, the message box and the row of pickers under it.
+import { S, h, icon, get, post, on, fire, toast, guardErr, pop, closePop, opt, dialog, when, K, model, actions } from './core.js';
+import { block, question, markdown, withSources } from './blocks.js';
+import './parts.js';
+import { patch, own, rise, fade } from './smooth.js';
+import { pulse, line, goBack } from './live.js';
+
+export const PERMS = [['auto', 'Auto', 'a safety check decides what runs; rarely asks', 'shield'], ['manual', 'Manual', 'asks before edits and most commands', 'user'],
+  ['accept', 'Accept edits', 'edits and deletes project files without asking', 'pen'], ['plan', 'Plan', 'explores, then shows a plan before it edits', 'book'],
+  ['yolo', 'YOLO', 'runs even dangerous commands; protected things still ask', 'bolt']];
+export const permOf = c => c?.perm || S.perm[c?.mode || S.mode];
+
+export async function openChat(id, seq) {
+  S.view = 'chat'; S.chat = S.chats.find(c => c.id === id) || await get('chat', { id }); S.mode = S.chat.mode;
+  if (typeof S.chat.extra === 'string') S.chat.extra = JSON.parse(S.chat.extra || '{}');
+  const [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]); S.msgs = msgs; S.chat.state = now.state;
+  S.live = ['working', 'needs you'].includes(now.state) ? msgs.findLast(m => m.role === 'assistant')?.id ?? null : null;  // it may be at work already
+  fire('render'); fire('chat-open');
+  const el = seq && document.querySelector(`[data-seq="${seq}"]`);
+  if (el) { el.scrollIntoView({ block: 'center' }); el.animate([{ background: '#2E2E2E' }, { background: 'transparent' }], 1600); }
+}
+const mine = m => h('div.mine', { 'data-seq': m.seq, 'data-id': m.id }, m.text, m.blocks.some(b => b.type === 'file' || b.type === 'mention') ? h('div.files-row', { style: 'padding:8px 0 0' }, m.blocks.filter(b => b.type === 'file' || b.type === 'mention').map(fchip)) : null,
+  h('button.back', { title: 'Go back to before this message', 'aria-label': 'Go back to before this message', onclick: () => goBack(m) }, icon('refresh', 'sm')));
+const fchip = (f, gone) => h('span.fchip', { style: 'background:var(--raise)' }, f.kind === 'image' ? h('img', { src: '/api/raw?path=' + encodeURIComponent(f.path), alt: '' }) : icon(({ audio: 'music', video: 'video' })[f.kind] || 'canvas', 'sm'), h('span', {}, f.name), typeof gone === 'function' && h('button', { 'aria-label': 'Remove ' + f.name, onclick: gone }, icon('close', 'xs')));
+
+function turn(m) {
+  const t = m.meta || {}, live = S.live === m.id;
+  const el = h('div.turn', { 'data-seq': m.seq, 'data-id': m.id, 'data-live': live ? '1' : null },
+    t.name && h('div.meta', {}, h('b', {}, t.name), t.auto ? h('span', { title: 'More about this in Settings, Auto' }, `, picked by Auto${t.why ? ': ' + t.why : ''}`) : '', t.speed ? `, ${t.speed} tokens/s` : ''));
+  let steps = null;
+  for (const b of m.blocks) {
+    if (b.type === 'question' && b.slot === 'dock' && b.answer == null) continue;
+    const e = withSources(t.sources, () => block(b, { message: m }));
+    if (b.type === 'step' || b.type === 'saved') { if (!steps) el.append(steps = h('div.steps')); steps.append(e); } else { steps = null; el.append(e); }
+  }
+  if (!live && m.text) el.append(h('div.msg-acts', {},
+    act('clip', 'Copy', () => { navigator.clipboard.writeText(m.text); toast('Copied'); }),
+    [[true, 'Good answer'], [false, 'Bad answer']].map(([v, label]) => { const b = act('thumbup', label, () => { t.rated = m.meta.rated = t.rated === v ? null : v; post('feedback', { message: m.id, good: t.rated, model: t.model }); redraw(m.id); }); b.setAttribute('aria-pressed', t.rated === v); b.classList.toggle('on', t.rated === v); if (!v) b.classList.add('down'); return b; }),
+    act('refresh', 'Answer again', () => { const q = [...S.msgs].reverse().find(x => x.role === 'user' && x.seq < m.seq); post('feedback', { message: m.id, again: true, model: t.model }); if (q) send(q.text, q.blocks.filter(b => b.type === 'file')); }),
+    act('branch', 'Branch from here', guardErr(async () => { const c = await post('branch', { chat: S.chat.id, seq: m.seq }); openChat(c.id); toast('New branch. The first chat is unchanged.'); })),
+    act('wave', 'Read aloud', () => fire('speak', m))));
+  if (live) el.append(pulse(m));
+  return el;
+}
+const act = (ic, label, run) => h('button', { title: label, 'aria-label': label, onclick: run }, icon(ic, 'sm'));
+
+export function thread() {
+  const col = h('div.column.thread', { id: 'thread' }, S.msgs.map(m => m.role === 'user' ? mine(m) : turn(m)));
+  const sc = h('div.scroll', { id: 'scroll' }, col);
+  if (S.jump !== false) queueMicrotask(() => { const s = document.getElementById('scroll'); if (s) s.scrollTop = s.scrollHeight; });
+  // a picture or video has its height only after loading: whoever is at the end stays at the end, whoever reads further up is left alone
+  let follow = S.jump !== false; const down = () => { if (follow) sc.scrollTop = sc.scrollHeight; };
+  sc.addEventListener('scroll', () => { follow = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80; }, { passive: true });
+  sc.addEventListener('load', down, true); sc.addEventListener('loadedmetadata', down, true);
+  return [sc, h('div.column.dock', { id: 'dock' }, h('div', { id: 'dock-asks' }, dockAsk()), line(), composer(S.mode === 'code' ? 'Tell the agent what to change next' : 'Reply'))];
+}
+const dockAsk = () => S.msgs.flatMap(m => m.blocks).filter(b => b.type === 'question' && b.slot === 'dock' && b.answer == null).map(b => question(b, false));
+
+// a new block of a running answer comes in with a short move; single words only fade
+const enter = el => el.nodeType === 1 && (el.closest('.answer') ? fade(el) : el.closest('svg, table, .detail') || rise(el, 6));
+const toEnd = () => { const s = document.getElementById('scroll'); if (s) s.scrollTop = s.scrollHeight; };
+let raf = {};
+function redraw(id) {
+  if (raf[id]) return;
+  raf[id] = requestAnimationFrame(() => {
+    delete raf[id]; const m = S.msgs.find(x => x.id === id), old = document.querySelector(`.turn[data-id="${id}"]`), sc = document.getElementById('scroll');
+    if (!m || !old) return;
+    const end = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80;
+    patch(old, turn(m), S.live === id ? enter : null); if (end) sc.scrollTop = sc.scrollHeight;
+    const box = document.getElementById('dock-asks'); if (box) patch(box, h('div', { id: 'dock-asks' }, dockAsk()), rise);
+  });
+}
+on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else Object.assign(m.blocks[i], d.block); redraw(m.id); });
+on('blocks', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
+on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; redraw(m.id); });
+const ended = new Set();  // a short turn can end before its send call returns
+on('turn', async d => {
+  if (d.state === 'end') ended.add(d.message);
+  if (d.chat !== S.chat?.id) return;
+  if (d.state === 'start') { S.live = d.message; if (!S.msgs.some(x => x.id === d.message)) { const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = all; fire('render'); toEnd(); } } }
+  if (d.state === 'model') { const m = S.msgs.find(x => x.id === d.message); if (m) { m.meta = d.meta; redraw(m.id); } }
+  if (d.state === 'end') { if (S.live === d.message) S.live = null; const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = all; redraw(d.message); fire('chat-open'); } }
+  sendButton();
+});
+on('say', text => send(text));
+
+export const send = guardErr(async (text, files = [], flow = null, now = false, night) => {
+  if (!S.chat || S.view !== 'chat') {
+    const d = S.draft, c = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
+    if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
+    S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {};
+  }
+  const r = await post('send', { chat: S.chat.id, text, files, flow, now, night });
+  if (!r.message) { S.files = []; fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
+  S.live = ended.has(r.message) ? null : r.message; S.msgs = await get('messages', { chat: S.chat.id }); S.files = []; if (ended.has(r.message)) S.live = null;
+  fire('render'); toEnd(); document.querySelector('.composer textarea')?.focus();
+});
+export const flow = (name, label, ic, more) => { S.flow = { flow: name, label, icon: ic, ...more }; fire('render'); document.querySelector('.composer textarea')?.focus(); };
+
+// ---------- message box ----------
+export function composer(ph) {
+  const ta = h('textarea', { rows: 1, placeholder: ph, 'aria-label': 'Message', value: S.text || '', oninput: () => { S.text = ta.value; grow(); sendButton(); }, onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (S.live && S.view === 'chat' && !(S.text || '').trim() && !S.files.length) return; go(e.ctrlKey); } },
+    onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); upload(f); } } });
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+  setTimeout(grow);
+  const box = h('div.composer', { ondragover: e => { e.preventDefault(); box.classList.add('drop'); }, ondragleave: () => box.classList.remove('drop'), ondrop: e => { e.preventDefault(); box.classList.remove('drop'); upload([...e.dataTransfer.files]); } },
+    h('div.files-row', { id: 'files', hidden: !S.files.length }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); }))), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
+    h('div.bar', {}, h('button.round', { title: 'Attach files', 'aria-label': 'Attach files', onclick: () => { const i = h('input', { type: 'file', multiple: true, id: 'filepick', onchange: () => { upload([...i.files]); i.remove(); }, style: 'display:none' }); document.body.append(i); i.click(); } }, icon('plus')),
+      S.mode === 'chat' ? [tool('web', 'globe', 'Web'), tool('desktop', 'desktop', 'Desktop')] : h('button.tool', { id: 'planfirst', class: permOf(S.chat) === 'plan' ? 'on' : '', onclick: () => setChat({ perm: permOf(S.chat) === 'plan' ? null : 'plan' }) }, 'Plan first'),
+      S.mode === 'code' && h('button.tool', { id: 'night', class: S.night ? 'on' : '', 'aria-pressed': !!S.night, title: 'A long job without you: no time limit, and every permission is given before it starts', onclick: () => { S.night = !S.night; fire('render'); } }, icon('clock', 'sm'), 'Night job'),
+      h('div.spacer'), h('button.round', { id: 'dictate', title: 'Dictate', 'aria-label': 'Dictate', onclick: () => fire('dictate') }, icon('mic')), h('button.round', { id: 'halt', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => post('stop', { chat: S.chat.id }) }, icon('stop')), h('button.round.fill', { id: 'send', onclick: e => go(e.ctrlKey) })));
+  setTimeout(sendButton);
+  own(box, [ph, S.mode, S.night, S.files, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
+  return [box, h('div.under', { id: 'under' }, pickers())];
+}
+const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switches: S.switches }); fire('render'); } }, icon(ic, 'sm'), label);
+function sendButton() {
+  const b = document.getElementById('send'); if (!b) return;
+  const busy = S.live && S.view === 'chat', has = (S.text || '').trim() || S.files.length;
+  const [ic, label] = busy && !has ? ['stop', 'Stop'] : has ? ['up', busy ? 'Send after this answer (Ctrl+Enter: now)' : 'Send'] : ['wave', 'Voice call'];
+  const t = document.querySelector('.composer textarea'), halt = document.getElementById('halt'); halt.hidden = !(busy && has); t.dataset.ph ??= t.placeholder; t.placeholder = busy ? 'Write the next message, or change the running answer with Ctrl+Enter' : t.dataset.ph;
+  if (b.dataset.k !== ic) { b.dataset.k = ic; b.replaceChildren(icon(ic)); } if (b.title !== label) { b.title = label; b.setAttribute('aria-label', label); }
+}
+const go = guardErr(async now => {
+  const t = (S.text || '').trim(), busy = S.live && S.view === 'chat';
+  if (busy && !t && !S.files.length) return post('stop', { chat: S.chat.id });
+  if (!t && !S.files.length) return fire('call');
+  const night = S.night && S.mode === 'code' && !busy ? await actions.night() : undefined; S.night = false;
+  if (!S.models.length) return toast('There is no language model yet. Open Models and press Get a new model.', true);  // the words stay in the box
+  S.text = ''; const f = S.files, w = S.flow; S.flow = null; await send(t, f, w, busy && now === true, night);
+});
+export const upload = guardErr(async files => { if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); S.files.push(...await post('upload', fd)); fire('render'); });
+
+// ---------- pickers under the message box ----------
+export const setChat = guardErr(async f => {
+  if (S.view === 'chat' && S.chat) Object.assign(S.chat, await post('chat', { id: S.chat.id, ...f })); else Object.assign(S.draft, f);
+  fire('render');
+});
+const cur = () => S.view === 'chat' && S.chat ? S.chat : { ...S.draft, mode: S.mode, extra: {} };
+function pickers() {
+  const c = cur(), auto = !c.model || c.model === 'auto', last = [...S.msgs].reverse().find(m => m.meta?.model), id = auto ? (S.view === 'chat' && last?.meta.model) || S.auto[S.mode] : c.model;
+  const p = PERMS.find(x => x[0] === permOf(c)), used = c.extra?.used || 0, size = c.ctx || c.extra?.ctx_now || S.ctx, pc = Math.round(100 * used / size);
+  const short = (model(id)?.name || id || 'no model yet').replace(/ (80B|119B|320B)?(-A3B)?$/, '').replace('35B-A3B', '35B');
+  const folder = c.folder || S.output + '\\';
+  return [h('button.pick', { id: 'pick-model', onclick: e => modelMenu(e.currentTarget, c, auto, id) }, auto && 'Auto ', h('b', {}, short), c.thinking && c.thinking !== 'low' ? ', thinking ' + c.thinking : '', icon('down', 'xs')),
+    h('button.pick', { id: 'pick-perm', class: p[0] === 'yolo' ? 'yolo' : '', 'data-mode': p[0], onclick: e => permMenu(e.currentTarget, c) }, icon(p[3], 'sm'), h('b', {}, p[1]), icon('down', 'xs')),
+    S.mode === 'code' && h('button.pick', { id: 'yolo', role: 'switch', 'aria-checked': p[0] === 'yolo', onclick: () => setChat({ perm: p[0] === 'yolo' ? null : 'yolo' }) }, 'YOLO', h('span.switch', { class: p[0] === 'yolo' ? 'orange' : '' })),
+    S.mode === 'code' && h('span.pick', {}, 'Subagents ', h('b', {}, S.msgs.flatMap(m => m.blocks).filter(b => b.sub).length)),
+    h('button.pick', { id: 'pick-ctx', class: pc >= 90 ? 'warn' : '', onclick: e => ctxMenu(e.currentTarget, c, id, size) }, 'Context ', pc >= 90 ? h('b', {}, pc + '%') : pc + '%', ` of ${K(size)}`), h('span.spacer'),
+    S.mode === 'chat' && h('button.pick', { id: 'pick-visual', onclick: e => pop(e.currentTarget, [['rich', 'Rich', 'charts, sliders, quizzes and checklists where they help'], ['simple', 'Simple', 'mostly plain text']].map(([v, t, n]) => opt(null, t, n, { on: S.visual === v, run: () => { S.visual = v; post('settings', { visual: v }); fire('pickers'); } })), 320) }, 'Visual answers ', h('b', {}, S.visual === 'simple' ? 'Simple' : 'Rich'), icon('down', 'xs')),
+    h('button.pick', { id: 'pick-folder', title: folder, onclick: e => folderMenu(e.currentTarget, c) }, icon('folder', 'sm'), h('span.path', {}, folder)),
+    S.mode === 'code' && S.tree?.branch && h('span.pick', {}, icon('branch', 'sm'), S.tree.branch)];
+}
+on('pickers', () => { const u = document.getElementById('under'); if (u) patch(u, h('div.under', { id: 'under' }, pickers())); });
+function modelMenu(a, c, auto, id) {
+  const lv = c.thinking || 'low';
+  pop(a, [opt('sliders', 'Auto', 'picks the model for each task', { on: auto, run: () => setChat({ model: 'auto' }) }), h('hr'),
+    S.models.map(m => h('div.optrow', {}, opt(null, m.name, m.job || m.good, { on: !auto && id === m.id, tag: m.uncensored ? 'abliterated' : null, run: () => setChat({ model: m.id }) }), actions.info?.(m.id))), h('hr'), h('div.cap', {}, 'Thinking'),
+    h('div.seg', { style: 'margin:0 8px 6px;background:var(--raise)' }, ['off', 'low', 'medium', 'high'].map(x => h('button', { class: lv === x ? 'on' : '', onclick: () => { closePop(); setChat({ thinking: x }); } }, x[0].toUpperCase() + x.slice(1))))], 340);
+}
+function permMenu(a, c) {
+  pop(a, [PERMS.map(([id, n, s, ic]) => opt(ic, n, s, { on: permOf(c) === id, tag: id === 'auto' ? 'recommended' : null, cls: id === 'yolo' ? 'orange' : '', run: () => setChat({ perm: id }) })), h('hr'),
+    opt('gear', 'Set it per module in Settings', null, { run: () => fire('view', 'settings:permissions') })], 400);
+}
+const ctxMenu = guardErr(async (a, c, id, size) => { const lim = await get('limits', { model: id }); pop(a, ctxSlider(id, lim, size, v => setChat({ ctx: v }), c), 380); });
+export function ctxSlider(id, lim, size, set, c) {
+  const lo = 12, hi = Math.log2(lim.train), pos = v => (Math.log2(v) - lo) / (hi - lo) * 100, val = p => { const v = Math.round(2 ** (lo + (hi - lo) * p / 100) / 1024) * 1024; return Math.min(v, lim.train); };
+  const out = h('b', {}, K(size)), zone = h('span.t3'), say = v => { out.textContent = K(v); zone.textContent = v <= lim.fast ? 'fast, in graphics memory' : v <= lim.max ? 'slower, uses RAM' : 'does not fit on this PC'; r.style.setProperty('--v', pos(v) + '%'); };
+  const r = h('input', { type: 'range', id: 'ctx-range', min: 0, max: 100, step: .1, value: pos(size), 'aria-label': 'Context size', oninput: () => say(val(+r.value)), onchange: () => { const v = Math.min(val(+r.value), lim.max); r.value = pos(v); say(v); set(v); } });
+  say(size);
+  return h('div', { style: 'padding:8px 10px' }, h('div', { style: 'display:flex;gap:8px;font-size:13.5px;margin-bottom:8px' }, 'Context', out, zone), r,
+    h('div.zones', {}, h('i', { style: `width:${pos(lim.fast)}%` }), h('i', { style: `width:${pos(lim.max) - pos(lim.fast)}%` }), h('i', { style: 'flex:1' })),
+    h('div', { style: 'display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-3)' }, h('span', {}, '4K'), h('span', {}, `fits ${K(lim.max)}`), h('span', {}, `limit ${K(lim.train)}`)),
+    c?.id && h('button.btn', { style: 'margin-top:12px', onclick: guardErr(async () => { closePop(); toast('Compacting'); await post('compact', { chat: c.id }); toast('Older messages are now a summary'); }) }, 'Compact older messages'));
+}
+function folderMenu(a, c) {
+  pop(a, [h('div.cap', {}, 'Work in'), opt('folder', 'A new folder in Output', 'named after the chat', { on: !c.folder, run: () => setChat({ folder: null }) }), S.projects.map(p => opt('layers', p.name, p.folder, { on: c.project === p.id, run: () => setChat({ project: p.id, folder: p.folder }) })), h('hr'),
+    opt('folder', 'Pick another folder', 'on the SSD', { run: () => { S.pickedFolder = x => { const e = document.getElementById('folder-path'); if (e) e.value = x; }; const i = h('input.field', { id: 'folder-path', placeholder: 'E:\\my-project' }), look = h('button.btn', { style: 'margin-top:8px', onclick: () => window.chrome?.webview?.postMessage('folder') }, icon('folder', 'sm'), 'Browse'); dialog('Work in this folder', [h('p.t2', {}, 'The agent may read and change files in this folder. Folders on the C: drive are not opened to agents.'), h('label', {}, 'Folder'), i, look], [{ label: 'Use this folder', run: () => setChat({ folder: i.value.trim() }) }]); } }),
+    S.mode === 'code' && c.id && S.tree?.branch && opt('branch', 'New worktree', 'a separate copy on its own branch', { run: guardErr(async () => { const r = await post('worktree', { chat: c.id }); toast(`Now working on the branch ${r.branch}`); fire('chat-open'); }) }),
+    c.folder && c.id && opt('external', 'Show in Explorer', null, { run: guardErr(() => post('reveal', { path: c.folder })) })], 380);
+}
+window.chrome?.webview?.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('folder ')) S.pickedFolder?.(e.data.slice(7)); });

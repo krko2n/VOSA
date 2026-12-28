@@ -1,0 +1,13 @@
+bin/
+run/
+cache/
+temp/
+home/
+data/
+downloads/
+logs/
+retired-launchers/
+__pycache__/
+*.pyc
+node_modules/
+*.exe
