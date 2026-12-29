@@ -49,21 +49,6 @@
    }
   }
  },
- "inkling-2": {
-  "repo": "pfftdammitchris/inkling-2-mini-uncensored-ad-q6k-gguf",
-  "files": {
-   "Inkling-2-Mini-Uncensored-AD-Q6_K.gguf": {
-    "path": "Inkling-2-Mini-Uncensored-AD-Q6_K.gguf",
-    "size": 23870638048,
-    "sha256": "5443f77c622a7e7f349a9cf33b3c7b9d620df43d5b8d7b8da8350de09bd34855"
-   },
-   "mmproj-Inkling-2-Mini-Uncensored-F16.gguf": {
-    "path": "mmproj-Inkling-2-Mini-Uncensored-F16.gguf",
-    "size": 639348448,
-    "sha256": "5a72e0b6e2bef13c3f455f4edb85df0c752b92ff76ab46af879eae088163efe6"
-   }
-  }
- },
  "qwen4-35b-uncensored": {
   "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
   "files": {

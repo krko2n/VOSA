@@ -20,8 +20,6 @@ KNOWN = {
                     "", QWEN, False, "The everyday model pressed to 3 bits: about three times as fast here."),
     "qwen4-abl-small": ("Qwen4 35B Abliterated small", "Qwen4-35B-A3B-Abliterated-GSQ-RCO-IQ3_XXS/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf",
                         "Qwen4-35B-A3B-Abliterated-GSQ-RCO-IQ3_XXS/mmproj-F16.gguf", None, "", QWEN, True, "The small everyday model without refusals, just as fast."),
-    "qwen4-uncensored-small": ("Qwen4 35B Uncensored small", ".Qwen4-35B-A3B-Uncensored-AD-IQ3_S/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
-                               "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS/mmproj-F16.gguf", None, "", QWEN, True, "The same without refusals, twice as fast here."),
     "ornith-9b": ("Ornith 1.5 9B", "Ornith-1.5-9B-OBLITERATED-Q8_0/Ornith-1.5-9B-OBLITERATED-Q8_0.gguf",
                   "Ornith-1.5-9B-OBLITERATED-Q8_0/mmproj-Ornith-1.5-9B-bf16.gguf", None, "Voice and quick answers",
                   {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5}, True,
@@ -32,9 +30,6 @@ KNOWN = {
                    None, None, "Hard code", CODER, False, "Hard code work, when you can wait."),
     "nemochonk": ("Mistral 5 Nano 95B", "NemoChonk-Nano-95B-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
                   "NemoChonk-Nano-95B-UD-Q4_K_XL/mmproj-F16.gguf", None, "", MISTRAL5, False, "Czech texts and hard logic, when you can wait a few minutes."),
-    "inkling-2": ("Inkling-2-Mini", "Inkling-2-Mini-Uncensored-Q6_K/Inkling-2-Mini-Uncensored-AD-Q6_K.gguf",
-                  "Inkling-2-Mini-Uncensored-Q6_K/mmproj-Inkling-2-Mini-Uncensored-F16.gguf", None, "Images and scans",
-                  {}, True, "Reading photos, scans and screenshots."),
     "qwen4-35b-uncensored": ("Qwen4 35B Uncensored",
                              "Qwen4-35B-A3B-Uncensored-Q5_K_M/Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf",
                              "Qwen4-35B-A3B-Uncensored-Q5_K_M/mmproj-Qwen4-35B-A3B-F16.gguf", None, "No refusals", QWEN, True,
@@ -49,7 +44,7 @@ MORE = [MODELS_LLM] + ([Path(os.environ["VOSA_MODELS_NEW"])] if os.environ.get("
 
 
 # One model in several versions: the first one that is there does the work. The small ones answered 102 questions as well as the big ones, did the ten hard coding jobs, and are two to three times as fast (24 Dec 2026).
-SAME = {"qwen4-35b": ("qwen4-small", "qwen4-35b"), "qwen4-35b-uncensored": ("qwen4-abl-small", "qwen4-uncensored-small", "qwen4-35b-uncensored"),
+SAME = {"qwen4-35b": ("qwen4-small", "qwen4-35b"), "qwen4-35b-uncensored": ("qwen4-abl-small", "qwen4-35b-uncensored"),
         "ornith-9b": ("gemma-4-e4b", "ornith-9b")}  # the small one for calls, checks and weak PCs: Gemma starts to speak after 2 s instead of 3.6, with better Czech and half the memory (28 Dec 2026)
 if os.environ.get("VOSA_PREFER"):  # only in self-tests: this version first
     SAME = {k: tuple(sorted(v, key=lambda i: i != os.environ["VOSA_PREFER"])) for k, v in SAME.items()}

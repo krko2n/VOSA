@@ -1,5 +1,6 @@
 """VOSA's app server. Only on 127.0.0.1, and only for a caller that knows the token of this start."""
 import asyncio
+import ctypes
 import importlib
 import json
 import os
@@ -354,7 +355,7 @@ class App:
 
     async def post_test_script(self, req):
         d = await req.json()
-        self.agent.scripts[d["chat"]] = {"calls": d["calls"], "more": d.get("more", 0), "check": d.get("check"), **{k: d[k] for k in ("then", "top") if k in d}}  # more: this many messages after it get a plain answer too
+        self.agent.scripts[d["chat"]] = {"calls": d["calls"], "more": d.get("more", 0), "check": d.get("check"), **{k: d[k] for k in ("then", "top", "say") if k in d}}  # more: this many messages after it get a plain answer too
         return _json({})
 
     async def get_test_prompt(self, req):
@@ -554,6 +555,8 @@ async def _file(p):
 
 
 def main():
+    # Children inherit this: when one crashes, Windows sends no crash report with a piece of its memory to Microsoft
+    ctypes.windll.kernel32.SetErrorMode(0x8003)
     app = App()
     # VOSA.exe waits for this line; aiohttp calls it only when the port is really open
     ready = (lambda *_: print(f"READY {PORT}", flush=True)) if "--ready" in sys.argv else None

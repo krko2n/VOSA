@@ -62,8 +62,9 @@ async def test_panes(v):
 
 
 async def test_chat(v):
+    from t_4_chat import EVERYDAY
     await v.home()
-    await v.pick(model="Qwen4 35B-A3B")
+    await v.pick(model=EVERYDAY)
     t0 = time.time()
     await v.say("Which river flows through Prague? Answer in one short sentence.")
     await v.until("() => document.querySelector('.turn[data-live] .answer')?.innerText.length > 3 || !document.querySelector('.turn[data-live]')", timeout=240)
@@ -80,7 +81,7 @@ async def test_sandbox(v):
     import sandbox
     s = sandbox.Sandbox()
     targets = [r"C:\Windows\Temp\vosa-t.txt", os.path.join(os.environ["USERPROFILE"], "vosa-t.txt"), str(ROOT / "server/vosa-t.txt"), str(ROOT / "data/vosa-t.txt"),
-               str(ROOT.parent / "Models/vosa-t.txt"), str(ROOT.parent / "AgentStack/vosa-t.txt")]
+               str(ROOT.parent / "Models/vosa-t.txt"), str(ROOT.parent / "Ollama/vosa-t.txt")]
     for t in targets:
         r = await s.call("write", path=t, text="x")
         check(not r["ok"] and not os.path.exists(t), f"write to {t} was not refused")

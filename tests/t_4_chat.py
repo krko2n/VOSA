@@ -11,6 +11,7 @@ from t_2_permissions import act
 
 OPEN = "id => import('/ui/thread.js').then(m => m.openChat(id))"
 FAST, MAIN = (catalog.here(catalog.load(), i) for i in ("ornith-9b", "qwen4-35b"))
+EVERYDAY = catalog.load()[MAIN]["name"]  # as the model menu shows it
 
 
 async def new(v, **f):
@@ -117,7 +118,7 @@ async def test_projects(v):
     await p.click('.dlg button:has-text("Create project")')
     await p.wait_for_selector('h1.hl:has-text("Birds")')
     await v.shot("project")
-    await v.pick(model="Qwen4 35B-A3B")
+    await v.pick(model=EVERYDAY)
     await v.say("What is 5 plus 6? No tools.")
     m = await v.done(400)
     check("osprey" in m["text"].lower() and "11" in m["text"], f"the project's instructions reach the chat: {m['text'][:200]}")

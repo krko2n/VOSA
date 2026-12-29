@@ -19,7 +19,7 @@ def label_low(folder):
         raise PermissionError("Folders on the system drive are never opened to agents.")
     models = AI / "Models"
     if p == Path(p.anchor) or p == AI or p in (ROOT, models) or ROOT in p.parents and p != SCRATCH and HOME not in p.parents \
-            or models in p.parents or (AI / "AgentStack") in (p, *p.parents):
+            or models in p.parents or (AI / "Ollama") in (p, *p.parents):
         raise PermissionError(f"{p} is not opened to agents.")
     p.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(["icacls", str(p), "/setintegritylevel", "(OI)(CI)low", "/T", "/C", "/Q"],

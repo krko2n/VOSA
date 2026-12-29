@@ -39,7 +39,7 @@ def pick(agent, chat, message):
     if chat["extra"].get("voice"):
         return first("ornith-9b"), "voice"
     if kinds & {"image", "video"}:
-        return first(*(("qwen4-35b", "inkling-2") if agent.models.hw["ram_mb"] >= 24000 else ("ornith-9b", "qwen4-35b"))), "reading an image"
+        return first(*(("qwen4-35b", "ornith-9b") if agent.models.hw["ram_mb"] >= 24000 else ("ornith-9b", "qwen4-35b"))), "reading an image"
     if FREE.search(text):
         return first("qwen4-35b-uncensored"), "no refusals"
     if "nemochonk" in have and agent.models.hw["ram_mb"] >= 24000 and agent.models.hw["vram_mb"] >= 10000 and chat["mode"] != "code" and not HURRY.search(text):

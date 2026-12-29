@@ -80,7 +80,7 @@ async def test_zz_offline(v):
 async def test_zz_host(v):
     """A new host snapshot against the one from before the first line of VOSA. Changes that another program made are named in host-not-vosa.txt, each with its proof, and shown in the result; any other change fails."""
     snap = ROOT / "logs/snapshots/host-test.json"
-    tools = ROOT.parent / "AgentStack/tools"
+    tools = ROOT / "tools"
     ps = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     r = await asyncio.to_thread(lambda: subprocess.run([*ps, str(tools / "snapshot-host.ps1"), str(snap)], capture_output=True, text=True, timeout=600))
     check(snap.exists(), r.stderr[-400:])

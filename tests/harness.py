@@ -157,7 +157,7 @@ class Vosa:
         await self.until("id => { const e = document.querySelector(`[data-q='${id}']`); return !e || e.classList.contains('answered'); }", qid, 15)
 
     async def done(self, timeout=600, answers=None):
-        """Wait for the end of the answer. Questions on the way get the given answer, or fail the test."""
+        """Wait for the end of the answer. Questions on the way get the given answer (or the main button, where a card has other ones), or fail the test."""
         t0 = time.time()
         while time.time() - t0 < timeout:
             q = self.page.locator('[data-q][data-color="red"]:not(.answered), [data-q][data-color="yellow"]:not(.answered)')
@@ -166,7 +166,8 @@ class Vosa:
                 if not answers or kind not in answers:
                     raise AssertionError(f"unexpected {kind} question: {(await q.first.inner_text())[:200]}")
                 qid = await q.first.get_attribute("data-q")
-                await self.answer(qid, answers[kind])
+                names = await q.first.locator("[data-answer]").evaluate_all("l => l.map(e => e.dataset.answer)")
+                await self.answer(qid, answers[kind] if answers[kind] in names else names[0])
             if not await self.page.locator(".turn[data-live]").count():
                 return await self.last()
             await asyncio.sleep(0.25)

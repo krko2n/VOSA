@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from harness import CDP, OUT, PORT, SLOT, check
-from t_4_chat import MAIN, new
+from t_4_chat import EVERYDAY, MAIN, new
 
 WEB = 11800 + SLOT
 SITE = f"http://127.0.0.1:{WEB}"
@@ -227,7 +227,7 @@ async def test_research(v):
     p = v.page
     await v.post("settings", searxng=SITE)
     await v.home()
-    await v.pick(model="Qwen4 35B-A3B")
+    await v.pick(model=EVERYDAY)
     await p.click('[data-action="research"]')
     check(await p.locator("#flow").count() == 1, "the message box shows Deep research")
     async with Watch(v) as w:

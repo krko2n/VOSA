@@ -118,7 +118,7 @@ PLAIN = ["What is the capital of Peru?", "Translate 'good morning, neighbour' to
 
 async def test_parts_model(v):
     good = parts = right = words = 0
-    bad, secs = [], []
+    bad, secs, asked = [], [], []
     for text, kinds in VISUAL + [(t, None) for t in PLAIN]:
         c = await new(v, model=MAIN, title="part", thinking="off")
         t0 = time.time()
@@ -130,6 +130,8 @@ async def test_parts_model(v):
         words += bool(got and m["text"].strip())
         ok = not got if kinds is None else bool({b["kind"] for b in got} & kinds)
         right += ok
+        if any(b["type"] == "question" for b in m["blocks"]):
+            asked.append(text[:40])
         if got:
             secs.append(time.time() - t0)
         drawn = await v.page.locator('[data-state="ready"]').count()
@@ -138,13 +140,14 @@ async def test_parts_model(v):
             bad.append(f"{text[:40]!r}: {[(b['kind'], b['state'], b.get('note'), b.get('about', '')[:80]) for b in got]} after {m['text'][-160:]!r}")
         if text.startswith(("How much would", "Quiz me", "Compare the", "Show the main")):
             await v.shot("part-" + (got[0]["kind"] if got else "none"))
-    print("parts:", bad, flush=True)
+    print("parts:", bad, "asked back:", asked, flush=True)
+    check(len(asked) <= 2, f"it asks back instead of answering: {asked}")
     check(parts and good / parts >= 0.95, f"{good} of {parts} parts valid: {bad}")
     n = len(VISUAL + PLAIN)
     check(right >= 0.9 * n, f"{right} of {n} prompts got the right form: {bad}")
     check(not [b for b in bad if any(b.startswith(repr(t[:40])) for t in PLAIN)], f"a plain prompt got a part: {bad}")
     check(words >= len(secs) / 2, f"only {words} of {len(secs)} answers with a part say something in words too")
-    return f"{good} of {parts} parts valid, {right} of {n} decisions right, {words} of {len(secs)} with words before the part, {sum(secs) / len(secs):.0f} s per answer with a part"
+    return f"{good} of {parts} parts valid, {right} of {n} decisions right, {words} of {len(secs)} with words before the part, asked back {len(asked)} times, {sum(secs) / len(secs):.0f} s per answer with a part"
 
 
 async def test_checker(v):

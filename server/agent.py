@@ -25,6 +25,7 @@ TOOL_CAP = 9000
 FULL = 0.82  # from here on the older steps of a running job become a summary
 FILE_WISH = re.compile(r"file|save|store|document|script|code|program|\bapp\b|page|site|html|css|json|csv|excel|word|pdf|\btable\b|folder|project|canvas|note|letter|essay|report|write|create|make|build|edit|change|fix|add|"
                        r"soubor|ulo[z\u017e]|dokument|skript|k[o\u00f3]d|str[a\u00e1]nk|slo[z\u017e]k|tabulk|pozn[a\u00e1]m|dopis|napi[s\u0161]|vytvo|ud[e\u011b]lej|postav|uprav|zm[e\u011b][n\u0148]|oprav|p[r\u0159]idej|\.\w{1,5}\b", re.I)
+ALOUD = re.compile(r"\s*(The|This) user('s (message|question|request)|\s+((also|just|now|only|probably|really|clearly)\s+)?(is asking|is requesting|wants|asks|asked|needs|would like))\b")  # so begins a thought, not an answer
 
 BRIEF = ("You are VOSA, [NAME]'s assistant on their own PC. Answer in the language of the message. Write exactly what is asked, complete and ready to use, without emoji and without talk around it. "
          "When a detail is missing, put a placeholder in square brackets.")
@@ -347,7 +348,7 @@ class Agent:
         for f in files:
             pics = [f["path"]] if f.get("kind") == "image" else [p for _, p in f.get("frames") or []]
             if pics and not eyes:
-                text += f"\n\n[Attached picture: {f['name']}. This model cannot see pictures; say so and offer Inkling-2-Mini or Qwen4 35B.]"
+                text += f"\n\n[Attached picture: {f['name']}. This model cannot see pictures; say so and offer Qwen4 35B.]"
             else:
                 images += [{"type": "image_url", "image_url": {"url": as_jpeg(p)}} for p in pics]
             if f.get("kind") != "image":
@@ -512,12 +513,13 @@ class Agent:
             script = self.scripts.get(chat["id"])
             if script is not None:
                 calls = script.pop("calls", None) or (script["then"].pop(0) if script.get("then") else None)
-                r = {"text": "" if calls else "Finished.", "think": "", "used": sum(map(size_of, msgs)) if "then" in script else 100, "timings": {},
+                r = {"text": script.pop("say", "") if calls else "Finished.", "think": "", "used": sum(map(size_of, msgs)) if "then" in script else 100, "timings": {},
                      "calls": [{"id": "", "name": c["name"], "arguments": json.dumps(c["arguments"])} for c in calls or []]}
                 if not calls:
                     script["more"] -= 1
                     if script["more"] < 0:
                         del self.scripts[chat["id"]]
+                if r["text"]:
                     await on_delta("text", r["text"])
             extra = {"temperature": 0, "seed": 7} if os.environ.get("VOSA_TEST") else {}
             if os.environ.get("VOSA_TEST_SEED"):  # the comparison of harnesses wants real, different runs
@@ -541,6 +543,9 @@ class Agent:
                 if cur["b"]:
                     cur["b"]["text"] = r["text"]
                     turn.push(cur["b"])
+            if r["calls"] and cur["b"] and ALOUD.match(r["text"]):  # without thinking, the small models sometimes think aloud before they use a tool: shown as a thought
+                cur["b"].update(type="think", seconds=round(time.time() - cur["t0"]))
+                self.emit("blocks", {"chat": chat["id"], "message": turn.mid, "blocks": turn.blocks})
             if r.get("loop"):
                 stuck += 1
                 if r["loop"] != "text" and stuck < 2:  # nothing useful came out: once more, straight to the answer

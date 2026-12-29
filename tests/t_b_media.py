@@ -90,8 +90,32 @@ async def test_generate_image_medium(v):
     return await image(v, "image-medium", 420)
 
 
+async def test_picture_choice(v):
+    """Which picture model: the card shows all of them before anything is unloaded, the one without refusals in a fast and a slow way."""
+    p = v.page
+    await new(v, title="which picture model")
+    await p.evaluate("() => import('/ui/thread.js').then(m => m.flow('gen', 'Make', 'image', { kind: 'image' }))")
+    await v.say("A poster of a red train.")
+    q = p.locator('[data-q][data-color="yellow"]:not(.answered)')
+    await q.wait_for(timeout=30000)
+    want = [g["id"] for g in await v.get("generators") if g["kind"] == "image"]
+    got = await q.locator("[data-pick]").evaluate_all("l => l.map(e => e.dataset.pick)")
+    check(got == want, f"the card offers {got}, wanted {want}")
+    t = {k: await q.locator(f'[data-pick="{k}"]').inner_text() for k in ("image-large-u", "image-large-u-slow")}
+    check("fast" in t["image-large-u"] and "15 seconds" in t["image-large-u"] and "slow" in t["image-large-u-slow"] and "90 seconds" in t["image-large-u-slow"], f"fast and slow are named: {t}")
+    await v.shot("picture-choice")
+    await v.answer(await q.get_attribute("data-q"), "cancel")
+    m = await v.done(30)
+    check(not [b for b in m["blocks"] if b["type"] in ("job", "media", "error")], f"cancel makes nothing: {m['blocks']}")
+    return f"{len(want)} models to choose from; fast and slow are told apart"
+
+
 async def test_generate_image_uncensored(v):
     return await image(v, "image-large-u", 420)
+
+
+async def test_generate_image_uncensored_slow(v):
+    return await image(v, "image-large-u-slow", 420)
 
 
 def apple():

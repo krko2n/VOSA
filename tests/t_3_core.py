@@ -8,7 +8,7 @@ from collections import Counter
 from ctypes import wintypes
 
 from harness import AI, OUT, ROOT, check
-from t_4_chat import FAST, MAIN
+from t_4_chat import EVERYDAY, FAST, MAIN
 
 
 class Value(ctypes.Structure):
@@ -151,7 +151,7 @@ async def test_models(v):
     i = len(h) - 1 - h[::-1].index(("loading", MAIN))
     check(("unloaded", FAST) in h[:i], f"the first model is unloaded before the second loads: {h}")
     await v.home()
-    await v.pick(model="Qwen4 35B-A3B")
+    await v.pick(model=EVERYDAY)
     await v.say("What is 12 times 12? Only the number.")
     m = await v.done()
     check("144" in m["text"], m["text"][:100])

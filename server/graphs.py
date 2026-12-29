@@ -1,5 +1,5 @@
 """Request graphs for the generators, with the settings of ComfyUI's own workflows for these models."""
-from paths import COMFY
+from functools import partial
 
 
 class G:
@@ -22,16 +22,15 @@ def size(p, small):
     return (w // 2 // 32 * 32, h // 2 // 32 * 32) if small else (w, h)
 
 
-# Pictures without refusals, best first (compared on 27 Dec 2026); each needs the settings of its maker, with those of the normal model they look bad: (name, steps, guidance, sampler, what to avoid, fast add-on)
-FREE_IMAGE = {
-    "NoctQ_V4_int8_convrot.safetensors": ("Noct Q V4", 25, 3, "euler", "low quality, blurry, deformed, watermark", None),
-    "qwen-image-2.1-omni-v0.2-INT8-ConvRot-comfy.safetensors": ("Omni v0.2", 8, 1, "er_sde", " ", "chatrlabs-omni-turbo-v0.2-8step-fp32.safetensors"),
-    "qwen_image_2.1_uncensored_int8_convrot.safetensors": ("Qwen Image 2.1 Uncensored", 35, 5, "er_sde", " ", None)}
-FREE_FILE = next((f for f in FREE_IMAGE if (COMFY / "ComfyUI/models/diffusion_models" / f).exists()), "NoctQ_V4_int8_convrot.safetensors")
+# How the Qwen picture models draw, each with the settings of its maker: steps, guidance, sampler, what to avoid, fast add-on
+NORMAL = (25, 1, "euler", "", None)
+OMNI = "qwen-image-2.1-omni-v0.2-INT8-ConvRot-comfy.safetensors"  # without refusals
+OMNI_FAST = (8, 1, "er_sde", " ", "chatrlabs-omni-turbo-v0.2-8step-fp32.safetensors")
+OMNI_SLOW = (35, 5, "er_sde", " ", None)
 
 
-def qwen_image(p, seed, small, model):
-    _, steps, cfg, sampler, avoid, addon = FREE_IMAGE.get(model, ("", 25, 1, "euler", "", None))
+def qwen_image(p, seed, small, model, way=NORMAL):
+    steps, cfg, sampler, avoid, addon = way
     g = G()
     w, h = size(p, small)
     clip = g.add("CLIPLoader", clip_name="qwen3vl_8b_int8_convrot.safetensors", type="qwen_image", device="default")
@@ -169,7 +168,8 @@ def shape3d(p, seed, small, model):
 GENERATORS = {
     "image-large": ("image", "Image Large", "Qwen Image 2.1", False, "most detail, best for text in a picture", "qwen_image_2.1_int8_convrot.safetensors", qwen_image),
     "image-medium": ("image", "Image Medium", "Chroma1 HD", False, "softer, freer styles", "Chroma1-HD-fp8mixed.safetensors", chroma),
-    "image-large-u": ("image", "Image Large", FREE_IMAGE[FREE_FILE][0], True, "without refusals", FREE_FILE, qwen_image),
+    "image-large-u": ("image", "Image Large, fast", "Omni v0.2", True, "without refusals, about 15 seconds, best for posters and graphics", OMNI, partial(qwen_image, way=OMNI_FAST)),
+    "image-large-u-slow": ("image", "Image Large, slow", "Omni v0.2", True, "without refusals, about 90 seconds, 35 steps instead of 8", OMNI, partial(qwen_image, way=OMNI_SLOW)),
     "edit-large": ("edit", "Photo edit Large", "Qwen Image Edit 2511", False, "changes a picture you attach", "qwen_image_edit_2511_int8_convrot.safetensors", edit),
     "video-large": ("video", "Video Large", "LTX 2.5 22B", False, "with sound, up to 10 seconds", "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", ltx),
     "video-large-u": ("video", "Video Large", "LTX 2.5 Uncensored", True, "without refusals", "ltx25_uncensored_v1.1-int8.safetensors", ltx),

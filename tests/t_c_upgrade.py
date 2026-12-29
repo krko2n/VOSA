@@ -518,6 +518,17 @@ async def test_steer(v):
     return f"the running answer turned after {time.time() - t0:.0f} s in all, kept what it had written and remembers it"
 
 
+def no_report(pid):
+    """Windows starts no crash report for this program (SetErrorMode, inherited from the server)."""
+    import ctypes
+    k, nt, mode = ctypes.windll.kernel32, ctypes.windll.ntdll, ctypes.c_ulong()
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = ctypes.c_void_p(k.OpenProcess(0x1000, False, pid))
+    r = nt.NtQueryInformationProcess(h, 12, ctypes.byref(mode), 4, None)  # 12: its error mode
+    k.CloseHandle(h)
+    return r == 0 and bool(mode.value & 2)
+
+
 async def test_recovery(v):
     """The model's program is killed in the middle of an answer: VOSA loads it once more and carries on."""
     await v.home()
@@ -530,6 +541,7 @@ async def test_recovery(v):
     await writing(v, 60)
     new = await pid(v)
     check(new.pid != old.pid, "still the same program")
+    check(no_report(new.pid), "a crash of the model's program would send a report to Microsoft")
     new.kill()  # a second time: now it says what happened instead of trying forever
     await v.until("() => !document.querySelector('.turn[data-live]')", None, 60)
     m = await v.last()
@@ -612,6 +624,22 @@ async def test_uninvited(v):
         await v.answer(await v.page.locator('[data-q]:not(.answered)').last.get_attribute("data-q"), "cancel")
         await v.done(30)
     return "no card for an ordinary question; the card comes for a wish in English and in Czech"
+
+
+async def test_thinks_aloud(v):
+    """What a model says about "the user" before it uses a tool is a thought, not an answer; other words before a tool stay."""
+    from t_4_chat import new
+    look = {"name": "list_files", "arguments": {"path": "."}}
+    for say, kind in (("The user is asking for advice on the way to school. I should look first.", "think"), ("I look into the folder first.", "text"), ("The user manual is in this folder.", "text")):
+        c = await new(v, title="aloud", folder=str(OUT.parent))
+        await v.post("test_script", chat=c, calls=[look], say=say)
+        await v.say("Train or bus?")
+        m = await v.done(30)
+        check([b["type"] for b in m["blocks"] if b.get("text") == say] == [kind], f"{say!r}: {[(b['type'], b.get('text')) for b in m['blocks']]}")
+        shown = [t.strip() for t in await v.page.locator(".turn").last.locator(".answer p").all_inner_texts()]
+        check((say in shown) == (kind == "text") and any("Finished" in t for t in shown), f"{say!r} in the window: {shown}")
+        check(await v.page.locator(".think").count() == (kind == "think"), "one line for the thought")
+    return "a thought before a tool is folded away, ordinary words stay"
 
 
 async def test_bash(v):
@@ -769,8 +797,8 @@ async def test_quick_settings(v):
     check("--fit on" in ask(moe, 15000) and "moe-cache" not in ask(moe, 15000) and "-ub 2048" in ask(moe, 15000), f"too little RAM: {ask(moe, 15000)}")
     check("moe-cache" not in ask(moe, 22000, build="vulkan") and "moe-cache" not in ask(moe, 22000, vram=4096) and "draft" not in ask(moe, 22000, vram=4096), "other cards")
     check("--fit on" in ask(dense, 22000) and "draft" not in ask(dense, 22000), ask(dense, 22000))
-    q = known.get("qwen4-35b")
-    check(not q or q["mtp"] and 20000 < q["expert_mb"] < 22000, f"read from the file: {q and (q['mtp'], q['expert_mb'])}")
+    q = known.get("qwen4-small")
+    check(not q or q["mtp"] and 11680 < q["expert_mb"] < 12280, f"read from the file: {q and (q['mtp'], q['expert_mb'])}")
     return "expert cache with enough RAM, split layers without; word guessing only where the layer exists" + ("" if q else " (Qwen4 is not here)")
 
 
@@ -1209,10 +1237,10 @@ async def test_model_info(v):
     await p.click("#pick-model")
     n = await p.locator(".pop [data-info]").count()
     check(n == len(models), f"{n} of {len(models)} models in the menu have an i")
-    await p.hover('.pop [data-info="qwen4-35b"]')
+    await p.hover('.pop [data-info="qwen4-small"]')
     await p.wait_for_selector(".infocard")
     t = await p.inner_text(".infocard")
-    check("Qwen4 35B-A3B" in t and "37.1 GB" in t and "measured on this PC" in t and "Memory needed" in t, f"the card: {t}")
+    check("Qwen4 35B small" in t and "27 GB" in t and "measured on this PC" in t and "Memory needed" in t, f"the card: {t}")
     box = await p.evaluate("() => { const r = document.querySelector('.infocard').getBoundingClientRect(); return [r.left >= 0, r.top >= 0, r.right <= innerWidth, r.bottom <= innerHeight]; }")
     check(all(box), f"the card leaves the window: {box}")
     await v.shot("info-card")
