@@ -1,5 +1,6 @@
 """Hearing (whisper.cpp) and speaking (Kokoro in English, Piper in Czech). Everything goes through files and memory; nothing here plays or records sound."""
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -17,13 +18,14 @@ from aiohttp import web
 import hw as hwmod
 import me
 from models import adopt
-from paths import BIN, LOGS
+from paths import BIN, DATA, LOGS
 
 PORT = int(os.environ.get("VOSA_HEAR_PORT") or 11713)
 VOICES = {  # id: (name, gender, accent for the pronunciation)
     "af_heart": ("Heart", "female", "en-us"), "af_bella": ("Bella", "female", "en-us"), "bf_emma": ("Emma", "female", "en-gb"),
     "am_michael": ("Michael", "male", "en-us"), "am_fenrir": ("Fenrir", "male", "en-us"), "bm_george": ("George", "male", "en-gb")}
 DEFAULT = "am_michael"
+KEPT = DATA / "voice"  # short sentences as sound, see Voice.keep()
 WINDOW = 512  # the shortest piece of sound the hearing looks at, in steps of 20 ms
 SAMPLE = "Hello, I am {name}. The train to Prague leaves at half past seven, so take your keys and a warm coat."
 # Names and words the user uses; whisper then writes Czech words inside English speech the Czech way.
@@ -33,6 +35,10 @@ HINT = ("[NAME] is a student from Czechia. He speaks English with Czech words in
 
 HINT_EN = ("This is English speech. [NAME] plays chess, writes code and checks tests. A few words are Czech, for example paní učitelka, v úterý, rohlíky, svíčková, nádraží, čeština, úkol, "
            "Karel Čapek, Olomouc, Budějovice.")
+
+
+# For Jarvis. Measured on 30 Dec 2026 with 80 orders in a Czech accent: 45 whole sentences right; with HINT and HINT_EN one after the other, as before, 34, and five times slower.
+ORDERS = ("[NAME] speaks English with a Czech accent and gives orders to Jarvis, the assistant on a PC with Spotify, Discord, Minecraft, a browser, a calculator, timers, windows, screens, volume and settings.")
 
 
 def unhint(t, hint):
@@ -191,8 +197,29 @@ class Voice:
             return self._czech(text)
         return self._kokoro().create(text, voice=voice, speed=1.0, lang=VOICES[voice][2])
 
+    def _kept(self, text, voice=None):
+        return KEPT / f"{voice or self.current()}-{hashlib.sha1(text.encode()).hexdigest()[:12]}.wav"
+
+    async def keep(self, texts):
+        """Short sentences that must come at once lie ready as files: about 50 KB each, and the voice (2 s to load) stays out of the memory. Those of a voice he had before go. True when something had to be made."""
+        want = {self._kept(t): t for t in texts}
+        new = [f for f in want if not f.exists()]
+        for f in KEPT.glob("*.wav") if new else ():
+            if f not in want:
+                f.unlink(missing_ok=True)
+        for f in new:
+            wav = await self.speak(want[f])
+            KEPT.mkdir(parents=True, exist_ok=True)
+            part = f.with_suffix(".part")
+            part.write_bytes(wav)
+            part.replace(f)
+        return bool(new)
+
     async def speak(self, text, voice=None):
         """Text to WAV bytes."""
+        f = self._kept(text, voice)
+        if f.exists():
+            return await asyncio.to_thread(f.read_bytes)
         async with self.lock:
             x, rate = await asyncio.to_thread(self._speak, text, voice or self.current())
         return await asyncio.to_thread(to_wav, x, rate)
@@ -236,6 +263,8 @@ class Voice:
         await self.start_hearing()
         try:
             t = await self._listen(wav, language, hint, full=self.on_gpu)  # the short window is faster on the processor, but it can miss words
+            if hint is ORDERS:
+                return t
             sec, second = spoken(wav), None
             if self.on_gpu and language == "en" and hint is HINT and sec > 1.2:  # 0.1 s more: a second hearing that leans to English
                 second = await self._listen(wav, language, HINT_EN, full=True)

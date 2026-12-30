@@ -16,7 +16,7 @@ from paths import BIN
 
 TEST = bool(os.environ.get("VOSA_TEST"))
 RATE, STEP = 16000, 1280  # 80 ms pieces: the wake word model counts in them
-PAUSE, WAIT, MOST = 0.7, 5.0, 20.0  # seconds: quiet that ends an order, silence after the wake word, longest order
+PAUSE, BREATH, MORE, WAIT, MOST = 0.7, 2.0, 1.7, 5.0, 40.0  # seconds: quiet after which he starts to understand what was said so far; quiet that ends an order; so much more when it is only half a sentence; silence after the wake word; longest order
 SURE = 0.5  # score of the wake word model
 
 
@@ -96,14 +96,17 @@ class Wake:
 class Ears:
     """States: off (microphone closed), wait (only the wake word counts, also while Jarvis speaks), hear (an order is spoken)."""
 
-    def __init__(self, woke, order, level, failed=print):
-        self.woke, self.order, self.level, self.failed = woke, order, level, failed  # called from the sound thread
+    def __init__(self, woke, order, level, failed=print, alone=None, draft=lambda x: None):
+        self.woke, self.order, self.level, self.failed, self.alone, self.draft = woke, order, level, failed, alone, draft  # called from the sound thread
+        self.called = False  # by his name, and nothing was said after it yet
+        self.least = 0.0025  # what is quieter than this is never a word
+        self.breath, self.early, self.enough, self.half = BREATH, None, None, None  # early: what was said up to a pause; enough, half: the same again when nothing more has to come, or something surely does
         self.state, self.word, self.device = "off", True, None
         self.wake = self.thread = None
         self.end = threading.Event()
         self.feed, self.real = collections.deque(), False  # self-tests put their sound here; real: as fast as a person speaks
         self.last = collections.deque(maxlen=25)  # two seconds
-        self.floor, self.parts, self.t0, self.quiet, self.loud, self.talking, self.patience, self.waited = 0.004, [], 0, 0, 0, False, WAIT, 0
+        self.floor, self.top, self.parts, self.t0, self.quiet, self.run, self.talking, self.patience, self.waited = 0.004, 0, [], 0, 0, 0, False, WAIT, 0
 
     # ---------- the microphone ----------
     def start(self, device=None, word=True):
@@ -178,9 +181,14 @@ class Ears:
     def listen(self, patience=WAIT, on=False):
         """An order comes now, without the wake word: the key, a click, or an answer to Jarvis's question. on: the sentence goes on, so what was said since its first half counts too."""
         tail = list(self.last) if on else []
-        self.parts, self.t0, self.quiet, self.loud, self.patience, self.waited = tail, time.time(), 0, 0, patience, 0
-        self.talking = sum(float(np.sqrt((x ** 2).mean())) > max(0.006, self.floor * 2.6) for x in tail) * STEP / RATE > 0.15
-        self.state = "hear"
+        self.parts, self.t0, self.quiet, self.run, self.top, self.patience, self.waited, self.early, self.enough, self.half = tail, time.time(), 0, 0, 0, patience, 0, None, None, None
+        self.talking = sum(float(np.sqrt((x ** 2).mean())) > max(self.least, self.floor * 2.6) for x in tail) * STEP / RATE > 0.15
+        self.state, self.called = "hear", False
+
+    def _said(self):
+        """Everything up to now, without the long silence at its end: out of silence the hearing makes words."""
+        n = int((self.quiet - 0.4) * RATE / STEP)
+        return np.concatenate(self.parts[:-n] if 0 < n < len(self.parts) else self.parts)
 
     def _step(self, x):
         s = self.state
@@ -192,27 +200,37 @@ class Ears:
                 self.wake.reset()
                 tail = list(self.last)[-17:]  # with his whole name: half of it would be heard as another word
                 self.listen()
-                self.parts = tail
+                self.parts, self.called = tail, self.alone is not None
                 self.last.clear()
                 self.woke()
             return
         self.parts.append(x)
         if not self.talking:  # the silence before the first word: only its end belongs to the order, else a minute of it would go to the hearing
             del self.parts[:-25]
-            if self.loud == 0:
+            if self.run == 0:
                 self.floor = min(0.02, self.floor * 0.97 + r * 0.03) if r < self.floor * 3 else self.floor * 1.003
-        on, sec = r > max(0.006, self.floor * 2.6), STEP / RATE
+        sec = STEP / RATE
+        self.run = self.run + sec if r > max(self.least, self.floor * 2.6, self.top * 0.07) else 0  # a breath is much quieter than the words before it
         self.level(r)
-        if on:
-            self.loud, self.quiet = self.loud + sec, 0
-            self.talking = self.talking or self.loud > 0.15
+        if self.run > (0.2 if self.quiet and self.talking else 0.15):  # one or two steps alone are a click of the mouse or a key: that does not make a pause longer
+            self.talking, self.quiet, self.early, self.top = True, 0, None, max(self.top * 0.98, r)
         else:
             self.quiet += sec
-            self.loud = self.loud if self.talking else 0
         self.waited += 0 if self.talking else sec
+        # Measured on 30 Dec 2026 with 6 voices at 2 speeds: his name ends at most one step after it was recognised, "stop" right behind it is two steps or more, an order comes within 0.3 s.
+        if self.called and not self.talking and (self.quiet > PAUSE or self.waited > 2):  # 2 s: clicks of a mouse are neither silence nor words
+            self.state, self.called, self.parts = "wait", False, []
+            self.wake.reset()
+            self.last.clear()
+            self.alone()
+            return
         long = len(self.parts) * sec
-        if self.talking and self.quiet > PAUSE or long > MOST or not self.talking and self.waited > self.patience:
-            said, self.parts = (np.concatenate(self.parts) if self.talking else None), []
+        if self.talking and self.quiet > PAUSE and self.early is None:
+            self.early = self._said()
+            self.draft(self.early)
+        same = lambda x: x is not None and x is self.early
+        if self.talking and (self.quiet > self.breath + MORE * same(self.half) and self.run == 0 or same(self.enough)) or long > MOST or not self.talking and self.waited > self.patience:
+            said, self.parts = (self._said() if self.early is None else self.early) if self.talking else None, []
             self.state = "wait"
             self.wake.reset()
             self.last.clear()
@@ -260,4 +278,4 @@ class Mouth:
         self.halt.set()
 
 
-NAME = re.compile(r"^(?P<before>.{0,48}?)\b(?:jarvis|jarvi[cs]e?s?|jarves|jervis|d[\u017ez]\u00e1rvis\w*|d[\u017ez]arvis\w*|charvis|garvis|travis)\b['\u2019s]*\W*", re.I | re.S)
+NAME = re.compile(r"^(?P<before>.{0,48}?)\b(?:hey|hej)?(?:jarvis|jarvi[cs]e?s?|jarves|jervis|d[\u017ez]\u00e1rvis\w*|d[\u017ez]arvis\w*|charvis|garvis|travis)\b['\u2019s]*\W*", re.I | re.S)

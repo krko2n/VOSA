@@ -3,6 +3,7 @@ and the orb that VOSA.exe draws (window/Orb.cs). The cheapest way comes first: a
 import asyncio
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -13,6 +14,7 @@ from aiohttp import web
 
 import catalog
 import ears as sound
+import voice as hearing
 import hw as hwmod
 import me
 import names
@@ -26,6 +28,12 @@ SMALL, BIG = "ornith-9b", "qwen4-35b"  # catalog.here says which size of them is
 CTX = 16384
 QUIET = float(os.environ.get("VOSA_JARVIS_QUIET") or 600)  # seconds without an order; then the memory of model, hearing and voice is given back
 TALK = float(os.environ.get("VOSA_JARVIS_TALK") or 60)  # seconds after an answer in which he hears without his name
+SURE = 10  # seconds after his greeting in which every word is surely for him
+AGAIN = 1800  # seconds without a word; after them he greets you like somebody who comes in
+DAYS = ("Good morning.", "Good afternoon.", "Good evening.")
+HELP = ("What can I do for you?", "How can I help?", "I am listening.")
+HERE_I_AM = ("Yes?", "I am here.", "Go ahead.", "I am listening.", "How can I help?")
+AT_ONCE = {"stop", "volume", "media", "time", "date", "timers_off"}  # nobody goes on speaking after these: no pause is waited for
 STEPS = 14
 TOOLS = [
     fn("open", "Open a program, a folder or a website, when nothing more is to be done in it.", {"what": S("its name")}),
@@ -78,15 +86,16 @@ class Busy(Exception):
 class Jarvis:
     def __init__(self, app):
         self.app, self.agent, self.db, self.desktop, self.voice = app, app.agent, app.db, app.desktop, app.voice
-        self.ears = sound.Ears(self._woke, self._order, self._level, self._failed)
+        self.ears = sound.Ears(self._woke, self._order, self._level, self._failed, self._alone, self._draft)
         self.mouth = sound.Mouth()
         self.key = f"jarvis.{app.hw['computer']}"  # each PC has its own monitors, microphones and rules: at school he is off until somebody switches him on
         self.state, self.note, self.job, self.used, self.quiet = "off", "", None, time.time(), True
         self.asking = None      # (question id, future) of a question of his own
         self.jobs = {}          # chat id -> what was given to VOSA
-        self.replaced, self.half = False, ""
+        self.replaced, self.half, self.early = False, "", None  # early: (sound up to a pause, the task that understands it)
         self.skip, self.saying = None, False
         self.talk, self.voiced, self.loose, self.strange = 0, False, False, 0  # the conversation is open until then; the last order was spoken; it came without his name; how often in a row it was not for him
+        self.met, self.hi, self.sure = 0, "", 0  # when he last greeted or got an order; the words of his greeting; until then every word is for him
         self.halted = self.loaded = self.busy = False
         self.windows = set()    # windows that he opened
         self.sent, self.script = [], None  # for the self-tests
@@ -94,7 +103,7 @@ class Jarvis:
 
     # ---------- settings ----------
     def cfg(self):
-        return {"on": False, "word": True, "talk": True, "hidden": False, "moves": True, "speak": True, "monitor": "", "places": {}, "mic": "", "language": "en", **(self.db.get(self.key) or {})}
+        return {"on": False, "word": True, "talk": True, "hidden": False, "moves": True, "speak": True, "monitor": "", "places": {}, "mic": "", "language": "en", "breath": sound.BREATH, **(self.db.get(self.key) or {})}
 
     def set(self, **d):
         self.db.set(self.key, {**self.cfg(), **d})
@@ -140,6 +149,12 @@ class Jarvis:
     def _woke(self):
         self._call(self.woke)
 
+    def _alone(self):
+        self._call(self.alone)
+
+    def _draft(self, x):
+        self._call(self.draft, x)
+
     def _order(self, x):
         self._call(self.heard, x)
 
@@ -156,11 +171,85 @@ class Jarvis:
 
     def woke(self):
         """His name was called: whatever he says now can wait, and the hearing starts while the order is still being spoken."""
-        self.used, self.loose, self.strange = time.time(), False, 0
+        self.used, self.loose, self.strange, self.sure = time.time(), False, 0, 0
         self.mouth.stop()
         self.go("hear")
         self.show(heard="Listening")
         self.app.loop.create_task(self.warm())
+
+    async def words(self, x):
+        lang = self.cfg()["language"]
+        return await self.voice.listen(sound.to_wav(x), lang, hearing.ORDERS if lang == "en" else "")
+
+    def draft(self, x):
+        """A pause while somebody speaks. What was said so far is understood already now, so a long pause costs no time later; he goes on listening."""
+        t = self.app.loop.create_task(self.words(x))
+        self.early = (x, t)
+        t.add_done_callback(lambda t: self.sooner(x, t))
+
+    def sooner(self, x, t):
+        if t.cancelled() or t.exception() or not self.early or self.early[0] is not x or self.ears.state != "hear":
+            return
+        name = sound.NAME.match(t.result())
+        text = orders.for_him(t.result(), name, self.loose)
+        if name and not text or (orders.parse(text) or [""])[0] in AT_ONCE or (self.asking or self.offers) and re.fullmatch(r"\W*(yes|yeah|no|nope|ano|ne)( please| thanks)?\W*", text, re.I):
+            self.ears.enough = x
+            return
+        if orders.unfinished(text):
+            self.ears.half = x
+        if text and not self.loose:
+            self.show(heard=text.rstrip(" .") + " ...")
+
+    def alone(self):
+        """Only his name was called, and then came silence."""
+        if self.asking:  # his question is still open: he waits for the answer
+            self.ears.listen()
+        else:
+            self.begin(self.greet())
+
+    def hello(self, fresh=False):
+        """After a while a whole greeting, soon after the last words a short one, never the same twice in a row."""
+        h = time.localtime().tm_hour
+        day = DAYS[0 if 4 <= h < 12 else 1 if 12 <= h < 18 else 2]
+        if not self.cfg()["word"]:  # the microphone is closed: he does not say that he listens
+            return day
+        long = fresh or time.time() - self.met > AGAIN
+        text = random.choice([t for t in (HELP if long else HERE_I_AM) if t not in self.hi])
+        return f"{day} {text}" if long else text
+
+    async def greet(self, fresh=False):
+        """He wakes up: a few words, so that you know it without looking, and then he listens without his name, as long as after an answer. fresh: he was just switched on."""
+        c, busy = self.cfg(), bool(self.busy or self.job and not self.job.done())
+        text = "Yes?" if busy else self.hello(fresh)
+        self.hi, self.met, self.used, self.quiet = text, time.time(), time.time(), False
+        if self.ears.state == "hear":  # his own voice is no order
+            self.ears.state = "wait"
+        self.show(text, stay=6)
+        if c["speak"] and not busy:
+            whole = await self.aloud(text)
+            if whole:
+                await asyncio.sleep(0.05 if TEST else 0.35)
+            if not whole or self.ears.state != "wait" or self.mouth.halt.is_set():  # called again, stopped, switched off, or the microphone is closed
+                if self.ears.state != "hear" and self.state == "speak":
+                    self.rest()
+                return
+        elif self.ears.state != "wait":
+            self.rest()
+            return
+        self.app.loop.create_task(self.rehearse())
+        go_on = c["talk"] and not busy
+        self.talk, self.voiced = time.time() + TALK if go_on else 0, True
+        await self.listen(TALK if go_on else SURE)
+        self.sure = time.time() + SURE
+
+    async def rehearse(self):
+        """The greetings lie ready as sound, so that he answers his name at once."""
+        if self.cfg()["speak"] and not (TEST and self.script is not None):
+            try:
+                if await self.voice.keep({*DAYS, *HELP, *HERE_I_AM}):
+                    self.used, self.quiet = time.time(), False  # the voice was loaded for it; tidy() gives its memory back
+            except Exception as e:  # then he makes them when he needs them
+                print("jarvis:", e, file=sys.stderr)
 
     async def warm(self):
         try:
@@ -173,7 +262,7 @@ class Jarvis:
         if x is None and self.half:  # nothing more came: then the half is all he has
             text, self.half = self.half, ""
             self.after_listening()
-            self.begin(self.order(text))
+            self.begin(self.again() if orders.scrap(text) else self.order(text))
             return
         if x is None and self.asking:  # his question stays on the screen; a click still answers it
             self.go("ask")
@@ -183,6 +272,8 @@ class Jarvis:
             self.show()
             self.after_listening()
             return
+        if self.sure:
+            self.loose, self.sure = time.time() - len(x) / sound.RATE > self.sure, 0
         self.begin(self.from_sound(x))
 
     def after_listening(self):
@@ -209,28 +300,45 @@ class Jarvis:
     async def from_sound(self, x):
         if not self.loose:  # without his name it may be a cough or somebody else: the colour changes when it is an order
             self.go("think")
-        lang = self.cfg()["language"]
-        await self.from_text(await self.voice.listen(sound.to_wav(x), lang, *([] if lang == "en" else [""])))
+        early, self.early = self.early, None
+        await self.from_text(await (early[1] if early and early[0] is x else self.words(x)), waited=self.ears.half is x)
 
-    async def from_text(self, text):
+    async def again(self):
+        """Two or three words without sense: a model would make something up. Without a call they were not for him."""
+        if self.loose:
+            if not await self.onward(False):
+                self.show()
+                self.rest()
+            return
+        self.voiced = True
+        await self.say("I did not catch all of that. Please say it again.")
+
+    async def from_text(self, text, waited=False):
+        """waited: it is half a sentence, and he has given it more time already."""
         name = sound.NAME.match(text)
         loose = self.loose
         self.loose = self.loose and not name
         if not self.loose:
             self.after_listening()
-        text = orders.for_him(text, name, loose)
+        text = orders.joined(orders.for_him(text, name, loose))
+        text = text if self.loose else orders.meant(text)
+        if self.hi and not self.asking and not self.offers and f" {orders.plain(text)} " in f" {orders.plain(self.hi)} ":  # the microphone heard his own greeting
+            text = ""
+        self.hi = self.hi if not text else ""
         half, self.half = self.half, ""
         text = f"{half} {text}".strip()
-        if not half and not self.asking and orders.unfinished(text):
+        if waited and not self.asking and orders.scrap(text):
+            await self.again()
+            return
+        if not waited and not half and not self.asking and orders.unfinished(text):
             self.half = text
             self.show(heard=text.rstrip(" .") + " ...")
             await self.listen(2.0, on=True, loose=self.loose)
             return
         if not text:
             if name:
-                self.show("Yes?", stay=6)
-                await self.listen()
-            elif not self.loose or not await self.onward(False):
+                await self.greet()
+            elif not await self.onward(False):
                 self.show()
                 self.rest()
             return
@@ -243,7 +351,8 @@ class Jarvis:
         if self.ears.state == "off":
             self.ears.start(c["mic"] or None, c["word"])
         self.used = time.time()
-        self.loose = loose
+        self.loose, self.sure = loose, 0
+        self.ears.least = 0.005 if loose else 0.0025  # without a call only a voice that is near
         self.ears.listen(patience, on)
         self.go("hear")
         self.app.loop.create_task(self.warm())
@@ -287,7 +396,7 @@ class Jarvis:
 
     # ---------- an order ----------
     async def order(self, text):
-        self.used, self.quiet = time.time(), False
+        self.used, self.met, self.quiet = time.time(), time.time(), False
         loose, self.loose = self.loose, False
         p = orders.parse(text)
         word = "yes" if len(text.split()) <= 4 and re.match(r"\W*(yes|yeah|sure|ok|okay|ano|jo|do it)\b", text, re.I) else "no" if re.match(r"\W*(no|ne|nope|don'?t)\b", text, re.I) else ""
@@ -400,17 +509,22 @@ class Jarvis:
         stay = max(3.5, len(text.split()) * 0.45)
         self.show(text, heard, buttons, id, 0 if buttons else stay, go)
         if aloud and self.cfg()["speak"]:
-            self.saying = True
-            try:
-                for s in [m[1] for m in SENTENCE.finditer(text)] or [text]:
-                    if not await self.speak(s):
-                        break
-            finally:
-                self.saying = False
+            await self.aloud(text)
         if self.busy:  # the end of the whole order decides
             self.rest()
         elif not await self.onward(not buttons) and not buttons:
             self.rest()
+
+    async def aloud(self, text):
+        """Sentence by sentence. True when all of it was spoken."""
+        self.saying = True
+        try:
+            for s in [m[1] for m in SENTENCE.finditer(text)] or [text]:
+                if not await self.speak(s):
+                    return False
+            return True
+        finally:
+            self.saying = False
 
     async def speak(self, sentence):
         """True when it was spoken to the end."""
@@ -1131,10 +1245,13 @@ class Jarvis:
         self.tock = asyncio.Event()
         self.loops = [asyncio.create_task(self.clock()), asyncio.create_task(self.tidy())]
         await self.apply()
+        if self.cfg()["on"]:
+            self.app.loop.call_later(10, lambda: self.app.loop.create_task(self.rehearse()))
 
     async def apply(self):
         """The switch and the microphone as the settings say."""
         c = self.cfg()
+        self.ears.breath = c["breath"]
         self.app.models.beside = c["on"]
         self.note = ""
         if c["on"] and c["word"]:
@@ -1163,9 +1280,11 @@ class Jarvis:
     async def post(self, req):
         d = await req.json()
         do = d["do"]
-        if do in ("on", "word", "talk", "hidden", "moves", "speak", "mic", "language"):
+        if do in ("on", "word", "talk", "hidden", "moves", "speak", "mic", "language", "breath"):
             if do == "language" and d["value"] not in ("en", "cs", "auto"):
                 raise ValueError("Unknown language.")
+            if do == "breath":
+                self.ears.breath = d["value"] = min(5.0, max(0.7, float(d["value"])))
             v = d["value"] if "value" in d else d["on"]
             old = self.cfg()
             self.set(**{do: v})
@@ -1176,6 +1295,8 @@ class Jarvis:
                 await asyncio.to_thread(self.ears.stop)
             if do in ("on", "word", "mic"):
                 await self.apply()
+                if do == "on" and v and not old["on"] and not self.note:
+                    self.begin(self.greet(True))
             else:
                 self.put()
         elif do == "monitor":

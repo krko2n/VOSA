@@ -16,9 +16,19 @@ def plain(s):
     s = unicodedata.normalize("NFD", s.lower())
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
     s = re.sub(r"(?<=\d)\s*%", " percent", s)
-    s = re.sub(r"[!?;,\"]+|\.(?=\s|$)", " ", s)
+    s = re.sub(r"[!?;,\"\u2026]+|\.{2,}|\.(?=\s|$)", " ", s)
     s = re.sub(r"^(?:(?:please|jarvis|so|okay|ok|yo|hey|hi|hello|well|um|uh|just|ahoj|hele|prosim te|prosim|(?:can|could|would|will) you(?: please)?|muzes|i want you to)\s+)+", "", re.sub(r"\s+", " ", s).strip())
     return re.sub(r"\s+(?:please|prosim|for me|now|right now|thanks|thank you|hned|jarvis)$", "", s).strip()
+
+
+def meant(said):
+    """Nobody calls him and then tells him in the past tense what to do: "Opened the calculator" is a sound too much at the end of "open". Not for what he hears without a call."""
+    return re.sub(r"^((?:please )?)(open|clos|start|paus|play|minimi[sz]|maximi[sz])ed\b", lambda m: m[1] + m[2] + ("" if m[2].lower() in ("open", "start", "play") else "e"), said.strip(), flags=re.I)
+
+
+def joined(said):
+    """The hearing makes a full stop out of a pause: "Set a timer. For ten minutes, please." is one order."""
+    return re.sub(r"(?:\.{2,}|\u2026|[.?!,])\s+(for|to|and|in|into|with|from|of|on|at|by|about|because|or|that)\b(?! you\b)", lambda m: " " + m[1].lower(), said, flags=re.I)
 
 
 def number(w):
@@ -82,11 +92,22 @@ def for_him(text, name, loose):
     return whole if parting(whole) or known and len(behind.split()) < 3 and (not behind or (parse(behind) or ["thanks"])[0] == "thanks") else behind
 
 
+STARTS = re.compile(r"(?:(?:(?:can|could|would|will) you )?(?:please )?(?:set|start|make|create) (?:me )?(?:a|an|the) (?:timer|alarm|reminder|list)|(?:can|could|would|will) you(?: please)?(?: (?:tell|help|show|give) me)?|(?:please )?(?:tell|show|give|help|teach|let|remind) me(?: (?:about|how|what|the|to|that|a))?|i (?:want|need|would like|'?d like)(?: you)?(?: to)?|open|close|set|write|type|search|find|turn|put|make|move|click|what|how|why|when|where|who|which|"
+                    r"(?:what|how|who|where|when|why) (?:is|are|do|does|did|can|about)(?: (?:the|i|you|a))?|now|so|well|okay so|and|then|rekni mi|ukaz mi|chci|otevri|napis|najdi|co|jak|proc|kdy|kde|kdo)")
+
+
+def scrap(said):
+    """Too little to work with, also after a second pause: "Now ...", "Tell me"."""
+    return len(plain(said).split()) <= 4 and unfinished(said) and not parse(said)
+
+
 def unfinished(said):
     """Half a sentence with a pause after it: "no, not 221 times 25 ..." or "in the calculator ...". Then he listens on instead of answering."""
     t = plain(said)
     if parting(said):  # "No, that's all for today."
         return False
+    if re.search(r"(?:\.\.\.|\u2026)\W*$", said) and not parse(said) or STARTS.fullmatch(t) and not (said.rstrip().endswith("?") and not re.match(r"\W*(?:can|could|would|will) you\b", said, re.I)) and t != "how are you":  # the hearing itself writes "..." when somebody was not finished
+        return True
     if re.search(r"\b(?:and|or|but|the|a|for|because)$", t) and len(t.split()) > 1 and not re.match(r"wh|how", t) and not said.rstrip().endswith("?"):
         return True
     if len(t.split()) < 2 or said.rstrip().endswith("?") or VERB.search(t) or re.search(r"\b(?:tell|mute|unmute|lock|make|take|give|explain|translate|stop|thanks?|thank)\b", t) or nothing(said):
@@ -108,6 +129,8 @@ AWAY = [(k, re.compile(r"\b(?:" + p + r")\b")) for k, p in (
     ("off", r"(?:not|no longer|never|not going to) (?:really )?(?:be )?need(?:ing)? you(?: any ?more| any longer)?(?: (?:for )?" + DAY + r")?"),
     ("off", r"you (?:can|may|could|should|are free to|are allowed to) (?:now )?(?:go(?: home| away| offline| off)?(?= now| then| please|$)|leave(?= now| then|$)|(?:go )?(?:and )?(?:rest|relax)|(?:take|have|get) (?:(?:a|some|your) (?:break|rest)|(?:the )?rest of the (?:day|night|evening)(?: off)?|the (?:day|night|evening) off)|go to rest)|no (?:more )?need for you|(?:not|no longer) need(?:ed)?(?: your help)?(?= any ?more| any longer| today| tonight| now|$)"),
     ("bare", r"(?:turn|switch|shut|power|log|sign) (?:yourself |you )?off(?: yourself)?|(?:shut|power) (?:yourself |you )?down(?: yourself)?|(?:log|sign) (?:yourself |you )?out|shutdown|close yourself(?: down)?|go offline|deactivate(?: yourself)?|disable yourself|stand down|you are dismissed|dismissed"),
+    ("off", r"^(?:(?:ok|okay|so|now|just|please) )*(?:k\W?y\W?s|kiss|keys|kais|kays|kies|kill yourself)(?: (?:now|please))?$"),  # a short word of its own; alone it is heard in all these ways
+    ("off", r"(?:tear|torn|term|tur|turned) (?:yourself|your self) off|turn (?:yourself|your self)$"),  # "turn yourself off", heard wrongly or cut
     ("off", r"good ?nights?(?! (?:stor|song|kiss|mode|sleep))|night(?:y|ie)? night|^night(?: night)?$|sweet dreams|(?<!i )(?<!to )sleep (?:well|tight)|(?<!we )(?<!i )have (?:a |an )?(?:very )?(?:good|nice|great|lovely|pleasant|restful) (?:rest of the )?(?:night|evening|sleep)"),
     ("off", r"(?:going|go|off|heading|head|get|getting) (?:straight |back )?(?:to )?(?:go to )?(?:bed|sleep)|time (?:for|to go to|to) (?:bed|sleep)|(?:going|want|have) to turn in\b"),
     ("off", r"(?:see|talk to|speak to|speak with|talk with|hear|hear from|catch|meet) (?:you |ya |each other )(?:again )?(?:tomorrow|in the morning|next (?:week|time)|(?:on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)|(?:until|till|continue|carry on|go on|keep going|talk|rest|finish(?: \w+)?)(?: \w+){0,2} tomorrow|tomorrow (?:we|i|you)?(?: \w+){0,2} ?(?:continue|carry on|go on)"),
@@ -187,9 +210,9 @@ def parse(said, now=None):
     # ---------- sound
     if m := full(rf"(?:set |turn |put |nastav |dej )?(?:the )?(?:volume|sound|hlasitost|zvuk)(?: up| down)?(?: to| at| na)?\s+{N}(?: percent| procent\w*)?") or full(rf"(?:volume|hlasitost) {N}(?: percent| procent\w*)?"):
         return "volume", {"do": "set", "percent": int(min(100, number(m[1])))}
-    if full(r"(?:turn |make |put )?(?:the |it )?(?:volume |sound |music )?(?:a (?:bit|little) )?(?:up|louder|higher)(?: a (?:bit|little))?|turn (?:it|the (?:volume|sound|music)) up(?: a (?:bit|little))?|zesil(?: to| zvuk| hudbu)?|hlasiteji|pridej (?:zvuk|hlasitost)"):
+    if full(r"(?:turn |make |put )?(?:the |it )?(?:volume |sound |music )?(?:a (?:little bit|bit|little) )?(?:up|louder|higher)(?: a (?:little bit|bit|little))?|turn (?:it|the (?:volume|sound|music)) up(?: a (?:little bit|bit|little))?|zesil(?: to| zvuk| hudbu)?|hlasiteji|pridej (?:zvuk|hlasitost)"):
         return "volume", {"do": "up"}
-    if full(r"(?:turn |make |put )?(?:the |it )?(?:volume |sound |music )?(?:a (?:bit|little) )?(?:down|quieter|lower|softer)(?: a (?:bit|little))?|turn (?:it|the (?:volume|sound|music)) down(?: a (?:bit|little))?|zes?lab(?: to| zvuk| hudbu)?|ztis(?: to| zvuk| hudbu)?|tiseji|uber (?:zvuk|hlasitost)"):
+    if full(r"(?:turn |make |put )?(?:the |it )?(?:volume |sound |music )?(?:a (?:little bit|bit|little) )?(?:down|quieter|lower|softer)(?: a (?:little bit|bit|little))?|turn (?:it|the (?:volume|sound|music)) down(?: a (?:little bit|bit|little))?|zes?lab(?: to| zvuk| hudbu)?|ztis(?: to| zvuk| hudbu)?|tiseji|uber (?:zvuk|hlasitost)"):
         return "volume", {"do": "down"}
     if full(r"(?:mute|silence)(?: (?:the |my )?(?:sound|volume|pc|computer|audio|everything|it))?|(?:turn|switch) (?:the )?sound off|(?:turn|switch) off (?:the )?sound|ztlum(?: zvuk| to)?|vypni zvuk"):
         return "volume", {"do": "mute"}

@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from harness import ROOT, SHOTS, check
+from harness import DATA, ROOT, SHOTS, check
 from t_a_desktop import EXE, form, result
 
 u = ctypes.WinDLL("user32")
@@ -48,8 +48,28 @@ async def now(v, **d):
 
 
 async def on(v, **d):
+    """Switched on, and past his greeting: he waits for his name."""
+    was = (await v.get("jarvis"))["on"]
+    r = await now(v)
+    if not was:
+        await now(v, script=[], clear=True)
     await v.post("jarvis", do="on", on=True)
-    return (await wait(lambda: find("Jarvis", v.proc.pid), "the orb appears"))[0]
+    h = (await wait(lambda: find("Jarvis", v.proc.pid), "the orb appears"))[0]
+    if not was:
+        await said(v, "Good ")
+        await quiet(v)
+    return h
+
+
+async def quiet(v):
+    """One click while he listens: he waits for his name again."""
+    async def hears():
+        r = await now(v)
+        return r["state"] == "hear" or r["ears"] == "off" or r["state"] == "idle" and not r["played"]
+    await wait(hears, "he listens after his greeting", 10)
+    if (await now(v))["state"] == "hear":
+        await v.post("jarvis", do="tap")
+        await wait(lambda: _idle(v), "a click ends it")
 
 
 async def said(v, text, timeout=20):
@@ -129,8 +149,12 @@ async def test_jarvis_orb(v):
     await v.post("jarvis", do="monitor", name="")
     await p.evaluate("import('/ui/core.js').then(m => m.fire('view', 'settings:jarvis'))")
     await p.wait_for_selector('[data-jarvis="on"]')
+    await v.post("jarvis", do="word", on=True)
+    await now(v, script=[], clear=True)
     await p.click('[data-jarvis="on"]')
     h, r = (await wait(lambda: find("Jarvis", v.proc.pid), "the orb appears"))[0]
+    await said(v, "Good ")
+    await quiet(v)  # he greets and listens first, the rest is measured after it
     d = await v.get("jarvis")
     L = d["screens"]
     s = next(m for m in L if m["name"] == d["screen"])
@@ -184,7 +208,15 @@ async def test_jarvis_orb(v):
     await now(v, orb={"state": "idle"})
     # the window closes, Jarvis and the server go on; the page's memory is given back
     import psutil
-    kids = lambda: [c.name().lower() for c in psutil.Process(v.proc.pid).children(recursive=True)]
+
+    def kids():
+        out = []
+        for c in psutil.Process(v.proc.pid).children(recursive=True):
+            try:
+                out.append(c.name().lower())
+            except psutil.NoSuchProcess:  # it ended while it was asked
+                pass
+        return out
     check("msedgewebview2.exe" in kids(), "the page runs")
     await p.evaluate("window.chrome.webview.postMessage('close')")
     await wait(lambda: "msedgewebview2.exe" not in kids() and not find("VOSA", v.proc.pid), "the window and its page are gone", 20)
@@ -296,9 +328,12 @@ async def test_jarvis_talk(v):
     await v.home()
     knob = lambda: p.locator("#jarvis-switch").evaluate("e => [e.getAttribute('aria-checked'), e.dataset.s]")
     check(await knob() == ["false", "off"], f"off at first: {await knob()}")
+    await now(v, script=[], clear=True)
     await p.click("#jarvis-switch")
     check((await knob())[0] == "true", "the switch answers the click at once")
     await wait(lambda: find("Jarvis", v.proc.pid), "the orb appears")
+    await said(v, "Good ")
+    await quiet(v)
 
     async def shows(s):
         return (await knob())[1] == s
@@ -512,6 +547,169 @@ async def test_jarvis_game(v):
     return "fills in behind the game, asks for no mouse, the game stays in front"
 
 
+async def test_jarvis_wake(v):
+    """"Hey Jarvis": he greets, then he hears for a minute without his name. An order in the same breath gets no greeting, a pause in a sentence does not end it, and a click of the mouse is neither."""
+    import sys
+    import wave
+    import numpy as np
+    sys.path.insert(0, str(ROOT / "server"))
+    import ears as e
+    fix = ROOT / "tests" / "fixtures" / "jarvis"
+
+    def wav(n):
+        with wave.open(str(fix / f"{n}.wav")) as w:
+            return np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768
+    still, click = (lambda s: np.zeros(int(e.RATE * s), np.float32)), np.concatenate([np.random.default_rng(2).normal(0, .1, 480).astype(np.float32), np.zeros(int(e.RATE * .47), np.float32)])
+
+    def hear(*sound, breath=e.BREATH, sooner=False, half=False):
+        """What the ears tell, with the second at which they tell it."""
+        got, t = [], [0]
+        o = e.Ears(lambda: got.append(("woke", t[0], 0)), lambda x: got.append(("order", t[0], 0 if x is None else len(x) / e.RATE)), lambda r: None, print, lambda: got.append(("alone", t[0], 0)), lambda x: (got.append(("draft", t[0], 0)), setattr(o, "enough", x if sooner else None), setattr(o, "half", x if half else None)))
+        o.wake, o.state, o.breath = hear.model, "wait", breath
+        o.wake.reset()
+        x = np.concatenate([still(1), *sound]) + np.random.default_rng(1).normal(0, .001, int(e.RATE + sum(map(len, sound)))).astype(np.float32)
+        for i in range(len(x) // e.STEP):
+            t[0] = (i + 1) * e.STEP / e.RATE
+            o._step(x[i * e.STEP:(i + 1) * e.STEP])
+        return got
+    hear.model = e.Wake()
+    kinds = lambda got: [k for k, _, _ in got if k != "draft"]
+    name, order, pause = wav("name"), wav("with"), wav("pause")
+    a = hear(name, still(3))
+    check(kinds(a) == ["woke", "alone"] and 0.6 < a[1][1] - a[0][1] < 1.0, f"only his name: he notices it after a short silence: {a}")
+    b = hear(name, *[click] * 8)
+    check(kinds(b)[0] == "woke" and "order" not in kinds(b[:2]) and b[1][1] - b[0][1] < 2.3, f"his name, then somebody clicks: he notices it, or looks at once what was said: {b}")
+    for loud in (1, .2):
+        c = hear(still(3), order * loud, still(4))
+        check(kinds(c) == ["woke", "order"] and c[-1][2] > 1.5, f"an order in one breath, at {loud} of the loudness: {c}")
+    d = hear(pause, still(4))
+    end = 1 + len(pause) / e.RATE
+    check(kinds(d) == ["woke", "order"] and d[-1][2] > 3.5 and 1.8 < d[-1][1] - end < 2.3, f"1.4 s to think in the middle: still one order: {d}, it ends at {end:.1f}")
+    x = hear(pause, *[click] * 8)
+    check(kinds(x) == ["woke", "order"] and x[-1][1] - end < 2.8, f"clicks after it do not keep him waiting: {x}")
+    x = hear(pause, still(4), breath=1.0)
+    check(kinds(x)[:2] == ["woke", "order"] and x[2][1] < end - 0.5, f"set to a short pause he begins sooner: {x}")
+    x = hear(pause, still(6), half=True)
+    check(kinds(x) == ["woke", "order"] and 3.4 < x[-1][1] - end < 4.1, f"half a sentence gets more time: {x}")
+    x = hear(order, still(4), sooner=True)
+    check(kinds(x) == ["woke", "order"] and x[-1][1] - (1 + len(order) / e.RATE) < 1.1, f"nothing more can come after this order: {x}")
+
+    # in VOSA: switched on he greets and listens
+    await v.post("jarvis", do="word", on=True)
+    await now(v, script=[], clear=True, real=True)
+    await v.post("jarvis", do="on", on=True)
+    hello = await said(v, "Good ")
+
+    async def hears():
+        r = await now(v)
+        return r if r["state"] == "hear" == r["ears"] else None
+    r = await wait(hears, "he listens after his greeting")
+    check(5 < r["talk"] <= 12 and r["played"] == 2, f"for the time that is set, and he said it aloud: {r['talk']}, {r['played']}")
+    await quiet(v)
+    # called by his name
+    seen = []
+    for _ in range(3):
+        await now(v, clear=True, sound=str(fix / "name.wav"))
+
+        async def greets():
+            return next((q["say"]["text"] for q in (await now(v))["sent"] if q.get("say") and q["say"]["text"]), None)
+        seen.append(await wait(greets, "he answers his name", 10))
+        r = await wait(hears, "and then he listens")
+        check(r["played"] >= 1 and r["talk"] > 5, f"aloud, and for a while: {r['played']} {r['talk']}")
+        await quiet(v)
+    import jarvis as j
+    check(all(q in j.HERE_I_AM for q in seen) and seen[0] != seen[1] != seen[2], f"short ones, never the same twice: {seen}")
+    # the first words after the greeting are for him, and his own greeting is no order
+    n = await _count(v)
+    await now(v, clear=True, script=[{"text": "Canberra."}], sound=str(fix / "name.wav"))
+    own = await wait(greets, "he answers his name", 10)
+    await wait(hears, "he listens")
+    await now(v, loose=own)
+    await asyncio.sleep(1)
+    check(await _count(v) == n and (await now(v))["state"] == "hear", "he does not answer himself")
+    await now(v, spoken="What is the capital of Australia?")
+    await said(v, "Canberra")
+    # words without sense are not given to the model
+    await wait(hears, "he listens on")
+    n = await _count(v)
+    await now(v, clear=True, spoken="Tell me")
+    await said(v, "say it again", 10)
+    check(await _count(v) == n, "no answer is made up")
+    await wait(hears, "he listens again")
+    await now(v, clear=True, loose="Now ...")
+    await asyncio.sleep(4)
+    r = await now(v)
+    check(not r["played"] and r["state"] == "hear" and await _count(v) == n, f"a scrap that was not for him: he keeps silent and listens on: {r['sent']}")
+    # without a voice, and with the microphone closed
+    await quiet(v)
+    await v.post("jarvis", do="speak", on=False)
+    await now(v, clear=True, sound=str(fix / "name.wav"))
+    await wait(greets, "he shows it", 10)
+    r = await wait(hears, "silent, he listens all the same", 10)
+    check(not r["played"], "nothing was spoken")
+    await quiet(v)
+    await v.post("jarvis", do="speak", on=True)
+    await v.post("jarvis", do="on", on=False)
+    await v.post("jarvis", do="word", on=False)
+    await now(v, clear=True)
+    await v.post("jarvis", do="on", on=True)
+    check(await said(v, "Good ") in j.DAYS, "with the microphone closed he does not say that he listens")
+    await asyncio.sleep(1)
+    check((await now(v))["ears"] == "off", "and it stays closed")
+    await v.post("jarvis", do="word", on=True)
+    # how long he waits is a choice in his settings
+    p = v.page
+    await p.evaluate("import('/ui/core.js').then(m => m.fire('view', 'settings:jarvis'))")
+    await p.click('[data-breath="3"]')
+    await wait(lambda: p.evaluate("""document.querySelector('[data-breath="3"]').getAttribute('aria-checked') === 'true'"""), "the choice is marked")
+    check((await v.get("jarvis"))["breath"] == 3, "and kept")
+    await p.click('[data-breath="2"]')
+    await wait(lambda: p.evaluate("""document.querySelector('[data-breath="2"]').getAttribute('aria-checked') === 'true'"""), "and back")
+    await now(v, clear=True, spoken="KYS.")
+    await said(v, "See you")
+    await wait(lambda: not find("Jarvis", v.proc.pid), "the short word switches him off")
+    return f"{hello!r}, then {seen}; notices his name after {a[1][1] - a[0][1]:.1f} s, waits {d[-1][1] - end:.1f} s after the last word"
+
+
+test_jarvis_wake.env = {"VOSA_JARVIS_TALK": "12"}
+
+
+async def test_jarvis_hears(v):
+    """With the real hearing and the real voice, but without a sound: his greetings lie ready as files, and "set a timer", a pause to think, "for ten minutes" is one order."""
+    fix = ROOT / "tests" / "fixtures" / "jarvis"
+    await v.post("jarvis", do="word", on=True)
+    await now(v, clear=True, real=True, script=None)
+    await v.post("jarvis", do="on", on=True)
+    await said(v, "Good ", 30)
+
+    async def hears():
+        r = await now(v)
+        return r if r["state"] == "hear" == r["ears"] and r["played"] else None
+    try:
+        await wait(hears, "he listens after his greeting", 30)
+    except AssertionError:
+        raise AssertionError(f"he listens after his greeting: {await now(v)}")
+    await v.post("jarvis", do="tap")
+    kept = lambda: list((DATA / "voice").glob("*.wav"))
+    import jarvis as j
+    n = len({*j.DAYS, *j.HELP, *j.HERE_I_AM})
+    await wait(lambda: len(kept()) == n, f"{n} greetings are kept", 60)
+    check(all(20000 < f.stat().st_size < 200000 for f in kept()), f"each with a voice in it: {[f.stat().st_size for f in kept()]}")
+    await now(v, clear=True, sound=str(fix / "name.wav"))
+    t0 = time.time()
+    await wait(hears, "he answers his name", 10)
+    quick = time.time() - t0
+    await v.post("jarvis", do="tap")
+    await now(v, clear=True, sound=str(fix / "pause.wav"))
+    await said(v, "10 minutes", 60)
+    r = await now(v)
+    check(len(r["timers"]) == 1 and 590 < r["timers"][0]["at"] - time.time() < 601, f"one timer for ten minutes: {r['timers']}")
+    await v.post("jarvis", do="order", text="Cancel the timer")
+    await said(v, "off")
+    await v.post("jarvis", do="on", on=False)
+    return f"{n} greetings kept, greeted and listening {quick:.1f} s after the sound of his name began, a timer in two halves"
+
+
 async def test_jarvis_ears(v):
     """"Hey Jarvis" from a file: nothing before his name counts, the order after it is taken, and the microphone of this PC stays closed."""
     fix = ROOT / "tests" / "fixtures" / "jarvis"
@@ -545,8 +743,14 @@ async def test_jarvis_words(v):
         check(name == "reminder" and time.localtime(a["at"])[3:5] == h and a["text"] == text, f"{s} -> {a}")
     for s, want in (("n\u00e1h it s nothing, forget it. They called him by mistake.", True), ("never mind, what is the capital of Peru?", False), ("never mind the music, set a timer for five minutes", False), ("don't forget it", False)):
         check(o.nothing(s) == want, f"nothing: {s}")
-    for s, want in (("hum no, not 221 \u00d7 25.", True), ("In the calculator.", True), ("set a timer for", True), ("No, thanks.", False), ("Who wrote Hamlet?", False), ("tell me a joke", False), ("good morning", False), ("What time is it", False)):
+    for s, want in (("hum no, not 221 \u00d7 25.", True), ("In the calculator.", True), ("set a timer for", True), ("No, thanks.", False), ("Who wrote Hamlet?", False), ("tell me a joke", False), ("good morning", False), ("What time is it", False),
+                    ("Now...", True), ("Tell me", True), ("Can you", True), ("Can you tell me?", True), ("Set a timer.", True), ("Make a list.", True), ("Make a list of ten animals.", False), ("How are you?", False), ("Stop...", False), ("Tell me a joke.", False), ("Open the", True)):
         check(o.unfinished(s) == want, f"half a sentence: {s}")
+    for s, want in (("Set a timer. For ten minutes, please.", ("timer", {"seconds": 600, "label": ""})), ("closed Discord.", ("close", {"what": "discord"})), ("Opened the calculator", ("open", {"what": "calculator"})), ("Can you turn the volume down... a little bit?", None), ("minimized Spotify", ("window", {"what": "spotify", "do": "min"}))):
+        got = o.parse(o.meant(o.joined(s)))
+        check(got == want or want is None and got and got[0] == "volume", f"{s} -> {got}")
+    name, a = o.parse(o.joined("Remind me at five o'clock. To feed the cat."))
+    check(name == "reminder" and a["text"] == "feed the cat", f"one order with a pause in it: {a}")
     t = "in the order form write Anna Mala as the name and ring twice as the note and save the draft"
     check(j.slip("ring ring", t) == "ring twice" and j.slip("Ana Mala", t) == "Anna Mala" and not j.slip("call me", t) and not j.slip("Thank you, Anna", "write a thank you note to Anna"), "slips in copying")
     check(j.named("Order form - Test", "what code is showing on the order form? I need it") and not j.named("Order form - Test", "open the form"), "the window he is asked about")
