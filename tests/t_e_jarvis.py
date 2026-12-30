@@ -378,6 +378,43 @@ async def _idle(v):
     return r if r["state"] in ("idle", "deaf") else None
 
 
+async def test_jarvis_goodbye(v):
+    """"Thank you for today" in many words, also heard wrongly and with his name at the end. "Not yet", questions, other orders and words for other people switch nothing off."""
+    import sys
+    sys.path.insert(0, str(ROOT / "server"))
+    import ears
+    import orders as o
+    want, n, bad = "", {}, []
+    for line in (ROOT / "tests" / "fixtures" / "goodbye.txt").read_text("utf8").splitlines():
+        if line.startswith("["):
+            want = line[1:-1]
+            continue
+        n[want] = n.get(want, 0) + 1
+        for loose in (True, False):  # in the minute after an answer, and after a call
+            heard = line if loose else "Hey Jarvis, " + line
+            t = o.for_him(heard, ears.NAME.match(heard), loose)
+            got = (o.parse(t) or ["no"])[0]
+            if (got if got in ("off", "bye", "sleep") else "no") != want or want != "no" and o.unfinished(t):
+                bad.append(f"{heard} -> {got}, not {want}")
+    check(not bad and n["off"] > 300 and n["no"] > 200, f"{len(bad)} wrong: {bad[:8]}")
+    for heard, loose, order in (("Open the calculator, Jarvis.", True, "Open the calculator"), ("Good night. Hey Jarvis, play some music.", False, "play some music."), ("Good night. Hey Jarvis.", False, ""), ("is so good. Jarvis.", False, ""), ("How far is the moon, Jarvis?", False, "How far is the moon?"), ("Hey Jarvis.", False, ""), ("and then he said Jarvis, stop.", True, "stop."),
+                                ("Hey Jarvis, what time is it?", False, "what time is it?"), ("What time is it, Jarvis?", True, "What time is it?"), ("Thank you for today, Jarvis.", False, "Thank you for today")):
+        t = o.for_him(heard, ears.NAME.match(heard), loose)
+        check(t == order, f"{heard!r}: {t!r}, not {order!r}")
+    for how, text in (("loose", "This all for today. Thank you Canvas."), ("spoken", "Thank you for today, Jarvis."), ("loose", "No, I think we're done for today, Jarvis, thanks a lot.")):
+        await on(v)
+        await now(v, clear=True, script=[], **{how: text})
+        await said(v, "See you")
+        await wait(lambda: not find("Jarvis", v.proc.pid), f"{text} switches him off")
+        check(not (await v.get("jarvis"))["on"], "he is off")
+    await on(v)
+    await now(v, clear=True, script=[{"text": "Fine, I stay."}], spoken="We are not done for today, Jarvis.")
+    await said(v, "I stay")
+    check((await v.get("jarvis"))["on"], "he stays on")
+    await v.post("jarvis", do="on", on=False)
+    return f"{n['off']} ways to switch him off, {n['bye']} ways to say bye, {n['no']} sentences that change nothing"
+
+
 async def test_jarvis_hands(v):
     """Work in a real window on his monitor: his pointer shows the place, the user's mouse stays, sending needs a click on the bubble."""
     import ctypes.wintypes as wt

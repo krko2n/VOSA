@@ -9,7 +9,7 @@ const tell = guardErr(async d => { await post('jarvis', d); await load(); });
 on('jarvis', d => { if (J && ('on' in d || 'monitor' in d || 'word' in d)) load(); else if (J && 'state' in d) { J.state = d.state; const e = document.getElementById('j-state'); if (e) e.textContent = WORDS[d.state] || 'Ready'; } });
 KEYS.push(['Ctrl+Alt+J', 'Speak to Jarvis, also when VOSA is closed']);
 const COLOURS = [['#F5AE3D', 'Gold', 'he waits for "Hey Jarvis", or speaks and swings with his voice'], ['#4FD8CC', 'Blue-green', 'he hears you: just talk'], ['#FF7F35', 'Orange, fast', 'he works on it'], ['#9A9A9A', 'Grey', 'his microphone is closed'], ['#FF6B61', 'Red', 'there is no microphone']];
-const WAYS = [['"Bye"', 'he waits for "Hey Jarvis" again'], ['"Thank you for today"', 'he switches himself off'], ['"Stop"', 'he stops what he does']];
+const WAYS = [['"Bye"', 'he waits for "Hey Jarvis" again'], ['"Thank you for today", "Good night", "You can switch off"', 'he switches himself off. Your own words work too, in English and Czech'], ['"Stop"', 'he stops what he does']];
 const WORDS = { idle: 'Ready', hear: 'Listening', think: 'Thinking', work: 'Working', speak: 'Speaking', ask: 'Waits for your answer', deaf: 'No microphone', off: 'Off' };
 const sw = (k, label, note, v = J[k]) => h('div.toggle', {}, h('button.switch', { class: v ? 'on' : '', role: 'switch', 'aria-checked': !!v, 'aria-label': label, 'data-jarvis': k, onclick: () => tell({ do: k, on: !v }) }), label, note && h('small', {}, note));
 

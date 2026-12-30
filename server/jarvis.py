@@ -210,12 +210,15 @@ class Jarvis:
         if not self.loose:  # without his name it may be a cough or somebody else: the colour changes when it is an order
             self.go("think")
         lang = self.cfg()["language"]
-        text = await self.voice.listen(sound.to_wav(x), lang, *([] if lang == "en" else [""]))
+        await self.from_text(await self.voice.listen(sound.to_wav(x), lang, *([] if lang == "en" else [""])))
+
+    async def from_text(self, text):
         name = sound.NAME.match(text)
+        loose = self.loose
         self.loose = self.loose and not name
         if not self.loose:
             self.after_listening()
-        text = sound.without_name(text)
+        text = orders.for_him(text, name, loose)
         half, self.half = self.half, ""
         text = f"{half} {text}".strip()
         if not half and not self.asking and orders.unfinished(text):
@@ -1328,7 +1331,7 @@ def install(app):
             if t := d.get("spoken") or d.get("loose"):  # as if the microphone had heard it; loose: in the minute after an answer, without his name
                 j.voiced, j.loose = True, "loose" in d
                 j.ears.state = "wait"
-                j.begin(j.order(t))
+                j.begin(j.from_text(t))
             return web.json_response({"state": j.state, "ears": j.ears.state, "talk": round(j.talk - time.time(), 1), "sent": j.sent, "done": pc.done, "played": len(j.mouth.played), "timers": j.timers(), "loaded": j.loaded,
                                       "asked": (j.asked or [{}])[-1] if getattr(j, "asked", None) else None, "windows": list(j.windows), "trail": getattr(j, "trail", None) if d.get("trail") else None, "pace": getattr(j, "pace", None)})
         r.add_post("/api/test_jarvis", test)

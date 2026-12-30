@@ -69,9 +69,24 @@ def nothing(said):
     return bool(m) and not VERB.search(NEVER.sub(" ", re.sub(r"(?:about )?what i (?:asked|said|wanted).*", " ", t)))
 
 
+def for_him(text, name, loose):
+    """The order without his name. "Good night. Hey Jarvis, play music": what was said before the call is not for him. "Thank you for today, Jarvis" and, while he listens on, "Open the calculator, Jarvis": it is.
+    Until 30 Dec 2026 everything before his name was cut off, so a goodbye with his name at the end was an empty order. name: where his name was found; loose: he heard this without a call."""
+    if not name:
+        return text.strip()
+    behind, before = text[name.end():].strip(), name["before"].strip(" ,.;:-")
+    if not before or re.search(r"\b(?:hey|hi|hello|ok|okay|ahoj|hej|hele)$", before, re.I):
+        return behind
+    whole = f"{before}, {behind}" if behind else before + (text.rstrip()[-1] if text.rstrip()[-1] in "?!" else "")
+    known = loose or len(before.split()) > 3  # with the call he gets half a second from before it: three words at most
+    return whole if parting(whole) or known and len(behind.split()) < 3 and (not behind or (parse(behind) or ["thanks"])[0] == "thanks") else behind
+
+
 def unfinished(said):
     """Half a sentence with a pause after it: "no, not 221 times 25 ..." or "in the calculator ...". Then he listens on instead of answering."""
     t = plain(said)
+    if parting(said):  # "No, that's all for today."
+        return False
     if re.search(r"\b(?:and|or|but|the|a|for|because)$", t) and len(t.split()) > 1 and not re.match(r"wh|how", t) and not said.rstrip().endswith("?"):
         return True
     if len(t.split()) < 2 or said.rstrip().endswith("?") or VERB.search(t) or re.search(r"\b(?:tell|mute|unmute|lock|make|take|give|explain|translate|stop|thanks?|thank)\b", t) or nothing(said):
@@ -79,12 +94,69 @@ def unfinished(said):
     return bool(re.match(r"(?:no|not|nope|hum|hmm+|um+|uh+|wait|actually|in (?:the|my)|on (?:the|my)|when|if|ne|v|na)\b", t) or re.search(r"\b(?:and|or|but|the|a|to|in|on|at|with|for|then|so|because|a|ale|nebo|do|na|v|s)$", t))
 
 
-WELL = r"(?:(?:no|well|good|great|perfect|nice|alright|all right|right|super|cool|dobre|fajn|tak|jo|ne|to) )*(?:(?:thank you|thanks|dekuji|dekuju|diky|dik)(?: (?:very much|so much|a lot|moc|mockrat))? )?"
 # Three ways to end: "bye" closes the conversation and he waits for his name; "stop listening" closes the microphone; "thank you for today" switches him off.
-OFF = (WELL + r"(?:(?:thank you|thanks|dekuji|dekuju|diky|dik)(?: (?:very much|so much|a lot|moc|mockrat))? (?:for|za) (?:today|tonight|the day|your help today|your help for today|dnesek|dnes)|(?:that(?:'?s| is| was| will be|'?ll be)? )?(?:all|it|everything|enough) for (?:today|tonight)"
-       r"|(?:we(?:'?re| are)|i(?:'?m| am)) (?:done|finished) for (?:today|tonight|the day)|i (?:do not|don'?t|won'?t|will not) need you (?:any ?more|any longer)?(?: ?(?:today|tonight|for today|for tonight))?|you(?: can|'?re free to| may) (?:go(?: home)?|leave|rest|go off|turn (?:yourself )?off|switch (?:yourself )?off|shut (?:yourself )?down)"
-       r"|(?:turn|switch|shut) (?:yourself|jarvis) (?:off|down)|(?:turn|switch|shut) (?:off|down) (?:yourself|jarvis)|good ?night|(?:good ?)?bye for today|see you tomorrow|(?:pro dnesek|na dnesek|pro dnes)(?: je to)? (?:vse|vsechno|konec)|(?:je )?(?:pro dnesek|na dnesek|pro dnes) (?:vse|vsechno)|(?:uz )?te (?:dnes )?(?:uz )?nepotrebuji|vypni se|dobrou(?: noc)?|muzes jit|uvidime se zitra)(?: (?:thank you|thanks|bye|goodbye|good night))?")
-BYE = WELL + r"(?:good ?bye|bye(?: ?bye)?|see you(?: later| soon| around)?|(?:talk|speak) to you (?:later|soon)|later|that(?:'?s| is| was| will be|'?ll be) (?:all|it|everything)(?: for now)?|i(?:'?m| am) done(?: for now)?|nothing (?:else|more)|nashle(?:danou)?|na shledanou|mej se|(?:je )?(?:vse|vsechno)|nic vic|sbohem|zatim)(?: (?:thank you|thanks|bye))?"
+# Nobody says such a sentence twice the same way, and hearing makes "Thank you, Canvas" out of "Thank you, Jarvis". So these are signs to look for anywhere in the sentence, not whole sentences.
+DAY = r"(?:today|tonight|the (?:day|night|evening)|this evening)(?!')"
+AWAY = [(k, re.compile(r"\b(?:" + p + r")\b")) for k, p in (
+    ("open", r"(?:thanks|thank you|cheers)\b(?: \w+){0,6}? for(?: \w+){0,5}? " + DAY + r"|(?:thanks|thank you|cheers)(?: \w+){0,6}? " + DAY + r"(?! (?:is|was|i|we|will|the|my|has|it)\b)"),
+    ("open", r"you (?:were|are|have been|did|helped|have helped|have done)(?: \w+){0,5}? " + DAY),
+    ("off", r"(?:good|great|nice|excellent|amazing|well) (?:job|work|done) (?:for )?" + DAY),
+    ("open", r"(?:all|(?:that|this|it) (?:is|was|will be|would be|will do) it|everything|enough|(?:nothing|anything) else|(?:no|nothing|anything|any) more|done|finished|through|bye|goodbye|over)(?: \w+){0,4}? for " + DAY),
+    ("off", r"(?:finish|stop|end|quit|close|pause|leave|wrap|call)(?: (?:it|this|that|here|there|now|then|up|at|work|working))* for " + DAY + r"|(?:for )?" + DAY + r" (?:that|this|it) (?:is|was|will be) (?:all|it|enough|everything)"),
+    ("off", r"(?:(?:anything|nothing)(?: else| more)|(?:all|everything|anything|nothing)(?: else| more)? (?:that )?(?:i|we) (?:have )?(?:need|needed|want|wanted))(?: from you)? (?:today|tonight)"),
+    ("off", r"(?:call|calling) it (?:a |the )?(?:day|night|quits)|(?:had|have|is) enough (?:for )?" + DAY),
+    ("off", r"(?:not|no longer|never|not going to) (?:really )?(?:be )?need(?:ing)? you(?: any ?more| any longer)?(?: (?:for )?" + DAY + r")?"),
+    ("off", r"you (?:can|may|could|should|are free to|are allowed to) (?:now )?(?:go(?: home| away| offline| off)?(?= now| then| please|$)|leave(?= now| then|$)|(?:go )?(?:and )?(?:rest|relax)|(?:take|have|get) (?:(?:a|some|your) (?:break|rest)|(?:the )?rest of the (?:day|night|evening)(?: off)?|the (?:day|night|evening) off)|go to rest)|no (?:more )?need for you|(?:not|no longer) need(?:ed)?(?: your help)?(?= any ?more| any longer| today| tonight| now|$)"),
+    ("bare", r"(?:turn|switch|shut|power|log|sign) (?:yourself |you )?off(?: yourself)?|(?:shut|power) (?:yourself |you )?down(?: yourself)?|(?:log|sign) (?:yourself |you )?out|shutdown|close yourself(?: down)?|go offline|deactivate(?: yourself)?|disable yourself|stand down|you are dismissed|dismissed"),
+    ("off", r"good ?nights?(?! (?:stor|song|kiss|mode|sleep))|night(?:y|ie)? night|^night(?: night)?$|sweet dreams|(?<!i )(?<!to )sleep (?:well|tight)|(?<!we )(?<!i )have (?:a |an )?(?:very )?(?:good|nice|great|lovely|pleasant|restful) (?:rest of the )?(?:night|evening|sleep)"),
+    ("off", r"(?:going|go|off|heading|head|get|getting) (?:straight |back )?(?:to )?(?:go to )?(?:bed|sleep)|time (?:for|to go to|to) (?:bed|sleep)|(?:going|want|have) to turn in\b"),
+    ("off", r"(?:see|talk to|speak to|speak with|talk with|hear|hear from|catch|meet) (?:you |ya |each other )(?:again )?(?:tomorrow|in the morning|next (?:week|time)|(?:on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)|(?:until|till|continue|carry on|go on|keep going|talk|rest|finish(?: \w+)?)(?: \w+){0,2} tomorrow|tomorrow (?:we|i|you)?(?: \w+){0,2} ?(?:continue|carry on|go on)"),
+    ("sleep", r"go to sleep|stop listening|take a nap"),
+    ("off", r"(?:dekuj\w*|diky|dik|dikes) (?:\w+ ){0,5}?(?:za|pro) (?:\w+ ){0,2}?dnes\w*"),
+    ("off", r"(?:pro|na|za) dnes\w* (?:\w+ ){0,4}?(?:dekuj\w*|diky|dik|uz nic|zabal\w*|vse|vsechno|vsecko|konec|stac\w*|dost|hotov\w*|s?konc\w*)|(?:vse|vsechno|vsecko|konec|stac\w*|dost|hotov\w*|s?konc\w*) (?:\w+ ){0,2}?(?:pro|na|za) dnes\w*|dnes(?:ka)? (?:\w+ ){0,2}?(?:konc(?:im|ime)|stac\w*)"),
+    ("off", r"(?:te|tebe|nic) (?:\w+ ){0,2}?nepotrebuj\w*|nepotrebuj\w* (?:\w+ )?(?:te|tebe)|(?:te|tebe|nic) (?:\w+ )?(?:nebud\w*) (?:\w+ )?(?:potrebovat|potreba|chtit)|nebud\w* (?:te|tebe) (?:\w+ )?potrebovat"),
+    ("off", r"vypni se|vypnout se|se (?:\w+ )?vypn(?:i|out)|(?:muzes|smis) (?:uz )?(?:jit(?: domu| spat)?|odejit|koncit|skoncit)(?= |$)|^(?:uz )?(?:jit(?: domu| spat)?|odejit|koncit|skoncit)$|dobrou(?: noc)?|(?:hezk\w+|krasn\w+|pekn\w+|prijemn\w+) (?:noc|vecer)|(?:jdu|jdeme|pujdu) (?:uz )?(?:spat|do postele|na kute)"),
+    ("off", r"(?:tak|zase|se|ahoj|cau|nashle|pokracujeme|pokracovat|do) zitr?a|zitra (?:na shledanou|zase|pokracujeme|budeme pokracovat|nashle|ahoj|cau)"),
+    ("bye", r"(?:good ?)?bye(?: ?bye)?|^(?:by|buy)$|see (?:you|ya)(?: (?:later|soon|around|then))?|(?:talk|speak) to you (?:later|soon|then)|catch you later|take care(?! of)|have a (?:good|nice|great|lovely) (?:day|one|time|afternoon|weekend)|(?:have|got|need) to (?:go|leave|run)(?= now| then| bye| goodbye| thanks| thank|$)|i am (?:leaving|off|out)(?= now| then| bye| goodbye| thanks| thank|$)"),
+    ("bye", r"that (?:is|was|will be|would be|should be) (?:about |pretty much |really )?(?:all|it|everything)(?! (?:good|right|fine|clear|wrong|true|the|a|my))|^(?:this|that) all\b|that will do(?= |$)|nothing (?:else|more)|not need (?:anything|nothing)(?: else| more)?|(?:i am|we are) (?:all )?(?:done|finished|good|set)"),
+    ("bye", r"nashle\w*|na shledanou|mej se(?: \w+)?|sbohem|zatim(?: ahoj| cau| nashle)?|cau|(?:^|\bto )(?:je |bylo |bude |by bylo )?(?:vse|vsechno|vsecko)(?= dekuj| dik| ahoj| cau|$)|nic (?:vic|dalsiho)|uz nic"),
+)]
+# What may stand around it. Two other words are allowed in a long sentence, one in a short one: a name, or something heard wrongly.
+FILL = set("""ok okay alright all right well so then now good great perfect nice super cool wonderful awesome amazing excellent very really much many a an the lot again please just oh ah hey hi hello yeah yes yep no nope i we you it that this is was are am be been will would
+can may could should do have has had think guess believe know hope want let us lets me my your of to for and or with from in on at as about here there everything anything nothing enough job work help helping helped helpful assistance time today tonight day night evening tomorrow later soon
+thank thanks bye goodbye sir mate buddy friend man dude done finished finish need needed else more any anymore longer going go leaving leave tired sleep bed off up lovely fun pleasure best appreciate appreciated were always over jarvis jarvisi jarvise yourself rest see everyday kind
+dobre dobra fajn tak jo ne ano to je bylo bude byl uz a i si se mi ti te ja my ty pro na za dnes dneska dnesek dnesni dnesku dekuji dekuju diky dik moc mockrat hodne prosim ahoj cau vse vsechno konec hotovo pomoc praci prace skvele super noc vecer den wrap close end stop quit over through rest late getting like talk continue tomorrow enjoy big enjoyed fun handy useful patient sure finally actually maybe probably also still myself both once day's helpful brilliant fantastic legend star boss uvidime vidime slysime spat zase zitra ale jen myslim ze asi pa cus no nic""".split())
+STAY = re.compile(r"\b(?:not|never|yet|before|if|when|while|after|until i|till i|unless|guys|everyone|everybody|boys|girls|folks|ladies|mom|mum|dad|mommy|daddy|he|she|they|him|her|his|their|(?:my|our|the) (?!work|day|job|friend)\w+ (?:is|are|was|were|has|have|goes)|said|says|told|tells|watching|"
+                  r"jeste|neni|nes?konc\w*|nevypin\w*|nechod\w*|nez|az|kdyz|kdyby|kluci|holky|lidi|vsichni|mami|mamo|tati|rekl\w*)\b")
+TASK = re.compile(VERB.pattern + r"|\b(?:say|tell|translate|give|read|explain|spell|call|wake|reschedule|check|look|make|list|(?:what|where|how|who|when|why) (?:should|could|can|shall|about|does|did|will|i|you|to)|looking|buy|cook|watch|need (?:a|an|it|the|some|more|to finish)|rekni|rekneme|prelo[zi]\w*|precti|vysvetli|ukaz|napiste|zavolej|potrebuji|potrebuju|mam|rekne)\b")
+
+
+def parting(said):
+    """How a sentence ends the talk: "off", "bye", "sleep", or None. A question, "not yet", another order in the same sentence, or words for somebody else end nothing."""
+    t = plain(said).replace("\u2019", "'")
+    for a, b in ((r"\bwon'?t\b", "will not"), (r"\bcan'?t\b", "can not"), (r"\b(do|does|did|is|are|was|have|has|would|should)n'?t\b", r"\1 not"), (r"\bi'?m\b", "i am"), (r"(?<=[a-z])'re\b", " are"), (r"\byoure\b", "you are"),
+                 (r"(?<=[a-z])'ll\b", " will"), (r"(?<=[a-z])'ve\b", " have"), (r"(?<=[a-z])'d\b", " would"), (r"\blet'?s\b", "let us"), (r"\b(that|it|what|here|he|she|there)'?s\b", r"\1 is"), (r"\bcannot\b", "can not"), (r"\bgonna\b", "going to"), (r"\bgotta\b", "got to"),
+                 (r"[-:\u2013\u2014/()]+", " "), (r"\b(?:for|four|4) (?:to|two|2|too) ?day\b", "for today"), (r"\bto (day|night)\b(?! \w*ing)", r"to\1"), (r"\bfour (?=today|tonight|the day)", "for "), (r"\bthink you (?=for|so much|very much)", "thank you "), (r"\bfor two days\b", "for today"), (r"\btoday'?s (?=help|job|work|assistance|session)", "today "), (r"\s+", " ")):
+        t = re.sub(a, b, t)
+    t = " ".join(w for w in t.split() if w not in ("jarvis", "jarvisi", "jarvise"))
+    hits = [(k, m) for k, p in AWAY for m in p.finditer(t)]
+    if not hits or re.match(r"(?:what|who|whose|when|where|why|how|which|co|kdo|kdy|kde|jak\w*|kolik|proc)\b", t) or said.rstrip().endswith("?") and re.match(r"(?:is|are|am|was|were|do|does|did|should|shall|have|has|will|je|jsou|jsme|mam|mame|uz je)\b", t):
+        return None
+    if any(STAY.search(re.sub(r"\b(?:not|never) (?=(?:going to )?(?:really )?(?:be )?need)", "", m[0])) for _, m in hits):  # "that is not all for today"
+        return None
+    rest, kinds = list(t), {"off" if k == "open" else k for k, _ in hits}
+    for k, m in hits:
+        if k != "open":  # what stands inside an open one is read like the rest of the sentence
+            rest[m.start():m.end()] = "\0" * (m.end() - m.start())
+    rest = re.sub(r"\0+", " | ", "".join(rest))
+    if STAY.search(rest) or TASK.search(rest) or re.search(r"\d", rest) or any(NUM.get(w, 1) > 1 for w in rest.split()):  # "I go to bed at eleven"
+        return None
+    other = [w for w in rest.split() if w != "|" and w not in FILL]
+    if kinds == {"bare"}:  # "turn off the lights": every other word may be the thing he shall turn off
+        return None if [w for w in re.sub(r"\b(?:that|it) is (?:enough|all|it)\b", " ", rest).split() if w not in ("|", "please", "now", "ok", "okay", "then", "just", "you", "can", "could", "may", "will", "would", "like", "i'd", "for", "today", "tonight", "thank", "thanks", "and", "completely", "again", "i", "want", "to")] else "off"
+    if len(other) > (2 if len(t.split()) > 8 else 1) or other and t.startswith(other[0] + " "):  # "order everything for tonight"
+        return None
+    return "sleep" if "sleep" in kinds and not re.search(r"\bi (?:am|will|have|want|need|should|got)\b|\bus\b", t) and kinds <= {"sleep", "off", "bye"} and not re.search(r"\b" + DAY + r"\b|good ?night", t) else "off" if kinds & {"off", "bare"} else "off" if re.search(r"\bfor " + DAY + r"|\b(?:today|tonight)\b|\bdnes", t) else "bye"
 
 
 def parse(said, now=None):
@@ -95,14 +167,12 @@ def parse(said, now=None):
         return None
     full = lambda p: re.fullmatch(p, t)
     # ---------- Jarvis himself
-    if full(r"(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|quiet|be quiet|shut up|silence|enough|dost|ticho|zrus to|nech toho|nic)"):
+    if full(r"(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|quiet|be quiet|shut up|silence|(?:that(?:'?s| is) |it'?s )?enough(?: now)?|dost|ticho|zrus to|nech toho|nic)"):
         return "stop", {}
+    if (end := parting(said)):
+        return end, {}
     if full(r"(go to sleep|sleep|stop listening|don'?t listen(?: anymore)?|prestan poslouchat|spi)"):
         return "sleep", {}
-    if full(OFF) or full(r"(?:turn|switch|shut) (?:off|down)") and re.search(r"jarvis\W*$", said, re.I):
-        return "off", {}
-    if full(BYE):
-        return "bye", {}
     if full(r"(?:thank you|thanks|cheers|dekuji|dekuju|diky|dik)(?: (?:very much|so much|a lot|again|moc|mockrat))?(?: (?:that(?:'?s| is|'?ll do)|this is) ?(?:great|perfect|nice|good|helpful|it)?)?"):
         return "thanks", {}
     if full(r"(open|show|show me|ukaz|otevri) vosa"):

@@ -260,9 +260,4 @@ class Mouth:
         self.halt.set()
 
 
-NAME = re.compile(r"^.{0,48}?\b(?:jarvis|jarvi[cs]e?s?|jarves|jervis|d[\u017ez]\u00e1rvis\w*|d[\u017ez]arvis\w*|charvis|garvis|travis)\b['\u2019s]*\W*", re.I | re.S)
-
-
-def without_name(text):
-    """The order without "Hey Jarvis", and without what was said before it."""
-    return NAME.sub("", text, count=1).strip()
+NAME = re.compile(r"^(?P<before>.{0,48}?)\b(?:jarvis|jarvi[cs]e?s?|jarves|jervis|d[\u017ez]\u00e1rvis\w*|d[\u017ez]arvis\w*|charvis|garvis|travis)\b['\u2019s]*\W*", re.I | re.S)
