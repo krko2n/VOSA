@@ -1,4 +1,5 @@
-"""Builds VOSA.exe with the C# compiler that ships with Windows. Usage: python -I tools/build-window.py"""
+"""Builds VOSA.exe with the C# compiler that ships with Windows. Usage: python -I tools/build-window.py
+--starter: builds only the small VOSA.exe beside the VOSA folder, which starts the real one."""
 import os, shutil, subprocess, sys
 from pathlib import Path
 from PIL import Image, ImageDraw
@@ -23,6 +24,11 @@ if src.exists():
     for f in ("lib/net462/Microsoft.Web.WebView2.Core.dll", "lib/net462/Microsoft.Web.WebView2.WinForms.dll", "runtimes/win-x64/native/WebView2Loader.dll"):
         shutil.copy(src / f, wv)
 csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+if "--starter" in sys.argv:
+    out = R.parent / "VOSA.exe"
+    r = subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{out}", f"/win32icon:{ico}", f"/win32manifest:{R / 'window/app.manifest'}", "/r:System.Windows.Forms.dll", str(R / "window/Start.cs")], capture_output=True, text=True, errors="replace")
+    print(r.stdout, r.stderr, f"built {out}" if r.returncode == 0 else "FAILED")
+    sys.exit(r.returncode)
 r = subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{R / (sys.argv[1] if len(sys.argv) > 1 else 'VOSA.exe')}", f"/win32icon:{ico}",
     f"/win32manifest:{R / 'window/app.manifest'}", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll", "/r:System.Net.Http.dll", f"/r:{wv / 'Microsoft.Web.WebView2.Core.dll'}",
     f"/r:{wv / 'Microsoft.Web.WebView2.WinForms.dll'}", str(R / "window/Vosa.cs"), str(R / "window/Progress.cs"), str(R / "window/Balloon.cs"), str(R / "window/Orb.cs"), str(R / "window/Film.cs")], capture_output=True, text=True, errors="replace")
