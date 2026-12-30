@@ -168,9 +168,9 @@ export function ctxSlider(id, lim, size, set, c) {
   const out = h('b', {}, K(size)), zone = h('span.t3'), say = v => { out.textContent = K(v); zone.textContent = v <= lim.fast ? 'fast, in graphics memory' : v <= lim.max ? 'slower, uses RAM' : 'does not fit on this PC'; r.style.setProperty('--v', pos(v) + '%'); };
   const r = h('input', { type: 'range', id: 'ctx-range', min: 0, max: 100, step: .1, value: pos(size), 'aria-label': 'Context size', oninput: () => say(val(+r.value)), onchange: () => { const v = Math.min(val(+r.value), lim.max); r.value = pos(v); say(v); set(v); } });
   say(size);
-  return h('div', { style: 'padding:8px 10px' }, h('div', { style: 'display:flex;gap:8px;font-size:13.5px;margin-bottom:8px' }, 'Context', out, zone), r,
+  return h('div', { style: 'padding:8px 10px' }, h('div', { style: 'display:flex;gap:8px;font-size:14.5px;margin-bottom:8px' }, 'Context', out, zone), r,
     h('div.zones', {}, h('i', { style: `width:${pos(lim.fast)}%` }), h('i', { style: `width:${pos(lim.max) - pos(lim.fast)}%` }), h('i', { style: 'flex:1' })),
-    h('div', { style: 'display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-3)' }, h('span', {}, '4K'), h('span', {}, `fits ${K(lim.max)}`), h('span', {}, `limit ${K(lim.train)}`)),
+    h('div', { style: 'display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--text-3)' }, h('span', {}, '4K'), h('span', {}, `fits ${K(lim.max)}`), h('span', {}, `limit ${K(lim.train)}`)),
     c?.id && h('button.btn', { style: 'margin-top:12px', onclick: guardErr(async () => { closePop(); toast('Compacting'); await post('compact', { chat: c.id }); toast('Older messages are now a summary'); }) }, 'Compact older messages'));
 }
 function folderMenu(a, c) {
@@ -180,3 +180,4 @@ function folderMenu(a, c) {
     c.folder && c.id && opt('external', 'Show in Explorer', null, { run: guardErr(() => post('reveal', { path: c.folder })) })], 380);
 }
 window.chrome?.webview?.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('folder ')) S.pickedFolder?.(e.data.slice(7)); });
+on('rewound', d => { if (S.chat?.id === d.chat) openChat(d.chat); });  // the server took words out of the chat that were not meant for Jarvis

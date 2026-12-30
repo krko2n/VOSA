@@ -148,7 +148,8 @@ async def test_updates(v):
     STATE["releases"] = [release(303)]
     await v.post("updates", do="seen")
     await v.post("updates", do="look")
-    await p.click('.upd[data-state="new"] [data-update="now"]')
+    at_once = await p.evaluate("""() => { document.querySelector('.upd[data-state="new"] [data-update="now"]').click(); return document.querySelector('.upd').dataset.state; }""")
+    check(at_once == "running", f"the card answers the click before the server does: {at_once}")
     r = await ended()
     check(r["done"] == ["Model engine (llama.cpp), build 303"] and not r["bad"] and all(number(d) == "303" for d in DIRS[:4]), f"{r}")
     await p.wait_for_selector('.upd[data-state="done"]')
@@ -165,6 +166,17 @@ async def test_updates(v):
     await p.click('[data-update="back"]')
     await p.wait_for_selector("text=The old engine is back")
     check(number() == "100" and (await v.get("updates"))["old"] is None, "back at the old build")
+    # an update replaces: the engine of before goes by itself after a day, and so does a download that nothing needs
+    old, rest = T / "bins/.old", T / "bins/cache/updates/gone-7"
+    for d in (old, rest):
+        d.mkdir(parents=True, exist_ok=True)
+    (old / "version.json").write_text('{"build": 99}')
+    await asyncio.sleep(2.5)
+    check(old.exists() and (await v.get("updates"))["old"] == 99 and not rest.exists(), "the old engine stays on the first day, the leftover goes")
+    import os
+    os.utime(old / "version.json", (time.time() - 90000,) * 2)
+    await asyncio.sleep(2.5)
+    check(not old.exists() and (await v.get("updates"))["old"] is None, "after a day it is deleted")
     # a model whose maker corrected the file
     new = WEB["/test/tiny/resolve/main/tiny.gguf"]
     STATE["releases"], STATE["tree"] = [], [{"path": "tiny.gguf", "size": len(new), "lfs": {"oid": hashlib.sha256(new).hexdigest()}}]

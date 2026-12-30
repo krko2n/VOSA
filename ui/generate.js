@@ -15,7 +15,7 @@ export const player = (kind, path, name) => {
   return h('audio', { src, controls: true, preload: 'metadata' });
 };
 drawers.media = b => {
-  const e = h('div.media', { 'data-b': b.id, 'data-media': b.kind }, player(b.kind, b.path, b.name), h('div', { style: 'display:flex;gap:6px;margin-top:8px;align-items:center' }, h('span.t3', { style: 'font-size:12.5px;overflow:hidden;text-overflow:ellipsis' }, b.name), h('span.spacer'), h('button.btn.ghost', { style: 'height:28px;font-size:12.5px', onclick: guardErr(() => post('reveal', { path: b.path })) }, icon('folder', 'sm'), 'Show in folder')));
+  const e = h('div.media', { 'data-b': b.id, 'data-media': b.kind }, player(b.kind, b.path, b.name), h('div', { style: 'display:flex;gap:6px;margin-top:8px;align-items:center' }, h('span.t3', { style: 'font-size:13.5px;overflow:hidden;text-overflow:ellipsis' }, b.name), h('span.spacer'), h('button.btn.ghost', { style: 'height:28px;font-size:13.5px', onclick: guardErr(() => post('reveal', { path: b.path })) }, icon('folder', 'sm'), 'Show in folder')));
   if (b.kind === '3d') import('./model3d.js').then(m => m.show(e.querySelector('.m3d')));
   return own(e, 'media ' + b.path);
 };

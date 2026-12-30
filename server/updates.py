@@ -31,6 +31,7 @@ STORE = Path(os.environ.get("VOSA_BINS") or ROOT) / "cache" / "updates"
 ENGINE = {"llama-cuda13": r"^llama-b\d+-bin-win-cuda-13[\d.]*-x64\.zip$", "llama-cuda12": r"^llama-b\d+-bin-win-cuda-12[\d.]*-x64\.zip$", "llama-vulkan": r"^llama-b\d+-bin-win-vulkan-x64\.zip$",
           "llama-cpu": r"^llama-b\d+-bin-win-cpu-x64\.zip$", "cudart13": r"^cudart-llama-bin-win-cuda-13[\d.]*-x64\.zip$", "cudart12": r"^cudart-llama-bin-win-cuda-12[\d.]*-x64\.zip$"}
 DAY = 86400
+KEEP = DAY  # how long the replaced engine stays
 RIPE = 0 if FAKE else 3 * DAY  # a build that is a few days old has met other people's PCs first
 ORIGINS = Path(os.environ.get("VOSA_ORIGINS") or Path(__file__).with_name("origins.json"))
 UA = {"User-Agent": "update-check"}
@@ -188,18 +189,29 @@ class Updates:
         self.job.update(text=text, part=part)
         self.app.emit("updates", self.shown())
 
+    def replaced(self):
+        """An update replaces: the engine of before stays only for a day, in case the new one turns out bad, and then its 2 GB are free again. Downloads that nothing needs any more go too."""
+        f = BINS / ".old" / "version.json"
+        if gone := f.exists() and time.time() - f.stat().st_mtime > KEEP:
+            shutil.rmtree(BINS / ".old", ignore_errors=True)
+        wanted = {x["id"] for x in self.s["found"]}
+        for d in STORE.glob("*-*"):
+            if d.is_dir() and d.name.rsplit("-", 1)[0] not in wanted:
+                shutil.rmtree(d, ignore_errors=True)
+        return gone
+
     async def run(self, ids):
         todo = [f for f in self.s["found"] if f["id"] in ids]
-        if not todo:
-            return
-        self.job = {"text": "Getting ready", "part": None, "name": todo[0]["name"]}
         done, bad = [], []
         try:
             await asyncio.to_thread(self.copy_db)
             for u in todo:
                 self.job["name"] = u["name"]
                 try:
+                    self.step("Connecting")
                     folder = await self.fetch(u)
+                    if self.app.agent.gpu.locked():
+                        self.step("Waiting until the answer is finished")
                     async with self.app.agent.alone():  # waits until no answer is running, and holds new ones back
                         await {"engine": self.put_engine, "model": self.put_model, "new": self.put_new}[u["kind"]](u, folder)
                     done.append(u)
@@ -234,7 +246,7 @@ class Updates:
         d.mkdir(parents=True, exist_ok=True)
         if u["size"] * (3 if u["kind"] == "engine" else 1) + 2 * 2**30 > shutil.disk_usage(d).free:
             raise ValueError("there is not enough free space on the SSD")
-        got, told = 0, 0
+        got, told, fresh, t0 = 0, 0, 0, time.time()
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_read=90), headers=UA) as http:
             for f in u["files"]:
                 to, h = d / Path(f["name"]).name, hashlib.sha256()
@@ -243,6 +255,7 @@ class Updates:
                     to.unlink()
                     have = 0
                 if have:
+                    self.step("Checking what is already here", (got + have) / u["size"])
                     await asyncio.to_thread(lambda: [h.update(c) for c in iter(lambda s=open(to, "rb"): s.read(2**22), b"")])
                 got += have
                 if have < f["size"]:
@@ -256,9 +269,11 @@ class Updates:
                                 await asyncio.to_thread(out.write, c)
                                 h.update(c)
                                 got += len(c)
+                                fresh += len(c)
                                 if time.time() - told > .5:
                                     told = time.time()
-                                    self.step(f"Downloading, {got / 1e9:.1f} of {u['size'] / 1e9:.1f} GB", got / u["size"])
+                                    left = (u["size"] - got) / max(1, fresh / max(.1, told - t0)) / 60
+                                    self.step(f"Downloading, {got / 1e9:.1f} of {u['size'] / 1e9:.1f} GB" + (f", {left:.0f} min left" if left >= 1.5 else ", 1 min left" if left > .5 else "") * (told - t0 > 3), got / u["size"])
                 if h.hexdigest() != f["sha256"]:
                     to.unlink()
                     raise ValueError(f"{to.name} does not match its published SHA-256, so it was deleted")
@@ -400,7 +415,11 @@ class Updates:
     def start(self, ids):
         if self.task and not self.task.done():
             raise ValueError("An update is already running.")
-        self.db.set("updates", {**self.s, "result": None})
+        first = next((f for f in self.s["found"] if f["id"] in ids), None)
+        if not first:
+            return
+        self.job = {"text": "Getting ready", "part": None, "name": first["name"]}  # said at once: the answer to the click already shows it
+        self.put(result=None)
         self.task = asyncio.create_task(self.run(ids))
 
     @staticmethod
@@ -410,6 +429,8 @@ class Updates:
     async def clock(self):
         while True:
             await asyncio.sleep(1 if FAKE else 60)
+            if not self.job and await asyncio.to_thread(self.replaced):
+                self.app.emit("updates", self.shown())
             s = self.s
             busy = self.task and not self.task.done()
             if s["auto"] and time.time() - s["last"] > DAY and not busy:

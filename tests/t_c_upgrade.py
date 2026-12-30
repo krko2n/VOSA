@@ -1368,8 +1368,8 @@ async def test_studio(v):
     await v.page.wait_for_selector("#film-done video")
     check(await v.page.input_value("#film-name") == "The red coat" and await v.page.locator("[data-shot]").count() == 3, "the film is gone after a restart")
     await v.page.click('[data-nav="library"]')
-    await v.page.wait_for_selector('.main button[title="The red coat"]')
-    await v.page.click('.main button[title="The red coat"]')
+    await v.page.wait_for_selector('.main button[data-tip="The red coat"]')
+    await v.page.click('.main button[data-tip="The red coat"]')
     await v.page.wait_for_selector("#studio")
     return f"{n} camera moves with a moving scene each; 3 shots, a first picture, one that goes on from the last; a film of 11.2 s with equal sound; own words, order, Stop and restart work"
 

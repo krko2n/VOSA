@@ -63,7 +63,7 @@ const draw = {
   },
   checklist(b, d, keep) {
     const on = b.kept?.done || [], n = d.items.filter((_, i) => on.includes(i)).length;
-    return box(b, d.title, h('span.t3', { style: 'margin-left:auto;font-size:12.5px' }, `${n} of ${d.items.length} done`), [h('div.prog', { style: 'margin-bottom:6px' }, h('i', { style: `width:${100 * n / d.items.length}%` })),
+    return box(b, d.title, h('span.t3', { style: 'margin-left:auto;font-size:13.5px' }, `${n} of ${d.items.length} done`), [h('div.prog', { style: 'margin-bottom:6px' }, h('i', { style: `width:${100 * n / d.items.length}%` })),
       d.items.map((x, i) => h('button.todo', { role: 'checkbox', 'aria-checked': on.includes(i), class: on.includes(i) ? 'done' : '', onclick: () => keep({ done: on.includes(i) ? on.filter(y => y !== i) : [...on, i] }) }, h('span.cb', {}, on.includes(i) && icon('check', 'xs')), x.text, x.note && h('small', {}, x.note)))]);
   },
   timeline(b, d, keep) {
@@ -73,8 +73,8 @@ const draw = {
   },
   quiz(b, d, keep) {
     const a = b.kept?.answers || {}, k = b.kept?.at || 0, q = d.questions[k], mine = a[k], right = q.right - 1, ok = Object.entries(a).filter(([i, v]) => d.questions[i].right - 1 === v).length;
-    return box(b, q.question, h('span.t3', { style: 'margin-left:auto;font-size:12.5px;white-space:nowrap' }, `question ${k + 1} of ${d.questions.length}`), [h('div.opts-list', {}, q.options.map((o, i) => h('button.choice', { class: mine != null && i === right ? 'right' : mine === i ? 'wrong' : '', disabled: mine != null, onclick: () => keep({ at: k, answers: { ...a, [k]: i } }) }, h('span.rd'), o, mine != null && i === right ? h('small', {}, 'Right') : mine === i ? h('small', {}, 'Wrong') : null))),
-      mine != null && h('p.t2', { style: 'margin-top:10px;font-size:13.5px' }, inline(q.why))],
+    return box(b, q.question, h('span.t3', { style: 'margin-left:auto;font-size:13.5px;white-space:nowrap' }, `question ${k + 1} of ${d.questions.length}`), [h('div.opts-list', {}, q.options.map((o, i) => h('button.choice', { class: mine != null && i === right ? 'right' : mine === i ? 'wrong' : '', disabled: mine != null, onclick: () => keep({ at: k, answers: { ...a, [k]: i } }) }, h('span.rd'), o, mine != null && i === right ? h('small', {}, 'Right') : mine === i ? h('small', {}, 'Wrong') : null))),
+      mine != null && h('p.t2', { style: 'margin-top:10px;font-size:14.5px' }, inline(q.why))],
       [h('span', { style: 'padding-left:6px' }, `${ok} of ${Object.keys(a).length} right so far`), h('span.spacer'), k + 1 < d.questions.length ? h('button.btn', { onclick: () => keep({ at: k + 1, answers: a }) }, 'Next question', icon('right', 'xs')) : h('button.btn', { onclick: () => keep({ at: 0, answers: {} }) }, 'Start again')]);
   },
   steps: (b, d) => box(b, d.title, null, h('ol.stp', {}, d.items.map((x, i) => h('li', {}, h('span', {}, i + 1), h('div', {}, h('b', {}, x.title), h('p', {}, inline(x.text))))))),
@@ -86,14 +86,14 @@ const draw = {
   form(b, d, keep) {
     const sent = b.kept?.sent, f = d.fields.map(x => x.type === 'choice' ? h('select.field', { 'aria-label': x.label, disabled: !!sent }, x.options.map(o => h('option', {}, o))) : h('input.field', { type: x.type === 'number' ? 'number' : 'text', 'aria-label': x.label, disabled: !!sent }));
     f.forEach((e, i) => { if (b.kept?.values?.[i] != null) e.value = b.kept.values[i]; });
-    const text = () => d.fields.map((x, i) => `${x.label}: ${f[i].value || '-'}`).join('\n'), prev = h('p.t3', { style: 'white-space:pre-wrap;font-size:12.5px;margin-top:10px' }, 'Sent as your next message:\n' + text());
+    const text = () => d.fields.map((x, i) => `${x.label}: ${f[i].value || '-'}`).join('\n'), prev = h('p.t3', { style: 'white-space:pre-wrap;font-size:13.5px;margin-top:10px' }, 'Sent as your next message:\n' + text());
     f.forEach(e => e.addEventListener('input', () => { prev.textContent = 'Sent as your next message:\n' + text(); }));
-    return box(b, d.title, null, [d.fields.map((x, i) => h('label', { style: 'display:block;font-size:13px;color:var(--text-2);margin-top:8px' }, x.label, f[i])), prev, sent ? null : h('button.btn.primary', { style: 'margin-top:12px', onclick: () => { keep({ sent: true, values: f.map(e => e.value) }, true); fire('say', text()); } }, d.button || 'Send')]);
+    return box(b, d.title, null, [d.fields.map((x, i) => h('label', { style: 'display:block;font-size:14px;color:var(--text-2);margin-top:8px' }, x.label, f[i])), prev, sent ? null : h('button.btn.primary', { style: 'margin-top:12px', onclick: () => { keep({ sent: true, values: f.map(e => e.value) }, true); fire('say', text()); } }, d.button || 'Send')]);
   },
   chess(b, d, keep) {
     const n = d.fens.length, k = Math.min(b.kept?.at ?? n - 1, n - 1), to = i => () => keep({ at: Math.max(0, Math.min(n - 1, i)) }), first = d.fens[0].split(' '), num0 = +first[5] || 1, black = first[1] === 'b';
-    return box(b, d.title, h('span.t3', { style: 'margin-left:auto;font-size:12.5px' }, d.fens[k].split(' ')[1] === 'w' ? 'White to move' : 'Black to move'), h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, board(d.fens[k]),
-      h('div', { style: 'flex:1;min-width:150px' }, h('p', { style: 'line-height:2' }, d.sans.map((m, i) => { const p = i + (black ? 1 : 0); return [p % 2 === 0 ? h('span.t3', {}, ` ${num0 + p / 2}. `) : i === 0 ? h('span.t3', {}, `${num0}... `) : ' ', h('button.mv', { class: i + 1 === k ? 'on' : '', onclick: to(i + 1) }, m)]; })), d.note && h('p.t2', { style: 'margin-top:8px;font-size:13.5px' }, inline(d.note)))),
+    return box(b, d.title, h('span.t3', { style: 'margin-left:auto;font-size:13.5px' }, d.fens[k].split(' ')[1] === 'w' ? 'White to move' : 'Black to move'), h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, board(d.fens[k]),
+      h('div', { style: 'flex:1;min-width:150px' }, h('p', { style: 'line-height:2' }, d.sans.map((m, i) => { const p = i + (black ? 1 : 0); return [p % 2 === 0 ? h('span.t3', {}, ` ${num0 + p / 2}. `) : i === 0 ? h('span.t3', {}, `${num0}... `) : ' ', h('button.mv', { class: i + 1 === k ? 'on' : '', onclick: to(i + 1) }, m)]; })), d.note && h('p.t2', { style: 'margin-top:8px;font-size:14.5px' }, inline(d.note)))),
       n > 1 ? [h('button.btn.ghost', { onclick: to(0) }, 'Start'), h('button.btn.ghost', { onclick: to(k - 1) }, 'Back'), h('button.btn.ghost', { onclick: to(k + 1) }, 'Next'), h('button.btn.ghost', { onclick: to(n - 1) }, 'End')] : small('clip', 'Copy position', () => { navigator.clipboard.writeText(d.fens[k]); toast('Copied'); }));
   },
 };
@@ -114,11 +114,11 @@ function words(A, B) {
 const NS = 'http://www.w3.org/2000/svg', svg = (t, a, ...k) => { const e = document.createElementNS(NS, t); for (const [n, v] of Object.entries(a)) e.setAttribute(n, v); e.append(...k); return e; };
 function line(d, s, val) {
   const W = 700, H = 190, lo = Math.min(0, ...s.values), hi = Math.max(...s.values, lo + 1e-9), x = i => 10 + i * (W - 20) / Math.max(1, s.values.length - 1), y = v => 12 + (1 - (v - lo) / (hi - lo)) * (H - 24);
-  const tip = h('p.t2', { style: 'font-size:13px;min-height:20px' }, `${d.labels.at(-1)}: ${val(s.values.at(-1))}`);
+  const tip = h('p.t2', { style: 'font-size:14px;min-height:20px' }, `${d.labels.at(-1)}: ${val(s.values.at(-1))}`);
   const g = svg('svg', { viewBox: `0 0 ${W} ${H}`, style: 'width:100%;display:block', role: 'img', 'aria-label': d.title }, svg('line', { x1: 10, x2: W - 10, y1: y(lo), y2: y(lo), stroke: '#333' }), svg('path', { d: s.values.map((v, i) => `${i ? 'L' : 'M'}${x(i)} ${y(v)}`).join(''), fill: 'none', stroke: '#FFE01A', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }),
     ...s.values.map((v, i) => { const c = svg('circle', { cx: x(i), cy: y(v), r: 4.5, fill: '#FFE01A' }); c.addEventListener('pointerenter', () => { tip.textContent = `${d.labels[i]}: ${val(v)}`; }); return c; }));
   const every = Math.ceil(d.labels.length / 8);
-  return [tip, g, h('div', { style: 'display:flex;justify-content:space-between;font-size:12px;color:var(--text-3)' }, d.labels.filter((_, i) => i % every === 0).map(l => h('span', {}, l)))];
+  return [tip, g, h('div', { style: 'display:flex;justify-content:space-between;font-size:13px;color:var(--text-3)' }, d.labels.filter((_, i) => i % every === 0).map(l => h('span', {}, l)))];
 }
 function shares(d, s, val) {  // a pie as one divided bar with its list: small shares stay readable
   const sum = s.values.reduce((a, v) => a + v, 0) || 1, tone = i => i ? ['#B3B3B3', '#8C8C8C', '#6E6E6E', '#565656', '#444444'][Math.min(i - 1, 4)] : 'var(--y)', ord = s.values.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
@@ -127,7 +127,7 @@ function shares(d, s, val) {  // a pie as one divided bar with its list: small s
 
 drawers.part = (b, ctx) => {
   if (b.state === 'waiting') return h('div.iu.wait', { 'data-b': b.id, 'data-part': b.kind, 'data-state': 'waiting' }, `Drawing: ${b.about || b.kind}`);
-  if (b.state === 'broken') return h('div.iu', { 'data-b': b.id, 'data-part': b.kind, 'data-state': 'broken' }, h('div.iu-body', {}, h('p.t3', { style: 'font-size:13px' }, 'This part could not be drawn, so here is its data.'), b.data?.rows?.length ? table(null, b.data.rows) : h('p.t2', {}, b.about)));
+  if (b.state === 'broken') return h('div.iu', { 'data-b': b.id, 'data-part': b.kind, 'data-state': 'broken' }, h('div.iu-body', {}, h('p.t3', { style: 'font-size:14px' }, 'This part could not be drawn, so here is its data.'), b.data?.rows?.length ? table(null, b.data.rows) : h('p.t2', {}, b.about)));
   const chat = S.chat?.id, keep = (k, quiet) => { b.kept = { ...b.kept, ...k }; post('part', { chat, message: ctx.message.id, id: b.id, kept: b.kept }).catch(e => toast(e.message, true)); if (!quiet) document.querySelector(`[data-b="${b.id}"]`)?.replaceWith(drawers.part(b, ctx)); };
   try { const e = draw[b.kind](b, b.data, keep); e.dataset.state = 'ready'; return own(e, [b.id, b.kept, b.note, b.data]); } catch (e) { console.error('part', b.kind, e); return h('div.err', {}, 'This part could not be drawn.'); }
 };

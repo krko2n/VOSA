@@ -84,7 +84,7 @@ def find_rect(h):
 async def test_jarvis_orb(v):
     """The switch, the corner, the monitor picker, dragging, and the window that goes to the background and comes back."""
     p = v.page
-    check(not find("Jarvis", v.proc.pid), "off at first")
+    await wait(lambda: not find("Jarvis", v.proc.pid), "off at first", 3)  # the orb of a test before may still fade out
     await v.post("jarvis", do="monitor", name="")
     await p.evaluate("import('/ui/core.js').then(m => m.fire('view', 'settings:jarvis'))")
     await p.wait_for_selector('[data-jarvis="on"]')
@@ -96,8 +96,9 @@ async def test_jarvis_orb(v):
     check(s["main"], "the main monitor at first")
 
     def at(m, r):  # the ring stands 10 px from the edges of the free area
-        k = (r[2] - r[0]) / 124
-        return r[2] - OFF - 6 * k - 0, r[3] - 6 * k, m["work"][2], m["work"][3]
+        k = (r[2] - r[0]) / 136
+        return r[2] - OFF - 5 * k, r[3] - 5 * k, m["work"][2], m["work"][3]
+    await wait(lambda: find_rect(h)[0] < OFF / 2, "his first picture puts him in his place", 5)
     x, y, X, Y = at(s, find_rect(h))
     check(abs(x - X) < 6 and abs(y - Y) < 6, f"in the bottom right corner: {x}, {y} of {X}, {Y}")
     await v.shot("jarvis-settings")
@@ -119,7 +120,7 @@ async def test_jarvis_orb(v):
     check(max(abs(i - j) for i, j in zip(find_rect(h), b)) <= 2, f"and it stays there: {b} {find_rect(h)}")
     await v.post("jarvis", do="corner")
     await wait(lambda: max(abs(i - j) for i, j in zip(find_rect(h), a)) <= 2, "back to the corner")
-    # he moves while he does something, stands still at rest and when the user wants it so
+    # he moves while he does something, slowly while he waits for his name, and not at all when nobody listens or the user wants it so
     async def frames(state):
         await now(v, orb={"state": state})
         await asyncio.sleep(1)
@@ -132,8 +133,10 @@ async def test_jarvis_orb(v):
             n.append(int(f.with_suffix(".txt").read_text()))
             await asyncio.sleep(1)
         return n[1] - n[0]
+    await v.post("jarvis", do="word", on=True)
     check((n := await frames("think")) > 15, f"he moves while he thinks: {n} pictures in a second")
-    check((n := await frames("idle")) <= 3, f"he stands still at rest: {n}")
+    check(3 <= (n := await frames("idle")) <= 12, f"he turns slowly at rest: {n}")
+    check((n := await frames("deaf")) <= 3, f"without a microphone he stands still: {n}")
     await v.post("jarvis", do="moves", on=False)
     check((n := await frames("think")) <= 3, f"switched off he never moves: {n}")
     await v.post("jarvis", do="moves", on=True)
@@ -244,6 +247,89 @@ async def test_jarvis_orders(v):
     check(any("Canberra" in x for x in t) and any("30 percent" in x for x in t), f"the chat of the day: {t[:6]}")
     await v.post("jarvis", do="on", on=False)
     return "volume, music, timer, reminder, question, tool of the model, terminal refused, stop, job for VOSA"
+
+
+async def test_jarvis_talk(v):
+    """A talk: after an answer he listens on without his name, keeps silent when others are meant, and ends with "bye", with silence, or for the day. The switch at the top shows it all."""
+    p = v.page
+    await v.home()
+    knob = lambda: p.locator("#jarvis-switch").evaluate("e => [e.getAttribute('aria-checked'), e.dataset.s]")
+    check(await knob() == ["false", "off"], f"off at first: {await knob()}")
+    await p.click("#jarvis-switch")
+    check((await knob())[0] == "true", "the switch answers the click at once")
+    await wait(lambda: find("Jarvis", v.proc.pid), "the orb appears")
+
+    async def shows(s):
+        return (await knob())[1] == s
+    await wait(lambda: shows("idle"), "he waits for his name")
+
+    async def hears():
+        r = await now(v)
+        return r if r["state"] == "hear" == r["ears"] else None
+    count = lambda: _count(v)
+    await now(v, clear=True, real=True, script=[{"text": "Canberra."}, {"text": "Wellington."}, {"text": "not_for_me"}, {"calls": [["not_for_me", {}]]}, {"text": "Twelve."}])
+    await now(v, spoken="What is the capital of Australia?")
+    await said(v, "Canberra")
+    r = await wait(hears, "he listens on after his answer")
+    check(3 < r["talk"] <= 8, f"for the time that is set: {r['talk']}")
+    await wait(lambda: shows("hear"), "the switch shows that he hears")
+    await v.shot("jarvis-hears")
+    await now(v, loose="And of New Zealand?")
+    await said(v, "Wellington")
+    await wait(hears, "and again after that")
+    n = await count()
+    for t in ("Mom, I am coming in five minutes.", "Dude, he is behind you!"):
+        await now(v, clear=True)
+        await now(v, loose=t)
+        await asyncio.sleep(1)
+        r = await now(v)
+        check(not any(x.get("say") for x in r["sent"]) and not r["played"] and await count() == n, f"{t!r} was not for him: {r['sent']}")
+        await wait(hears, "he still listens")
+    await now(v, loose="Bye.")
+    await said(v, "Bye")
+    r = await wait(lambda: _idle(v), "bye ends the talk")
+    check(r["ears"] == "wait" and (await v.get("jarvis"))["on"] and find("Jarvis", v.proc.pid), f"he waits for his name and stays visible: {r['ears']}")
+    # silence ends it as well
+    await now(v, clear=True, spoken="How much is five plus seven?")
+    await said(v, "Twelve")
+    await wait(hears, "he listens on")
+    await wait(lambda: _idle(v), "nobody speaks: he waits for his name again", 20)
+    # a typed order opens no talk, and it can be switched off
+    await now(v, clear=True)
+    await v.post("jarvis", do="order", text="What time is it?")
+    await said(v, "It is ")
+    await wait(lambda: _idle(v), "typed: he does not listen on")
+    await asyncio.sleep(0.5)
+    check((await now(v))["ears"] == "wait", "a typed order opens no talk")
+    await v.post("jarvis", do="talk", on=False)
+    await now(v, clear=True, spoken="What time is it?")
+    await said(v, "It is ")
+    await asyncio.sleep(1)
+    check((await now(v))["ears"] == "wait", "switched off: no talk")
+    await v.post("jarvis", do="talk", on=True)
+    # off for the day by voice: the window stays, the switch shows it, one click brings him back
+    await now(v, clear=True, spoken="Thank you for today.")
+    await said(v, "See you")
+    await wait(lambda: not find("Jarvis", v.proc.pid), "the orb goes")
+    await wait(lambda: shows("off"), "the switch goes back")
+    check(v.proc.poll() is None and not (await v.get("jarvis"))["on"] and (await now(v))["ears"] == "off", "off, with the microphone closed")
+    await p.click("#jarvis-switch")
+    await wait(lambda: find("Jarvis", v.proc.pid), "one click and he is back")
+    # and when the window is closed already, everything ends
+    await p.evaluate("window.chrome.webview.postMessage('close')")
+    await wait(lambda: not find("VOSA", v.proc.pid), "the window closes")
+    await now(v, spoken="Děkuji za dnešek.")
+    await wait(lambda: v.proc.poll() is not None, "nothing is left running", 20)
+    await v.restart()
+    return "listens on after an answer, silent when others are meant, bye, silence, switched off by voice and at the top"
+
+
+test_jarvis_talk.env = {"VOSA_JARVIS_TALK": "8"}
+
+
+async def _count(v):
+    c = (await v.get("jarvis"))["chat"]
+    return len(await v.get(f"messages?chat={c}"))
 
 
 async def _idle(v):

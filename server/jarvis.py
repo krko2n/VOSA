@@ -25,6 +25,7 @@ TEST = bool(os.environ.get("VOSA_TEST"))
 SMALL, BIG = "ornith-9b", "qwen4-35b"  # catalog.here says which size of them is on this SSD
 CTX = 16384
 QUIET = float(os.environ.get("VOSA_JARVIS_QUIET") or 600)  # seconds without an order; then the memory of model, hearing and voice is given back
+TALK = float(os.environ.get("VOSA_JARVIS_TALK") or 60)  # seconds after an answer in which he hears without his name
 STEPS = 14
 TOOLS = [
     fn("open", "Open a program, a folder or a website, when nothing more is to be done in it.", {"what": S("its name")}),
@@ -47,6 +48,10 @@ A question about the world (facts, people, sums, words, languages) or small talk
 An order for the PC: call the one right tool. You can work in every program of this PC: when [NAME] names a program, a window or a form and wants something done in it, call use_pc with the whole order.
 When [NAME] speaks of the screen, a window, a form or a match, never ask back which one: call the tool, it finds out.
 Never say that something is done unless you called its tool now. No lists, no emoji."""
+# In the minute after an answer the microphone also hears what is not meant for him.
+ALONE = fn("not_for_me", "The words were not spoken to you: somebody talks to another person or on the phone, a film, a game, a song, or scraps without sense. Then you stay silent.", {}, [])
+FREE = """
+[NAME] said this without calling your name, in the minute after your last answer. A question or an order that you can answer or do is for you, also when it is short or goes on from before. Only when it is clearly said to somebody else, comes from a film or a game, or makes no sense as words to you: call not_for_me."""
 HANDS = [
     fn("look", "See a window: its text and the names of its buttons and fields.", {"window": S("the name of the window")}),
     fn("click", "Click one or more controls of the window, in this order.", {"names": {"type": "array", "items": S(), "description": "names of the controls as shown; for a sum on a calculator one single name with all of it, such as 7+5="}}),
@@ -80,6 +85,8 @@ class Jarvis:
         self.asking = None      # (question id, future) of a question of his own
         self.jobs = {}          # chat id -> what was given to VOSA
         self.replaced, self.half = False, ""
+        self.skip, self.saying = None, False
+        self.talk, self.voiced, self.loose, self.strange = 0, False, False, 0  # the conversation is open until then; the last order was spoken; it came without his name; how often in a row it was not for him
         self.halted = self.loaded = self.busy = False
         self.windows = set()    # windows that he opened
         self.sent, self.script = [], None  # for the self-tests
@@ -87,7 +94,7 @@ class Jarvis:
 
     # ---------- settings ----------
     def cfg(self):
-        return {"on": False, "word": True, "hidden": False, "moves": True, "speak": True, "monitor": "", "places": {}, "mic": "", "language": "en", **(self.db.get(self.key) or {})}
+        return {"on": False, "word": True, "talk": True, "hidden": False, "moves": True, "speak": True, "monitor": "", "places": {}, "mic": "", "language": "en", **(self.db.get(self.key) or {})}
 
     def set(self, **d):
         self.db.set(self.key, {**self.cfg(), **d})
@@ -149,7 +156,7 @@ class Jarvis:
 
     def woke(self):
         """His name was called: whatever he says now can wait, and the hearing starts while the order is still being spoken."""
-        self.used = time.time()
+        self.used, self.loose, self.strange = time.time(), False, 0
         self.mouth.stop()
         self.go("hear")
         self.show(heard="Listening")
@@ -168,7 +175,11 @@ class Jarvis:
             self.after_listening()
             self.begin(self.order(text))
             return
+        if x is None and self.asking:  # his question stays on the screen; a click still answers it
+            self.go("ask")
+            return
         if x is None:
+            self.talk = 0
             self.show()
             self.after_listening()
             return
@@ -196,47 +207,94 @@ class Jarvis:
             self.rest()
 
     async def from_sound(self, x):
-        self.go("think")
+        if not self.loose:  # without his name it may be a cough or somebody else: the colour changes when it is an order
+            self.go("think")
         lang = self.cfg()["language"]
         text = await self.voice.listen(sound.to_wav(x), lang, *([] if lang == "en" else [""]))
-        self.after_listening()
         name = sound.NAME.match(text)
+        self.loose = self.loose and not name
+        if not self.loose:
+            self.after_listening()
         text = sound.without_name(text)
         half, self.half = self.half, ""
         text = f"{half} {text}".strip()
         if not half and not self.asking and orders.unfinished(text):
             self.half = text
             self.show(heard=text.rstrip(" .") + " ...")
-            await self.listen(2.0, on=True)
+            await self.listen(2.0, on=True, loose=self.loose)
             return
         if not text:
             if name:
                 self.show("Yes?", stay=6)
                 await self.listen()
-            else:
+            elif not self.loose or not await self.onward(False):
                 self.show()
                 self.rest()
             return
+        self.voiced = True
         await self.order(text)
 
-    async def listen(self, patience=sound.WAIT, on=False):
-        """An order comes now, without his name before it."""
+    async def listen(self, patience=sound.WAIT, on=False, loose=False):
+        """An order comes now, without his name before it. loose: nobody asked for it, he only listens on after his answer."""
         c = self.cfg()
         if self.ears.state == "off":
             self.ears.start(c["mic"] or None, c["word"])
         self.used = time.time()
+        self.loose = loose
         self.ears.listen(patience, on)
         self.go("hear")
         self.app.loop.create_task(self.warm())
 
+    async def onward(self, fresh=True):
+        """After his answer he hears for a minute without "Hey Jarvis", and the orb shows it. fresh: a new minute, else the rest of it. False: he waits for his name again."""
+        c = self.cfg()
+        if fresh:
+            self.talk = time.time() + TALK
+        if not (self.voiced and self.talk > time.time() + 0.5 and c["on"] and c["word"] and c["talk"]) or self.asking or self.halted:
+            self.talk = 0
+            return False
+        if fresh:
+            await asyncio.sleep(0.05 if TEST else 0.35)  # the end of his own voice is no order
+        if self.saying:  # he speaks again already, and listens after that
+            return True
+        if self.ears.state != "wait" or not self.talk or self.busy or self.mouth.halt.is_set():
+            return self.ears.state == "hear"
+        await self.listen(max(1.0, self.talk - time.time()), loose=True)
+        return True
+
+    async def settle(self):
+        """The end of an order that needed the model."""
+        while self.job and not self.job.done():
+            await asyncio.sleep(0.02)
+        skip, self.skip = self.skip, None
+        if skip:  # what other people said does not stay in the chat
+            for i in skip[1:]:
+                self.db.x("delete from messages where id=?", i)
+            self.app.emit("rewound", {"chat": skip[0]})
+            self.strange += 1
+            if self.strange > 2:  # a film, or company: he stops listening to it
+                self.close_talk()
+        else:
+            self.strange = 0
+        if not await self.onward(not skip) and self.state in ("think", "work", "speak"):
+            self.rest()
+
+    def close_talk(self):
+        self.talk, self.voiced, self.loose, self.strange = 0, False, False, 0
+
     # ---------- an order ----------
     async def order(self, text):
         self.used, self.quiet = time.time(), False
+        loose, self.loose = self.loose, False
         p = orders.parse(text)
         word = "yes" if len(text.split()) <= 4 and re.match(r"\W*(yes|yeah|sure|ok|okay|ano|jo|do it)\b", text, re.I) else "no" if re.match(r"\W*(no|ne|nope|don'?t)\b", text, re.I) else ""
         if self.asking and p is None and word:
             self.answer(self.asking[0], word)
             return
+        if self.offers and p is None and word:  # "Shall the big model try?" "Yes."
+            self.answer(next(iter(self.offers)), word)
+            return
+        self.offers = {}
         cid = (self.db.get("jarvis.chat") or {}).get("id")
         guard = next((q for q, (_, _, t) in self.agent.pending.items() if t.chat["id"] == cid), None)
         if guard and p is None and word:  # a voice from a video could say yes as well
@@ -250,12 +308,17 @@ class Jarvis:
         if p and p[0] == "stop":
             await self.stop()
             return
-        self.show(heard=text)
+        self.halted = False
+        if p or not loose:
+            self.show(heard=text)
         if p:
+            self.strange = 0
             self.go("work" if p[0] in ("open", "window", "close") else "think")
             reply, aloud = await self.instant(*p)
             self.write(text, reply, *p)
             await self.say(reply, heard=text, aloud=aloud)
+            if p[0] == "off":
+                await self.off()
             return
         if self.agent.tasks.get(self.chat()["id"]):  # a new order replaces the one before
             self.replaced = True  # the old one ends without a word: the orb belongs to the new order already
@@ -273,12 +336,13 @@ class Jarvis:
             self.show("The model is still busy with another chat. I begin right after it.", heard=text)
         self.halted = False
         cid = self.chat()["id"]
-        self.agent.start(cid, text, flow={"flow": "jarvis"})
+        self.agent.start(cid, text, flow={"flow": "jarvis", **({"loose": True} if loose else {})})
         self.job = self.agent.tasks[cid]
 
     async def stop(self):
         """Everything he does ends now."""
         self.halted = True
+        self.close_talk()
         self.mouth.stop()
         if self.asking:
             self.answer(self.asking[0], "no")
@@ -294,6 +358,7 @@ class Jarvis:
             await self.stop()
         elif self.state == "hear":
             self.ears.state = "wait"
+            self.close_talk()
             self.show()
             self.after_listening()
         else:
@@ -332,20 +397,25 @@ class Jarvis:
         stay = max(3.5, len(text.split()) * 0.45)
         self.show(text, heard, buttons, id, 0 if buttons else stay, go)
         if aloud and self.cfg()["speak"]:
-            for s in [m[1] for m in SENTENCE.finditer(text)] or [text]:
-                if not await self.speak(s):
-                    break
-        if not buttons:
+            self.saying = True
+            try:
+                for s in [m[1] for m in SENTENCE.finditer(text)] or [text]:
+                    if not await self.speak(s):
+                        break
+            finally:
+                self.saying = False
+        if self.busy:  # the end of the whole order decides
             self.rest()
-            if text.rstrip().endswith("?") and aloud and self.cfg()["word"] and self.ears.state == "wait" and not self.mouth.halt.is_set():
-                await asyncio.sleep(0.25)
-                await self.listen()  # he asked something: the answer needs no "Hey Jarvis"
+        elif not await self.onward(not buttons) and not buttons:
+            self.rest()
 
     async def speak(self, sentence):
         """True when it was spoken to the end."""
         if not re.search(r"\w", sentence):
             return True
         self.mouth.halt.clear()
+        if self.ears.state == "hear" and not self.ears.talking:  # a timer speaks in the minute of listening: his own voice is no order
+            self.ears.state = "wait"
         wav = await self.voice.speak(sentence, "cs_jirka" if CZECH.search(sentence) else None) if not (TEST and self.script is not None) else sound.to_wav(np.zeros(1600, np.float32))
         if self.mouth.halt.is_set():
             return False
@@ -372,7 +442,34 @@ class Jarvis:
     async def do_date(self):
         return f"It is {time.strftime('%A')}, {time.strftime('%d').lstrip('0')} {time.strftime('%B')}."
 
+    async def do_bye(self):
+        self.close_talk()
+        return "Bye.", True
+
+    async def do_off(self):
+        self.close_talk()
+        return "See you. My switch is at the top of VOSA.", True
+
+    async def off(self):
+        """Switched off by voice."""
+        self.set(on=False)
+        await self.apply()
+        await self.ending()
+
+    async def ending(self):
+        """When the window is closed too, nothing is left to do here: VOSA ends as soon as no answer and no update is running."""
+        while not self.cfg()["on"]:
+            u = getattr(self.app, "updates", None)
+            if not self.agent.tasks and not (u and u.job):
+                self.orb(end=True)
+                return
+            await asyncio.sleep(2)
+
+    async def do_thanks(self):
+        return "You're welcome.", True
+
     async def do_sleep(self):
+        self.close_talk()
         self.set(word=False)
         await asyncio.to_thread(self.ears.stop)
         self.put()
@@ -567,7 +664,7 @@ class Jarvis:
                 await self.speak(text)
                 self.go("ask")
             if self.cfg()["word"] and self.ears.state == "wait" and not fut.done():
-                await self.listen(8)
+                await self.listen(20)
             return await asyncio.wait_for(fut, seconds)
         except asyncio.TimeoutError:
             return None
@@ -673,7 +770,7 @@ class Jarvis:
             if flow.get("big"):
                 reply = await self.work(chat, turn, said, big=True)
             else:
-                reply = await self.brain(chat, turn, msg, said)
+                reply = await self.brain(chat, turn, msg, said, bool(flow.get("loose")))
         except asyncio.CancelledError:
             if not self.replaced:
                 self.show("Stopped.", stay=2.5)
@@ -686,17 +783,23 @@ class Jarvis:
             self.used = time.time()
             turn.llm = turn.llm or [{"role": "assistant", "content": reply or "Done."}]
             turn.meta["name"] = "Jarvis"
-            if self.state in ("think", "work", "speak") and not self.replaced:
-                self.rest()
+            if not self.replaced:
+                self.app.loop.create_task(self.settle())
 
-    async def brain(self, chat, turn, msg, said):
+    async def brain(self, chat, turn, msg, said, loose=False):
         now = time.strftime("%A %d %B %Y, %H:%M")
-        block, queue, buf = None, asyncio.Queue(), ""
+        block, queue, buf, held = None, asyncio.Queue(), "", ""
 
         async def on_delta(kind, piece):
-            nonlocal block, buf
+            nonlocal block, buf, held
             if kind != "text" or not block and not piece.strip():
                 return
+            if loose and not block:  # the small model often writes the tool's name as its answer: that must not be shown or said
+                held += piece
+                t = held.strip(" \n`*_\"'([{<.").lower()
+                if "not_for_me".startswith(t[:10]):
+                    return
+                piece = held
             block = block or turn.add(type="text", text="")
             block["text"] += piece
             self.app.emit("delta", {"chat": chat["id"], "message": turn.mid, "id": block["id"], "text": piece})
@@ -717,21 +820,22 @@ class Jarvis:
         open_now = [w for w in (await self.desktop.call("windows"))["windows"] if not self.desktop.mine(w)]
         must = {"tool_choice": "required"} if HERE.search(names.flat(said)) or any(named(w["title"], said) for w in open_now) else {}  # he speaks of an open window: words alone are no answer
         try:
-            r = await self.think([{"role": "system", "content": me.fill(SYS)}, *self.before(chat, msg["id"]), {"role": "user", "content": f"{said}\n\n(It is {now}.)"}], TOOLS, on_delta, max_tokens=400, **must)
-            if buf.strip():
+            r = await self.think([{"role": "system", "content": me.fill(SYS + FREE if loose else SYS)}, *self.before(chat, msg["id"]), {"role": "user", "content": f"{said}\n\n(It is {now}.)"}], [*TOOLS, ALONE] if loose else TOOLS, on_delta, max_tokens=400, **must)
+            alone = loose and (held and not block or any(c["name"] == "not_for_me" for c in r["calls"]))
+            if buf.strip() and not alone:
                 queue.put_nowait(buf.strip())
             queue.put_nowait(None)
             text = await voice
         finally:
             voice.cancel()
+        if alone:
+            self.skip = (chat["id"], msg["id"], turn.mid)
+            return ""
         if not r["calls"]:
             text = text or "I did not understand that."
             if not block:
                 turn.add(type="text", text=text)
             self.show(text, said, stay=max(3.5, len(text.split()) * 0.3))
-            self.rest()
-            if text.endswith("?") and self.cfg()["word"] and self.ears.state == "wait" and not self.halted:
-                await self.listen()
             return text
         reply = text
         for c in r["calls"][:4]:
@@ -1055,7 +1159,7 @@ class Jarvis:
     async def post(self, req):
         d = await req.json()
         do = d["do"]
-        if do in ("on", "word", "hidden", "moves", "speak", "mic", "language"):
+        if do in ("on", "word", "talk", "hidden", "moves", "speak", "mic", "language"):
             if do == "language" and d["value"] not in ("en", "cs", "auto"):
                 raise ValueError("Unknown language.")
             v = d["value"] if "value" in d else d["on"]
@@ -1063,6 +1167,7 @@ class Jarvis:
             self.set(**{do: v})
             if do == "on" and not v:
                 await self.stop()
+                self.app.loop.create_task(self.off())
             if do == "mic" and v != old["mic"]:
                 await asyncio.to_thread(self.ears.stop)
             if do in ("on", "word", "mic"):
@@ -1090,6 +1195,7 @@ class Jarvis:
         elif do == "hush":
             self.mouth.stop()
         elif do == "order":
+            self.voiced = self.loose = False  # typed: nobody waits to speak
             self.begin(self.order(str(d["text"])[:1000]))
         else:
             raise ValueError("Unknown order.")
@@ -1218,6 +1324,10 @@ def install(app):
                 j.mouth.played.clear()
             if "orb" in d:
                 j.orb(**d["orb"])
-            return web.json_response({"state": j.state, "ears": j.ears.state, "sent": j.sent, "done": pc.done, "played": len(j.mouth.played), "timers": j.timers(), "loaded": j.loaded,
+            if t := d.get("spoken") or d.get("loose"):  # as if the microphone had heard it; loose: in the minute after an answer, without his name
+                j.voiced, j.loose = True, "loose" in d
+                j.ears.state = "wait"
+                j.begin(j.order(t))
+            return web.json_response({"state": j.state, "ears": j.ears.state, "talk": round(j.talk - time.time(), 1), "sent": j.sent, "done": pc.done, "played": len(j.mouth.played), "timers": j.timers(), "loaded": j.loaded,
                                       "asked": (j.asked or [{}])[-1] if getattr(j, "asked", None) else None, "windows": list(j.windows), "trail": getattr(j, "trail", None) if d.get("trail") else None, "pace": getattr(j, "pace", None)})
         r.add_post("/api/test_jarvis", test)

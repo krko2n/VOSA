@@ -27,7 +27,7 @@ export function markdown(src) {
       const body = []; i++;
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
       i++; const code = body.join('\n');
-      out.push(h('div.codebox', {}, h('header', {}, m[1] || 'text', h('button.btn.ghost', { style: 'height:26px;font-size:12px', onclick: () => { navigator.clipboard.writeText(code); toast('Copied'); } }, 'Copy')), h('pre', {}, code)));
+      out.push(h('div.codebox', {}, h('header', {}, m[1] || 'text', h('button.btn.ghost', { style: 'height:26px;font-size:13px', onclick: () => { navigator.clipboard.writeText(code); toast('Copied'); } }, 'Copy')), h('pre', {}, code)));
     } else if (m = l.match(/^(#{1,4})\s+(.*)/)) { out.push(h(m[1].length < 3 ? 'h3' : 'h4', {}, inline(m[2]))); i++; }
     else if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) { out.push(h('hr')); i++; }
     else if (/^\s*>/.test(l)) { const b = []; while (i < lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*> ?/, '')); out.push(h('blockquote', {}, inline(b.join(' ')))); }
@@ -85,7 +85,7 @@ export function block(b, ctx) {
   if (b.type === 'plan') return h('div.card.plan', { 'data-b': b.id }, h('h4', {}, 'Plan', h('small', {}, `${b.steps.filter(s => s.state === 'done').length} of ${b.steps.length} done`)),
     b.steps.map(s => h('div.pi', { class: s.state }, h('span.cb', {}, s.state === 'done' && icon('check', 'xs')), s.text)));
   if (b.type === 'question') return question(b);
-  if (b.type === 'saved') return h('div.step', { 'data-b': b.id }, icon('memory', 'sm'), h('span.tx', {}, b.scope === 'global' ? 'Saved for every chat: ' : 'Saved for this chat: ', b.text), h('button.btn.ghost', { style: 'height:24px;font-size:12px', onclick: () => fire('view', 'settings:memory') }, 'Edit'));
+  if (b.type === 'saved') return h('div.step', { 'data-b': b.id }, icon('memory', 'sm'), h('span.tx', {}, b.scope === 'global' ? 'Saved for every chat: ' : 'Saved for this chat: ', b.text), h('button.btn.ghost', { style: 'height:24px;font-size:13px', onclick: () => fire('view', 'settings:memory') }, 'Edit'));
   if (b.type === 'note') return h('div.note', { 'data-b': b.id }, b.text);
   if (b.type === 'error') return h('div.err', { 'data-b': b.id }, b.text);
   return h('div');

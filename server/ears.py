@@ -103,7 +103,7 @@ class Ears:
         self.end = threading.Event()
         self.feed, self.real = collections.deque(), False  # self-tests put their sound here; real: as fast as a person speaks
         self.last = collections.deque(maxlen=25)  # two seconds
-        self.floor, self.parts, self.t0, self.quiet, self.loud, self.talking, self.patience = 0.004, [], 0, 0, 0, False, WAIT
+        self.floor, self.parts, self.t0, self.quiet, self.loud, self.talking, self.patience, self.waited = 0.004, [], 0, 0, 0, False, WAIT, 0
 
     # ---------- the microphone ----------
     def start(self, device=None, word=True):
@@ -178,7 +178,7 @@ class Ears:
     def listen(self, patience=WAIT, on=False):
         """An order comes now, without the wake word: the key, a click, or an answer to Jarvis's question. on: the sentence goes on, so what was said since its first half counts too."""
         tail = list(self.last) if on else []
-        self.parts, self.t0, self.quiet, self.loud, self.patience = tail, time.time(), 0, 0, patience
+        self.parts, self.t0, self.quiet, self.loud, self.patience, self.waited = tail, time.time(), 0, 0, patience, 0
         self.talking = sum(float(np.sqrt((x ** 2).mean())) > max(0.006, self.floor * 2.6) for x in tail) * STEP / RATE > 0.15
         self.state = "hear"
 
@@ -197,6 +197,10 @@ class Ears:
                 self.woke()
             return
         self.parts.append(x)
+        if not self.talking:  # the silence before the first word: only its end belongs to the order, else a minute of it would go to the hearing
+            del self.parts[:-25]
+            if self.loud == 0:
+                self.floor = min(0.02, self.floor * 0.97 + r * 0.03) if r < self.floor * 3 else self.floor * 1.003
         on, sec = r > max(0.006, self.floor * 2.6), STEP / RATE
         self.level(r)
         if on:
@@ -205,8 +209,9 @@ class Ears:
         else:
             self.quiet += sec
             self.loud = self.loud if self.talking else 0
+        self.waited += 0 if self.talking else sec
         long = len(self.parts) * sec
-        if self.talking and self.quiet > PAUSE or long > MOST or not self.talking and self.quiet > self.patience:
+        if self.talking and self.quiet > PAUSE or long > MOST or not self.talking and self.waited > self.patience:
             said, self.parts = (np.concatenate(self.parts) if self.talking else None), []
             self.state = "wait"
             self.wake.reset()

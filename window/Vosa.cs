@@ -53,6 +53,7 @@ static class Native
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string name);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int size);
     [DllImport("kernel32.dll")] static extern IntPtr CreateJobObject(IntPtr a, string n);
@@ -219,7 +220,7 @@ class Shell : Form
     {
         System.Collections.Generic.Dictionary<string, object> d;
         try { d = json.Deserialize<System.Collections.Generic.Dictionary<string, object>>(line); } catch (Exception) { return; }
-        try { BeginInvoke((Action)(() => { if (IsDisposed) return; if (orb == null) { if (!d.ContainsKey("on") || !(d["on"] is bool) || !(bool)d["on"]) return; orb = new Orb(Post, Window, test); } orb.Take(d); if (d.ContainsKey("open")) Back(d["open"] as string == "" ? null : d["open"] as string); else if (!orb.On && away) Back(null); })); } catch (InvalidOperationException) { }
+        try { BeginInvoke((Action)(() => { if (IsDisposed) return; if (orb == null) { if (!d.ContainsKey("on") || !(d["on"] is bool) || !(bool)d["on"]) return; orb = new Orb(Post, Window, test); } orb.Take(d); if (away && d.ContainsKey("end")) { quit = true; Close(); return; } if (d.ContainsKey("open")) Back(d["open"] as string == "" ? null : d["open"] as string); })); } catch (InvalidOperationException) { }
     }
 
     async void Post(string body)
@@ -258,6 +259,23 @@ class Shell : Form
         if (!test) { Activate(); Native.SetForegroundWindow(Handle); }
     }
 
+    // Windows Forms adds the height of a title bar, which this window does not have, each time it comes back from full screen or from the taskbar.
+    Size plain; bool grown, fixing;
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (WindowState != FormWindowState.Normal || !IsHandleCreated) { grown = IsHandleCreated; return; }
+        if (!grown) { plain = Size; return; }
+        if (fixing) return;
+        fixing = true;
+        BeginInvoke((Action)(() =>
+        {
+            fixing = false;
+            if (WindowState != FormWindowState.Normal) return;
+            if (Width == plain.Width && Height != plain.Height && Math.Abs(Height - plain.Height) < 80) Size = plain;
+            grown = false; plain = Size;
+        }));
+    }
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
@@ -342,7 +360,7 @@ class Shell : Form
             var r = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));
             uint dpi = Native.GetDpiForWindow(Handle);
             int frame = Native.GetSystemMetricsForDpi(33, dpi) + Native.GetSystemMetricsForDpi(92, dpi);
-            r.Top = before.Top + (WindowState == FormWindowState.Maximized ? frame : 1);
+            r.Top = before.Top + (Native.IsZoomed(Handle) ? frame : 1);  // not WindowState: that one changes only after this message, and then the top was cut off by the frame
             Marshal.StructureToPtr(r, m.LParam, false);
             return;
         }

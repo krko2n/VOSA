@@ -17,7 +17,7 @@ const blank = () => ({ id: Math.random().toString(16).slice(2, 10), what: '', mo
 const scene = id => h('span.cam', { 'data-cam': id, 'aria-hidden': 'true' }, h('span.set', {}, h('i.sun'), h('i.hill'), h('i.hill.two'), h('i.man')));
 function moveMenu(a, s) {
   const p = pop(a, [h('div.cams', {}, T.moves.map(m => h('button.camopt', { 'data-move': m.id, class: s.move === m.id ? 'on' : '', role: 'menuitemradio', 'aria-checked': s.move === m.id, onclick: () => { s.move = m.id; if (s.seconds < m.least) s.seconds = m.least; p.remove(); draw(); save(true); } }, scene(m.id), h('b', {}, m.name), h('small', {}, m.good), !m.sure && h('small.try', {}, 'experiment')))),
-    h('p.t3', { style: 'padding:4px 10px 8px;font-size:12.5px' }, 'The others use the camera words that the maker of the video model documents. "Experiment" works less often.')], 640);
+    h('p.t3', { style: 'padding:4px 10px 8px;font-size:13.5px' }, 'The others use the camera words that the maker of the video model documents. "Experiment" works less often.')], 640);
 }
 const pick = guardErr(async (s, file) => { const fd = new FormData(); fd.append('f', file, file.name); const [f] = await post('upload', fd); if (f.kind !== 'image') throw new Error('Choose a picture.'); s.picture = f.path; draw(); save(true); });
 function pictureMenu(a, s) {

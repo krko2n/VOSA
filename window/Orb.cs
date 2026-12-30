@@ -1,5 +1,6 @@
 // Jarvis on the screen: the orb in the corner, the bubble with his words, and the pointer that shows where he clicks.
-// Everything is drawn only while something moves. At rest the orb is one still picture and costs nothing.
+// The orb is the hologram of Film.cs. Its colour tells what he does: gold waits for his name (or speaks, then it swings with his voice), blue hears you, orange works, grey has the microphone closed, red has none.
+// While he waits it turns slowly with 9 pictures a second; behind a game or hidden nothing is drawn.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -51,6 +52,27 @@ static class Layer
         SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, screen);
     }
 
+    [StructLayout(LayoutKind.Sequential)] struct HEAD { public int Size, W, H; public short Planes, Bits; public int Kind, Bytes, X, Y, Used, Important; }
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref HEAD h, uint use, out IntPtr bits, IntPtr section, uint at);
+
+    // Pixels that stay in one place in memory: the orb writes into them and shows them, without a new picture each time.
+    public class Sheet : IDisposable
+    {
+        IntPtr dc, bmp, old, bits; public readonly int N;
+        public Sheet(int n)
+        {
+            N = n; var h = new HEAD { Size = 40, W = n, H = -n, Planes = 1, Bits = 32 };
+            dc = CreateCompatibleDC(IntPtr.Zero); bmp = CreateDIBSection(dc, ref h, 0, out bits, IntPtr.Zero, 0); old = SelectObject(dc, bmp);
+        }
+        public void Show(IntPtr window, int[] pixels, Point at, byte alpha)
+        {
+            Marshal.Copy(pixels, 0, bits, N * N);
+            PT p = new PT { X = at.X, Y = at.Y }, s = new PT { X = N, Y = N }, o = new PT(); var f = new BLEND { Op = 0, Alpha = alpha, Format = 1 };
+            UpdateLayeredWindow(window, IntPtr.Zero, ref p, ref s, dc, ref o, 0, ref f, 2);
+        }
+        public void Dispose() { if (dc == IntPtr.Zero) return; SelectObject(dc, old); DeleteObject(bmp); DeleteDC(dc); dc = IntPtr.Zero; }
+    }
+
     public static GraphicsPath Round(RectangleF r, float d)
     {
         var p = new GraphicsPath(); d *= 2;
@@ -84,15 +106,19 @@ class Glass : Form
     public void Fade(byte a) { if (pic != null) { alpha = a; Layer.Show(Handle, pic, at, a); } }
     public Point At { get { return at; } }
     public Size Pic { get { return pic == null ? Size.Empty : pic.Size; } }
-    public void Save(string f) { if (pic != null) pic.Save(f, ImageFormat.Png); }
+    public virtual void Save(string f) { if (pic != null) pic.Save(f, ImageFormat.Png); }
     public void Rise() { Layer.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x13); }
 }
 
 class Orb : Glass
 {
-    const int R = 46;  // radius of the outer ring, in units of a 96-dpi screen; the picture is a bit bigger for the glow
-    const int S = 124;
-    static readonly Color Y = Color.FromArgb(255, 224, 26), Red = Color.FromArgb(255, 107, 97), Grey = Color.FromArgb(150, 150, 150);
+    const int R = 53;  // radius of the outer ring, in units of a 96-dpi screen; the picture is a bit bigger for the glow and the loose pieces
+    const int S = 136;
+    static readonly Color Y = Color.FromArgb(255, 224, 26);
+    static Color C(int h) { return Color.FromArgb(h >> 16 & 255, h >> 8 & 255, h & 255); }
+    static readonly int[] Gold = Film.Table(C(0x763404), C(0xE6921C), C(0xFFCE5C), C(0xFFF9DA)), Blue = Film.Table(C(0x06386E), C(0x1C8CE8), C(0x74CCFF), C(0xE8F8FF)), Orange = Film.Table(C(0x7E2600), C(0xFF6A10), C(0xFFAA5C), C(0xFFF2DC)),
+        Red = Film.Table(C(0x641010), C(0xE84038), C(0xFF9088), C(0xFFE8E4)), Grey = Film.Table(C(0x33363A), C(0x83888E), C(0xBFC4C8), C(0xF2F4F6));
+    readonly Film film = new Film(); Layer.Sheet sheet; readonly int[] tint = (int[])Gold.Clone();
     readonly Action<string> post;       // JSON for the server
     readonly Action<string> window;     // "open <chat>" or "quit"
     readonly bool test; readonly int off;  // the self-tests keep everything outside the screens
@@ -100,7 +126,7 @@ class Orb : Glass
     readonly Bubble bubble; readonly Hand hand;
     readonly Layer.WinEvent seen; IntPtr hook;
     string state = "idle", monitor = ""; bool on, word, hidden, covered; float[] spoken; double spokenAt;
-    float level, shown, turn, open, scale = 1; double last;
+    float level, shown, bright, speed, data, grown, scale = 1, mixed = 1; int[] from_, to_ = Gold; double last; bool leaving;
     float fx = 1, fy = 1; bool own;     // place on the monitor as shares of its free area; own: the user put it there
     Point down; bool pressed, dragged; Point from;
     public int Frames;
@@ -126,7 +152,7 @@ class Orb : Glass
         if (d.ContainsKey("on")) Switch(Get(d, "on", false));
         if (d.ContainsKey("word")) word = Get(d, "word", true);
         if (d.ContainsKey("hidden")) hidden = Get(d, "hidden", false);
-        if (d.ContainsKey("moves")) { Layer.Moves = Get(d, "moves", true); if (!Layer.Moves) beat.Stop(); }
+        if (d.ContainsKey("moves")) Layer.Moves = Get(d, "moves", true);
         if (d.ContainsKey("monitor"))
         {
             monitor = Get(d, "monitor", ""); var p = d.ContainsKey("place") ? d["place"] as IList : null;
@@ -149,7 +175,7 @@ class Orb : Glass
         Draw(); Wake();
     }
 
-    static string Words(string s) { return s == "hear" ? "Listening" : s == "think" ? "Thinking" : s == "work" ? "Working" : s == "speak" ? "Speaking" : s == "ask" ? "Waiting for your answer" : s == "deaf" ? "The microphone is not available" : "Ready"; }
+    static string Words(string s) { return s == "hear" ? "Listening" : s == "think" ? "Thinking" : s == "work" ? "Working" : s == "speak" ? "Speaking" : s == "ask" ? "Waiting for your answer" : s == "deaf" ? "The microphone is not available" : "Waiting for Hey Jarvis"; }
 
     void Switch(bool v)
     {
@@ -157,15 +183,18 @@ class Orb : Glass
         on = v;
         if (v)
         {
-            Show(); hook = Layer.SetWinEventHook(3, 3, IntPtr.Zero, seen, 0, 0, 0);
+            if (leaving) Gone();
+            grown = 0; bright = 0; last = Now; Show(); hook = Layer.SetWinEventHook(3, 3, IntPtr.Zero, seen, 0, 0, 0);
             if (!test) Layer.RegisterHotKey(Handle, 1, 0x4003, 0x4A);  // Ctrl+Alt+J
         }
         else
         {
-            beat.Stop(); if (hook != IntPtr.Zero) Layer.UnhookWinEvent(hook); hook = IntPtr.Zero;
-            Layer.UnregisterHotKey(Handle, 1); bubble.Vanish(true); hand.Vanish(true); Hide();
+            if (hook != IntPtr.Zero) Layer.UnhookWinEvent(hook); hook = IntPtr.Zero;
+            Layer.UnregisterHotKey(Handle, 1); bubble.Vanish(true); hand.Vanish(true);
+            leaving = Layer.Moves && !IsDisposed && grown > 0; if (leaving) { last = Now; beat.Interval = 33; beat.Start(); } else Gone();
         }
     }
+    void Gone() { leaving = false; beat.Stop(); Hide(); }
 
     // ---------- where he is ----------
     Screen Place { get { return Screen.AllScreens.FirstOrDefault(s => s.DeviceName == monitor) ?? Screen.PrimaryScreen; } }
@@ -193,74 +222,47 @@ class Orb : Glass
 
     // ---------- the picture ----------
     bool Busy { get { return state != "idle" && state != "deaf"; } }
-    void Wake() { if ((Busy && Layer.Moves || Math.Abs(open - Goal) > .01f) && !beat.Enabled) { last = Now; beat.Start(); } }
-    float Goal { get { return state == "idle" || state == "deaf" ? 0 : 1; } }
+    bool Away { get { return (hidden || covered) && !Busy && !pressed && !bubble.Visible; } }
+    int[] Tint { get { return state == "deaf" ? Red : state == "hear" ? Blue : state == "think" || state == "work" ? Orange : !word && !Busy ? Grey : Gold; } }
 
-    public void Again() { if (on && !beat.Enabled) Draw(); }
+    // 30 pictures a second while he does something, 9 while he waits, none when nobody can see him or he has to stand still.
+    void Wake()
+    {
+        bool settled = grown >= 1 && mixed >= 1; int want = !settled || Busy && Layer.Moves ? 33 : Layer.Moves && !Away && state != "deaf" && word ? 110 : 0;
+        if (want == 0) { beat.Stop(); return; }
+        if (beat.Interval != want) beat.Interval = want;
+        if (!beat.Enabled) { last = Now; beat.Start(); }
+    }
+
+    public void Again() { if (on) { Draw(); Wake(); } }
 
     void Draw()
     {
-        if (!on) return;
-        double t = Now; float dt = (float)Math.Min(.1, Math.Max(0, t - last)); last = t; Frames++;
-        float want = state == "hear" ? level : 0;
+        if (!on && !leaving) return;
+        double t = Now; float dt = (float)Math.Min(.15, Math.Max(0, t - last)); last = t; Frames++;
+        bool moves = Layer.Moves; float want = state == "hear" ? level : 0;
         if (state == "speak" && spoken != null && spoken.Length > 0) { int i = (int)((t - spokenAt) * 15); want = i >= 0 && i < spoken.Length ? Math.Min(1, spoken[i] * 5) : 0; }
         shown += (want - shown) * Math.Min(1, dt * (want > shown ? 22 : 9));
-        open += (Goal - open) * Math.Min(1, dt * 9); if (!Layer.Moves) open = Goal;
-        turn += dt * (state == "think" ? 150 : state == "work" ? 90 : state == "hear" ? 26 : 34) * open;
-        bool away = (hidden || covered) && !Busy && !pressed && !bubble.Visible;
-        var p = pressed && dragged ? at : Corner();
-        int s = (int)(S * scale);
-        var b = new Bitmap(s, s, PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(b)) { g.SmoothingMode = SmoothingMode.AntiAlias; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.TranslateTransform(s / 2f, s / 2f); g.ScaleTransform(scale, scale); Picture(g); }
-        Put(b, p, away ? (byte)0 : (byte)255);
-        if (!Busy && Math.Abs(open - Goal) < .02f && beat.Enabled) { open = Goal; shown = 0; beat.Stop(); }
+        grown = leaving ? Math.Max(0, grown - dt * 3) : moves ? Math.Min(1, grown + dt * 2) : 1;
+        if (leaving && grown <= 0) { Gone(); return; }
+        if (to_ != Tint) { from_ = (int[])tint.Clone(); to_ = Tint; mixed = 0; }
+        if (mixed < 1)
+        {
+            mixed = moves ? Math.Min(1, mixed + dt * 4) : 1;
+            for (int i = 0; i < 256; i++) { int a = from_ == null ? to_[i] : from_[i], b = to_[i], c = 0; for (int k = 0; k < 24; k += 8) c |= (int)((a >> k & 255) + ((b >> k & 255) - (a >> k & 255)) * mixed) << k; tint[i] = c; }
+        }
+        bool works = state == "think" || state == "work"; float near = moves ? Math.Min(1, dt * 5) : 1;
+        bright += ((state == "ask" ? .95f + .25f * (float)Math.Sin(t * 4.5) : state == "speak" ? 1.05f : Busy ? 1f : state == "deaf" || !word ? .55f : .66f) - bright) * near;
+        speed += ((works ? state == "think" ? 5.5f : 4.2f : state == "speak" ? 1.3f + 2.4f * shown : state == "hear" ? .9f : state == "ask" ? .5f : .28f) - speed) * near;
+        data += ((works ? 1 : state == "speak" ? .7f : state == "hear" ? .35f : .12f) - data) * near;
+        if (moves) film.Step(dt, speed);
+        var p = pressed && dragged ? at : Corner(); int s = (int)(S * scale); at = p;
+        if (sheet == null || sheet.N != s) { if (sheet != null) sheet.Dispose(); sheet = new Layer.Sheet(s); }
+        film.Draw(s, bright, shown, data, tint, .8f, 1 - (1 - grown) * (1 - grown));
+        if (IsHandleCreated) sheet.Show(Handle, film.Pixels, p, Away && !leaving ? (byte)0 : (byte)255);
+        if (beat.Enabled && !leaving) Wake();
     }
-
-    static Color A(Color c, float a) { return Color.FromArgb((int)Math.Max(0, Math.Min(255, a * 255)), c); }
-    static void Arc(Graphics g, Color c, float w, float r, float start, float sweep) { using (var p = new Pen(c, w)) g.DrawArc(p, -r, -r, 2 * r, 2 * r, start, sweep); }
-
-    void Picture(Graphics g)
-    {
-        Color c = state == "deaf" ? Grey : state == "ask" ? Color.FromArgb(255, 149, 51) : Y;
-        float o = open, live = shown;
-        // glow behind the ring, only while he is awake
-        float gr = 50 + 11 * live;
-        using (var path = new GraphicsPath())
-        {
-            path.AddEllipse(-gr - 8, -gr - 8, 2 * gr + 16, 2 * gr + 16);
-            using (var br = new PathGradientBrush(path) { CenterColor = A(c, .20f + .30f * o + .2f * live), SurroundColors = new[] { A(c, 0) }, FocusScales = new PointF(.45f, .45f) }) g.FillPath(br, path);
-        }
-        // the dark glass, readable on a white window as well as on a black one
-        using (var br = new SolidBrush(Color.FromArgb(250, 9, 9, 9))) g.FillEllipse(br, -R, -R, 2 * R, 2 * R);
-        using (var path = new GraphicsPath())
-        {
-            path.AddEllipse(-R + 5, -R + 5, 2 * R - 10, 2 * R - 10);
-            using (var br = new PathGradientBrush(path) { CenterColor = Color.FromArgb(255, 34, 30, 8), SurroundColors = new[] { Color.FromArgb(0, 9, 9, 9) } }) g.FillPath(br, path);
-        }
-        Arc(g, A(c, .55f + .4f * o), 1.8f, R - .6f, 0, 360);
-        // ticks, like on an instrument
-        for (int i = 0; i < 48; i++)
-        {
-            double a = (i * 7.5 + turn * .18) * Math.PI / 180; bool big = i % 4 == 0; float r1 = R - 4.5f, r2 = R - (big ? 9.5f : 7f);
-            using (var p = new Pen(A(c, (big ? .55f : .26f) * (.55f + .45f * o)), big ? 1.5f : 1f)) g.DrawLine(p, (float)Math.Cos(a) * r1, (float)Math.Sin(a) * r1, (float)Math.Cos(a) * r2, (float)Math.Sin(a) * r2);
-        }
-        // three arcs that turn against each other
-        float gap = state == "think" ? 60 : 24;
-        for (int i = 0; i < 3; i++) Arc(g, A(c, .35f + .6f * o), 3.4f, R - 15, turn + i * 120, 120 - gap);
-        for (int i = 0; i < 2; i++) Arc(g, A(c, .22f + .45f * o), 1.8f, R - 20.5f, -turn * 1.5f + i * 180, state == "work" ? 70 : 130);
-        // the core: a still dot at rest, the voice while somebody speaks
-        float core = 8.5f + 2.5f * o + 9.5f * live;
-        if (state == "work") core += 1.2f * (float)Math.Sin(Now * 5);
-        using (var path = new GraphicsPath())
-        {
-            float h = core + 9; path.AddEllipse(-h, -h, 2 * h, 2 * h);
-            using (var br = new PathGradientBrush(path) { CenterColor = A(c, .75f), SurroundColors = new[] { A(c, 0) } }) g.FillPath(br, path);
-        }
-        using (var br = new SolidBrush(A(c, .92f))) g.FillEllipse(br, -core, -core, 2 * core, 2 * core);
-        using (var br = new SolidBrush(Color.FromArgb((int)(120 + 110 * o), 255, 252, 226))) g.FillEllipse(br, -core * .55f, -core * .55f, core * 1.1f, core * 1.1f);
-        if (state == "deaf") using (var p = new Pen(Red, 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(p, -13, 13, 13, -13);
-        else if (!word && !Busy) using (var p = new Pen(Color.FromArgb(230, 13, 13, 13), 2.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(p, -5, 5, 5, -5);  // he does not listen for his name
-    }
+    public override void Save(string f) { if (film.Pixels.Length > 0) using (var b = film.Picture()) b.Save(f, ImageFormat.Png); }
 
     // ---------- mouse ----------
     Point Screen_(MouseEventArgs e) { return new Point(at.X - off + e.X, at.Y + e.Y); }
@@ -276,7 +278,7 @@ class Orb : Glass
         if (!dragged && dx * dx + dy * dy < 36) return;
         if (!dragged) bubble.Vanish(true);
         dragged = true; at = new Point(from.X + dx, from.Y + dy);
-        Put((Bitmap)pic.Clone(), at);
+        Draw();
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
@@ -315,6 +317,7 @@ class Orb : Glass
         menu.Items.Add(new ToolStripSeparator());
         add("Open VOSA", false, () => window("open"));
         add("Jarvis settings", false, () => window("open settings:jarvis"));
+        add("Switch Jarvis off", false, () => post("{\"do\":\"on\",\"on\":false}"));
         add("Quit VOSA and Jarvis", false, () => window("quit"));
         if (test) return;
         Native.SetForegroundWindow(Handle);  // else the menu stays open when the user clicks somewhere else
@@ -329,7 +332,7 @@ class Orb : Glass
         base.WndProc(ref m);
     }
 
-    protected override void Dispose(bool d) { if (d) { Switch(false); beat.Dispose(); bubble.Dispose(); hand.Dispose(); } base.Dispose(d); }
+    protected override void Dispose(bool d) { if (d) { Switch(false); beat.Dispose(); if (sheet != null) sheet.Dispose(); bubble.Dispose(); hand.Dispose(); } base.Dispose(d); }
 
     class Dark : ToolStripProfessionalRenderer
     {

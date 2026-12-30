@@ -79,6 +79,14 @@ def unfinished(said):
     return bool(re.match(r"(?:no|not|nope|hum|hmm+|um+|uh+|wait|actually|in (?:the|my)|on (?:the|my)|when|if|ne|v|na)\b", t) or re.search(r"\b(?:and|or|but|the|a|to|in|on|at|with|for|then|so|because|a|ale|nebo|do|na|v|s)$", t))
 
 
+WELL = r"(?:(?:no|well|good|great|perfect|nice|alright|all right|right|super|cool|dobre|fajn|tak|jo|ne|to) )*(?:(?:thank you|thanks|dekuji|dekuju|diky|dik)(?: (?:very much|so much|a lot|moc|mockrat))? )?"
+# Three ways to end: "bye" closes the conversation and he waits for his name; "stop listening" closes the microphone; "thank you for today" switches him off.
+OFF = (WELL + r"(?:(?:thank you|thanks|dekuji|dekuju|diky|dik)(?: (?:very much|so much|a lot|moc|mockrat))? (?:for|za) (?:today|tonight|the day|your help today|your help for today|dnesek|dnes)|(?:that(?:'?s| is| was| will be|'?ll be)? )?(?:all|it|everything|enough) for (?:today|tonight)"
+       r"|(?:we(?:'?re| are)|i(?:'?m| am)) (?:done|finished) for (?:today|tonight|the day)|i (?:do not|don'?t|won'?t|will not) need you (?:any ?more|any longer)?(?: ?(?:today|tonight|for today|for tonight))?|you(?: can|'?re free to| may) (?:go(?: home)?|leave|rest|go off|turn (?:yourself )?off|switch (?:yourself )?off|shut (?:yourself )?down)"
+       r"|(?:turn|switch|shut) (?:yourself|jarvis) (?:off|down)|(?:turn|switch|shut) (?:off|down) (?:yourself|jarvis)|good ?night|(?:good ?)?bye for today|see you tomorrow|(?:pro dnesek|na dnesek|pro dnes)(?: je to)? (?:vse|vsechno|konec)|(?:je )?(?:pro dnesek|na dnesek|pro dnes) (?:vse|vsechno)|(?:uz )?te (?:dnes )?(?:uz )?nepotrebuji|vypni se|dobrou(?: noc)?|muzes jit|uvidime se zitra)(?: (?:thank you|thanks|bye|goodbye|good night))?")
+BYE = WELL + r"(?:good ?bye|bye(?: ?bye)?|see you(?: later| soon| around)?|(?:talk|speak) to you (?:later|soon)|later|that(?:'?s| is| was| will be|'?ll be) (?:all|it|everything)(?: for now)?|i(?:'?m| am) done(?: for now)?|nothing (?:else|more)|nashle(?:danou)?|na shledanou|mej se|(?:je )?(?:vse|vsechno)|nic vic|sbohem|zatim)(?: (?:thank you|thanks|bye))?"
+
+
 def parse(said, now=None):
     t = plain(said)
     if nothing(said):
@@ -89,8 +97,14 @@ def parse(said, now=None):
     # ---------- Jarvis himself
     if full(r"(stop|stop it|stop that|cancel|cancel that|never ?mind|forget it|quiet|be quiet|shut up|silence|enough|dost|ticho|zrus to|nech toho|nic)"):
         return "stop", {}
-    if full(r"(go to sleep|sleep|stop listening|don'?t listen(?: anymore)?|goodbye|bye|prestan poslouchat|spi)"):
+    if full(r"(go to sleep|sleep|stop listening|don'?t listen(?: anymore)?|prestan poslouchat|spi)"):
         return "sleep", {}
+    if full(OFF) or full(r"(?:turn|switch|shut) (?:off|down)") and re.search(r"jarvis\W*$", said, re.I):
+        return "off", {}
+    if full(BYE):
+        return "bye", {}
+    if full(r"(?:thank you|thanks|cheers|dekuji|dekuju|diky|dik)(?: (?:very much|so much|a lot|again|moc|mockrat))?(?: (?:that(?:'?s| is|'?ll do)|this is) ?(?:great|perfect|nice|good|helpful|it)?)?"):
+        return "thanks", {}
     if full(r"(open|show|show me|ukaz|otevri) vosa"):
         return "vosa", {}
     if full(r"(?:(?:come|move|go|jump|switch|hop|prejdi|bez|skoc)(?: yourself)?|move yourself)\s+(?:over\s+)?(?:to|onto|na)\s+(?:the |my )?(?:other|second|next|druhy|jiny)\s*(?:one|monitor|screen|display|obrazovku)?"):

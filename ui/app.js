@@ -5,11 +5,13 @@ import { openChat, thread, composer, send } from './thread.js';
 import { panes, defaults } from './panes.js';
 import { pages } from './pages.js';
 import { card } from './updates.js';
+import { knob } from './jswitch.js';
 
 document.getElementById('sprite').innerHTML = (await (await fetch('/ui/sprite.svg')).text()).replaceAll(' id="', ' id="i-');  // icon names must not clash with element ids
 Object.assign(S, await get('state')); S.mem = S.memory;
-const L = S.layout = { side: 260, sideOpen: true, right: { chat: 300, code: 580 }, bottom: 290, tabs: defaults(), max: null, ...S.layout };
-let saveT; export const saveLayout = () => { clearTimeout(saveT); saveT = setTimeout(() => post('settings', { layout: { side: L.side, sideOpen: L.sideOpen, right: L.right, bottom: L.bottom, tabs: L.tabs } }), 250); };
+const L = S.layout = { side: 284, sideOpen: true, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults(), max: null, ...S.layout };
+if (!L.big) { L.big = true; L.side = Math.max(284, L.side); L.right.chat = Math.max(330, L.right.chat); }  // the text is one step bigger since 30 Dec 2026
+let saveT; export const saveLayout = () => { clearTimeout(saveT); saveT = setTimeout(() => post('settings', { layout: { big: true, side: L.side, sideOpen: L.sideOpen, right: L.right, bottom: L.bottom, tabs: L.tabs } }), 250); };
 const host = m => window.chrome?.webview ? window.chrome.webview.postMessage(m) : m.startsWith('open ') && window.open(m.slice(5), '_blank', 'noopener');
 
 function titlebar() {
@@ -20,9 +22,10 @@ function titlebar() {
   return h('div.titlebar', {}, h('button.tbicon', { id: 'side-toggle', title: 'Show or hide the sidebar', 'aria-label': 'Show or hide the sidebar', onclick: () => { L.sideOpen = !L.sideOpen; saveLayout(); render(); } }, icon('sidebar')),
     h('div.brand', {}, h('span.mark', {}, icon('vosa')), 'VOSA'),
     h('div.seg', { id: 'mode' }, ['chat', 'code'].map(x => h('button', { class: S.mode === x ? 'on' : '', 'data-mode': x, onclick: () => setMode(x) }, x === 'chat' ? 'Chat' : 'Code'))),
-    h('div.spacer'), h('div.readout', { id: 'readout' }, read),
+    h('div.spacer'), h('div.readout', { id: 'readout' }, read), knob(),
     window.chrome?.webview && h('div.winbtns', {}, [['min', 'Minimize'], ['max', 'Maximize'], ['close', 'Close']].map(([i, t]) => h('button', { title: t, 'aria-label': t, onclick: () => host(i) }, icon(i, 'sm')))));
 }
+on('jarvis-switch', () => bar());
 const setMode = guardErr(async m => {
   if (m === S.mode) return;
   S.mode = m;
@@ -45,7 +48,7 @@ function sidebar() {
         S.projects.map(p => h('button.entry', { class: S.view === 'project:' + p.id ? 'on' : '', 'data-project': p.id, onclick: () => go('project:' + p.id) }, h('span', {}, p.name)))],
       list.length ? h('div.group', {}, code ? 'Sessions' : 'Recent') : null, list.filter(c => code || !inProj(c)).slice(0, 80).map(entry),
       code && S.view === 'chat' && S.switches.files !== false && S.tree?.files.length ? [h('div.group', {}, 'Files'), pages.tree()] : null)),
-    card(), h('div.side-foot', {}, h('span', {}, S.user), h('small', {}, S.hw.computer), h('button', { id: 'settings', style: 'margin-left:auto;color:var(--text-3)', title: 'Settings', 'aria-label': 'Settings', onclick: () => go('settings:permissions') }, icon('gear', 'sm'))));
+    card(), h('div.side-foot', {}, h('span', {}, S.user), h('small', {}, S.hw.computer), h('button.iconbtn', { id: 'settings', style: 'margin-left:auto', title: 'Settings', 'aria-label': 'Settings', onclick: () => go('settings:permissions') }, icon('gear'))));
 }
 const flips = el => { el._flip = true; return el; };  // chats that move up the list glide there
 function chatMenu(a, c) {
@@ -62,7 +65,7 @@ function grip(side, move, what) {
 }
 function drag(e, axis, move) {
   document.querySelector('.cols').classList.add('still'); e.preventDefault(); let at = axis === 'x' ? e.clientX : e.clientY; const t = e.currentTarget; t.setPointerCapture(e.pointerId);
-  t.onpointermove = m => { const v = axis === 'x' ? m.clientX : m.clientY; move(v - at); at = v; size(); };
+  t.onpointermove = m => { const v = axis === 'x' ? m.clientX : m.clientY; move(v - at); at = v; size(true); };
   t.onpointerup = () => { t.onpointermove = t.onpointerup = null; document.querySelector('.cols').classList.remove('still'); saveLayout(); };
 }
 
@@ -79,11 +82,12 @@ function homeView() {
 export const home = () => { S.view = 'home'; S.chat = null; S.msgs = []; S.tree = null; S.changes = []; render(); document.querySelector('.composer textarea')?.focus(); };
 export const go = v => { S.view = v; if (!v.startsWith('chat')) { S.chat = null; S.msgs = []; } render(); };
 
-function size() {
+function size(drawn) {
   const cols = document.querySelector('.cols'); if (!cols) return;
   const r = document.querySelector('.right'), max = L.max && r;
-  L.right[S.mode] = Math.max(240, Math.min(innerWidth - (L.sideOpen ? L.side : 0) - 380, L.right[S.mode]));
-  cols.style.gridTemplateColumns = max ? '0px 0px minmax(0,1fr)' : `${L.sideOpen ? L.side : 0}px minmax(0,1fr) ${r ? L.right[S.mode] : 0}px`;
+  const room = innerWidth - (L.sideOpen ? L.side : 0) - 450, wide = room < 240 ? 0 : Math.max(240, Math.min(room, L.right[S.mode]));  // in a small window the chat comes first; the width that was chosen is kept for a bigger one
+  if (drawn && wide) L.right[S.mode] = wide;
+  cols.style.gridTemplateColumns = max ? '0px 0px minmax(0,1fr)' : `${L.sideOpen ? L.side : 0}px minmax(0,1fr) ${r ? wide : 0}px`;
   if (r) { const two = r.children.length > 2 || r.querySelectorAll('.pane').length > 1; L.bottom = Math.max(110, Math.min(innerHeight - 220, L.bottom)); r.style.gridTemplateRows = two ? `minmax(0,1fr) ${L.bottom}px` : 'minmax(0,1fr)'; }
 }
 // Every region is patched on its own. Pages that load their data are swapped only when it is there, so nothing flashes.
@@ -121,4 +125,6 @@ addEventListener('resize', () => { const c = document.querySelector('.cols'); c?
 addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); home(); } });
 S.chats.forEach(c => { c.extra = typeof c.extra === 'string' ? JSON.parse(c.extra || '{}') : c.extra; });
 await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio', 'jarvis'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
+let tabbed = 0; addEventListener('keydown', e => { if (e.key === 'Tab') tabbed = Date.now(); }, true);
+addEventListener('focusin', e => { if (e.target.id === 'side-toggle' && Date.now() - tabbed > 400 && !e.target.matches(':active')) document.querySelector('.composer textarea')?.focus(); });  // Windows gives the first button the focus when the window comes to the front, and it stood there with a white frame
 render(); connect(); document.querySelector('.composer textarea')?.focus(); host('first');  // VOSA.exe may have a chat or page to show

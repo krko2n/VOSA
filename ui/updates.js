@@ -5,7 +5,11 @@ import { settings } from './pages.js';
 
 S.updates = null;
 const GB = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`, sum = l => l.reduce((a, f) => a + f.size, 0);
-const send = (what, more = {}) => guardErr(async () => { S.updates = await post('updates', { do: what, ...more }); show(); });
+const send = (what, more = {}) => guardErr(async () => {
+  const was = S.updates;
+  if (what === 'now' && !was.job) { const first = was.found.find(f => (more.ids || was.found.map(x => x.id)).includes(f.id)); if (first) { S.updates = { ...was, result: null, job: { name: first.name, text: 'Starting', part: null } }; show(); } }  // the click is answered before the server is
+  try { S.updates = await post('updates', { do: what, ...more }); } catch (e) { S.updates = was; throw e; } finally { show(); }
+});
 const at = t => new Date(t * 1000).toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit' });
 const btn = (what, label, cls = '', more = {}) => h('button.btn', { class: cls, 'data-update': what, onclick: e => { e.stopPropagation(); send(what, more)(); } }, label);
 
@@ -27,7 +31,7 @@ function details() {
   const u = S.updates, own = u.found.filter(f => f.kind !== 'new'), picked = new Set((own.length ? own : u.found).map(f => f.id));
   const row = f => h('label.upd-row', {}, h('input', { type: 'checkbox', checked: picked.has(f.id), 'data-pick': f.id, onchange: e => e.target.checked ? picked.add(f.id) : picked.delete(f.id) }), h('div', {}, h('b', {}, f.name), h('small', {}, f.kind === 'new' ? `New model, ${GB(f.size)}` : `${f.from} to ${f.to}, ${GB(f.size)}`), h('p', {}, f.text)));
   const need = run => async () => { if (!picked.size) { toast('Pick at least one.', true); return false; } await run(); };
-  dialog('What is new', [h('div', { id: 'upd-list' }, u.found.map(row)), h('p.t3', { style: 'margin-top:12px;font-size:13px' }, 'Each file is checked against its published SHA-256 and tested before it is used. When a test fails, the old version comes back by itself.')], [
+  dialog('What is new', [h('div', { id: 'upd-list' }, u.found.map(row)), h('p.t3', { style: 'margin-top:12px;font-size:14px' }, 'The new version takes the place of the old one. Each file is checked against its published SHA-256 and tested first; when a test fails, the old version comes back by itself.')], [
     { label: 'Schedule for 3:00', cls: ' ', run: need(send('schedule', { get ids() { return [...picked]; } })) }, { label: 'Update now', run: need(send('now', { get ids() { return [...picked]; } })) }]);
 }
 
@@ -38,7 +42,7 @@ settings.updates = { title: 'Updates', draw: () => {
     row('Suggest new models too', 'At most one at a time: new, much used, and it has to fit this PC.', h('button.switch', { id: 'upd-new', role: 'switch', 'aria-checked': String(!!u.new), 'aria-label': 'Suggest new models too', class: u.new ? 'on' : '', onclick: () => send('new', { on: !S.updates.new })() })),
     row(u.found.length ? `${u.found.length} new` : 'Everything is up to date', u.last ? `Last look: ${when(u.last)}` : 'Not looked yet', h('div', { style: 'display:flex;gap:8px' }, u.found.length ? h('button.btn', { 'data-update': 'details', onclick: details }, 'Show') : null,
       h('button.btn', { id: 'upd-look', onclick: guardErr(async e => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Looking'; const r = await post('updates', { do: 'look' }); S.updates = r; show(); fire('render'); if (r.wrong.length) toast('Not every list could be fetched. Is there a connection?', true); }) }, 'Look now'))),
-    u.old ? row('Go back', `The model engine of before the last update (build ${u.old}) is still here.`, h('button.btn', { 'data-update': 'back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'back' }); show(); fire('render'); toast('The old engine is back'); }) }, 'Go back')) : null)];
+    u.old ? row('Go back', `An update replaces the version before. The engine of before (build ${u.old}) stays for one day, in case the new one is worse, and is then deleted by itself.`, h('button.btn', { 'data-update': 'back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'back' }); show(); fire('render'); toast('The old engine is back'); }) }, 'Go back')) : null)];
 } };
 on('updates', d => { S.updates = d; show(); });
 get('updates').then(d => { S.updates = d; show(); }).catch(() => {});

@@ -14,10 +14,12 @@ export function h(tag, props, ...kids) {
     if (v == null || v === false && !k.startsWith('aria-') && k !== 'data-open') continue;
     if (k.startsWith('on')) listen(el, k.slice(2), v);
     else if (k === 'class') el.className += ' ' + v;
-    else if (k === 'style' || k === 'title' || k.includes('-') || k === 'role') el.setAttribute(k, v);
+    else if (k === 'title') el.dataset.tip = v;  // shown by the hint below, not by the slow one of Windows
+    else if (k === 'style' || k.includes('-') || k === 'role') el.setAttribute(k, v);
     else { el[k] = v; if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'hidden') (el._p ??= {})[k] = v; }
   }
   for (const x of kids.flat(9)) if (x != null && x !== false) el.append(x.nodeType ? x : String(x));
+  if (el.dataset.tip && !el.hasAttribute('aria-label') && !el.textContent.trim()) el.setAttribute('aria-label', el.dataset.tip);
   return el;
 }
 export function icon(name, size = '') {
@@ -65,6 +67,22 @@ export function when(t) {
 export const K = n => n >= 1048576 ? Math.round(n / 104857.6) / 10 + 'M' : Math.round(n / 1024) + 'K';
 export const gb = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0).replace('.0', '');
 export const model = id => S.models.find(m => m.id === id);
+
+// The hint. Whatever has no words beside it says what it is when the mouse rests on it; a name that is cut off is shown whole.
+let hint, hintT, hintOff = 0, over;
+const words = el => { const t = el.innerText?.trim() || '', n = el.dataset.tip || el.getAttribute('aria-label') || ''; if (n && !t.toLowerCase().includes(n.toLowerCase())) return n; const cut = [el, ...el.querySelectorAll('span, b')].find(x => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).textOverflow === 'ellipsis'); return cut ? cut.innerText.trim() : ''; };
+export function noHint() { clearTimeout(hintT); if (hint) { hint.remove(); hint = null; hintOff = Date.now(); } over = null; }
+function showHint(el) {
+  const text = el.isConnected && words(el); if (!text) return; hint?.remove(); hint = h('div.tip', { role: 'tooltip' }, text, el.dataset.keys && h('kbd', {}, el.dataset.keys)); document.getElementById('float').append(hint);
+  const a = el.getBoundingClientRect(), b = hint.getBoundingClientRect(), low = a.bottom + 8 + b.height < innerHeight - 6;
+  hint.style.left = Math.max(8, Math.min(a.left + a.width / 2 - b.width / 2, innerWidth - b.width - 8)) + 'px'; hint.style.top = (low ? a.bottom + 8 : a.top - b.height - 8) + 'px';
+}
+document.addEventListener('pointerover', e => {
+  const el = e.target.closest?.('[data-tip], button, [role="switch"], [role="button"], select, .pick'); if (el === over) return;
+  const soon = hint || Date.now() - hintOff < 350; noHint(); if (!el || e.buttons || e.pointerType === 'touch' || el.closest('.brd, .hand')) return; over = el; hintT = setTimeout(() => over === el && showHint(el), soon ? 60 : 380);
+});
+for (const t of ['pointerdown', 'keydown', 'wheel', 'blur']) addEventListener(t, noHint, { capture: true, passive: true });
+document.addEventListener('pointerleave', noHint);
 
 // Pop-up menu next to a button. Closes on Escape, on a click elsewhere and on a choice.
 export function pop(anchor, content, width) {

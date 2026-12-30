@@ -25,5 +25,5 @@ if src.exists():
 csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 r = subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", f"/out:{R / (sys.argv[1] if len(sys.argv) > 1 else 'VOSA.exe')}", f"/win32icon:{ico}",
     f"/win32manifest:{R / 'window/app.manifest'}", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll", "/r:System.Net.Http.dll", f"/r:{wv / 'Microsoft.Web.WebView2.Core.dll'}",
-    f"/r:{wv / 'Microsoft.Web.WebView2.WinForms.dll'}", str(R / "window/Vosa.cs"), str(R / "window/Progress.cs"), str(R / "window/Balloon.cs"), str(R / "window/Orb.cs")], capture_output=True, text=True, errors="replace")
+    f"/r:{wv / 'Microsoft.Web.WebView2.WinForms.dll'}", str(R / "window/Vosa.cs"), str(R / "window/Progress.cs"), str(R / "window/Balloon.cs"), str(R / "window/Orb.cs"), str(R / "window/Film.cs")], capture_output=True, text=True, errors="replace")
 print(r.stdout, r.stderr, "built" if r.returncode == 0 else "FAILED"); sys.exit(r.returncode)
