@@ -81,6 +81,47 @@ def find_rect(h):
     return (r.left, r.top, r.right, r.bottom) if u.GetWindowRect(ctypes.c_void_p(h), ctypes.byref(r)) else None
 
 
+async def test_jarvis_soul(v):
+    """The orb behaves like something alive: it notices the mouse, looks at whoever speaks to it, looks at its work, and a frame with a few words closes around what it presses."""
+    from PIL import Image
+    await v.post("jarvis", do="word", on=True)
+    h, r = await on(v)
+    await wait(lambda: find_rect(h)[0] < OFF / 2, "he stands in his place", 5)
+
+    async def soul(seconds=1.2, **orb):
+        await now(v, orb=orb)
+        await asyncio.sleep(seconds)
+        f = SHOTS / "jarvis-soul"
+        f.with_suffix(".txt").unlink(missing_ok=True)
+        await now(v, orb={"shot": str(f)})
+        await wait(lambda: f.with_suffix(".txt").exists(), "the picture is saved")
+        return json.loads(Path(f"{f}-soul.json").read_text())
+
+    def side(left):  # the light in the outer part of one half of the picture
+        im = Image.open(SHOTS / "jarvis-soul-orb.png").convert("RGBA")
+        n = im.width
+        return sum(max(im.getpixel((x if left else n - 1 - x, y))[:3]) for x in range(int(n * .085)) for y in range(n))
+    a = await soul(state="idle", mouse=[0.9, 0.05])
+    check(a["x"] > 0.35 and a["near"] > 0.6 and side(False) > side(True) * 1.15, f"the mouse on the right: he looks there and his cloth reaches out: {a} {side(True)} {side(False)}")
+    b = await soul(state="idle", mouse=[-0.9, 0.05])
+    check(b["x"] < -0.35 and side(True) > side(False) * 1.15, f"the mouse on the left: {b} {side(True)} {side(False)}")
+    c = await soul(state="hear", mouse=None)
+    check(abs(c["x"]) < 0.2 and abs(c["y"]) < 0.2 and c["pupil"] > 1.2 and c["size"] > 1.02, f"called, he looks straight at you, wide awake: {c}")
+    m = (await v.get("jarvis"))["screens"][0]["work"]
+    d = await soul(1.0, state="work", point=[m[0] + 300, m[1] + 200], size=[86, 40], what='Click "Equals"')
+    x, y = find_rect(h)[0] - OFF - m[0] - 300, find_rect(h)[1] - m[1] - 200
+    check((d["x"] < -0.2 if x > abs(y) else d["y"] < -0.2 if y > 0 else True), f"he looks at the place where he works: {d}, it is {-x}, {-y} away")
+    e = Image.open(SHOTS / "jarvis-soul-mark.png").convert("RGBA")
+    orange = [(i, j) for i in range(e.width) for j in range(e.height) if (q := e.getpixel((i, j)))[3] > 200 and q[0] > 200 and q[1] < 160 and q[2] < 90]
+    check(e.width >= 86 + 20 and len(orange) > 60, f"the frame around the control: {e.size}, {len(orange)}")
+    t0, lids = time.time(), [(await soul(0.05, state="idle", mouse=None))["lid"]]
+    while min(lids) > 0.8 and time.time() - t0 < 25:
+        lids.append((await soul(0.03))["lid"])
+    check(min(lids) <= 0.8, f"he blinks: {min(lids)}")
+    await v.post("jarvis", do="on", on=False)
+    return f"looks {a['x']:.2f} and {b['x']:.2f} at the mouse, pupil {c['pupil']:.2f} when called, a blink after {time.time() - t0:.0f} s"
+
+
 async def test_jarvis_orb(v):
     """The switch, the corner, the monitor picker, dragging, and the window that goes to the background and comes back."""
     p = v.page
@@ -121,7 +162,7 @@ async def test_jarvis_orb(v):
     await v.post("jarvis", do="corner")
     await wait(lambda: max(abs(i - j) for i, j in zip(find_rect(h), a)) <= 2, "back to the corner")
     # he moves while he does something, slowly while he waits for his name, and not at all when nobody listens or the user wants it so
-    async def frames(state):
+    async def frames(state, seconds=1):
         await now(v, orb={"state": state})
         await asyncio.sleep(1)
         n = []
@@ -131,11 +172,11 @@ async def test_jarvis_orb(v):
             await now(v, orb={"shot": str(f)})
             await wait(lambda: f.with_suffix(".txt").exists(), "the picture is saved")
             n.append(int(f.with_suffix(".txt").read_text()))
-            await asyncio.sleep(1)
-        return n[1] - n[0]
+            await asyncio.sleep(seconds)
+        return (n[1] - n[0]) / seconds
     await v.post("jarvis", do="word", on=True)
     check((n := await frames("think")) > 15, f"he moves while he thinks: {n} pictures in a second")
-    check(3 <= (n := await frames("idle")) <= 12, f"he turns slowly at rest: {n}")
+    check(6 <= (n := await frames("idle", 5)) <= 24, f"at rest he needs few pictures, more only for a look or a blink: {n} a second")
     check((n := await frames("deaf")) <= 3, f"without a microphone he stands still: {n}")
     await v.post("jarvis", do="moves", on=False)
     check((n := await frames("think")) <= 3, f"switched off he never moves: {n}")
@@ -359,6 +400,7 @@ async def test_jarvis_hands(v):
         r = await now(v)
         pts = [x["point"] for x in r["sent"] if "point" in x]
         b = find_rect(w)
+        check(all(x.get("size") and x.get("what") for x in r["sent"] if "point" in x), "each place comes with its size and a few words")
         check(len(pts) == 3 and all(b[0] < x < b[2] and b[1] < y < b[3] for x, y in pts), f"his pointer showed three places in the window: {pts} {b}")
         c = wt.POINT()
         u.GetCursorPos(ctypes.byref(c))

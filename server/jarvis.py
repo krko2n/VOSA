@@ -1060,14 +1060,15 @@ class Jarvis:
             if w["esc"] or last and w["idle"] < 1 and max(abs(w["at"][0] - last[0]), abs(w["at"][1] - last[1])) > 40:
                 raise Taken()
 
-    async def point(self, args, quick):
-        """Shows on the screen where he presses, before he does it."""
+    async def point(self, args, quick, what=""):
+        """Shows on the screen where he presses and in a few words what he does, before he does it."""
         if args.get("n"):
             try:
-                p = (await self.desktop.call("spot", n=args["n"]))["at"]
+                p = await self.desktop.call("spot", n=args["n"])
             except ValueError:
                 return
-            self.orb(point=p)
+            what = what.replace("`", '"').replace("Clicked ", "Click ", 1).replace("Typed into ", "Type into ", 1).strip()
+            self.orb(point=p["at"], size=p["size"], what=what[:60])
             await asyncio.sleep(0.08 if quick else 0.28)
 
     # ---------- questions of VOSA while its window is closed ----------

@@ -202,7 +202,7 @@ class Desktop:
         ok, why = await self.allowed(turn, kind, title, mono, w)
         if not ok:
             return why
-        await asyncio.gather(*([] if more else [self.log(chat, what, w)]), *([self.side.point(args, more)] if self.side else []))  # of a sum on a calculator the last picture is enough
+        await asyncio.gather(*([] if more else [self.log(chat, what, w)]), *([self.side.point(args, more, what)] if self.side else []))  # of a sum on a calculator the last picture is enough
         if self.side:
             args["beside"] = GAME.pattern
         r = await self.call(op, **args)

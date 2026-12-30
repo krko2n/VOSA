@@ -2,9 +2,11 @@
 import { S, h, get, post, on, fire, toast } from './core.js';
 
 const NS = 'http://www.w3.org/2000/svg', el = (n, a, ...kids) => { const e = document.createElementNS(NS, n); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); e.append(...kids); return e; };
+// two threads of cloth that turn against each other, around a small sphere
+const thread = (r, k, s) => 'M' + Array.from({ length: 73 }, (_, i) => { const a = i * Math.PI / 36, d = r + .85 * Math.sin(k * a + s) + .45 * Math.sin((k + 2) * a - s); return (13 + d * Math.cos(a)).toFixed(2) + ' ' + (13 + d * Math.sin(a)).toFixed(2); }).join('L') + 'Z';
 const orb = () => el('svg', { viewBox: '0 0 26 26', 'aria-hidden': 'true' },
-  el('g', { class: 'o' }, el('circle', { cx: 13, cy: 13, r: 11.4, 'stroke-width': 1.5, 'stroke-dasharray': '13 3 5 2.6 19 3 8 3.4 11 3.6' })),
-  el('g', { class: 'n' }, el('circle', { cx: 13, cy: 13, r: 7.6, 'stroke-width': 2, 'stroke-dasharray': '3.4 2 9 2.4 5 2 14 2.6 4 3.3', 'stroke-linecap': 'butt' })),
+  el('g', { class: 'o' }, el('path', { d: thread(10.9, 3, .4), 'stroke-width': 1.2 })),
+  el('g', { class: 'n' }, el('path', { d: thread(9.7, 4, 2.1), 'stroke-width': 1.2 })),
   el('circle', { class: 'c', cx: 13, cy: 13, r: 3.1 }));
 const SAYS = { idle: 'Jarvis waits for "Hey Jarvis"', hear: 'Jarvis hears you', think: 'Jarvis thinks', work: 'Jarvis works', speak: 'Jarvis speaks', ask: 'Jarvis waits for your answer', deaf: 'Jarvis has no microphone', shut: 'Jarvis is on, his microphone is closed', start: 'Jarvis is starting' };
 

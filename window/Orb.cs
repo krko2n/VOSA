@@ -1,6 +1,6 @@
 // Jarvis on the screen: the orb in the corner, the bubble with his words, and the pointer that shows where he clicks.
-// The orb is the hologram of Film.cs. Its colour tells what he does: gold waits for his name (or speaks, then it swings with his voice), blue hears you, orange works, grey has the microphone closed, red has none.
-// While he waits it turns slowly with 9 pictures a second; behind a game or hidden nothing is drawn.
+// The orb is the hologram of Film.cs, and Soul.cs makes it live. Its colour tells what he does: gold waits for his name (or speaks, then it swings with his voice), teal hears you, orange works, grey has the microphone closed, red has none.
+// While he waits he needs about 15 pictures a second, more only while he looks around; behind a game or hidden nothing is drawn.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -116,9 +116,9 @@ class Orb : Glass
     const int S = 136;
     static readonly Color Y = Color.FromArgb(255, 224, 26);
     static Color C(int h) { return Color.FromArgb(h >> 16 & 255, h >> 8 & 255, h & 255); }
-    static readonly int[] Gold = Film.Table(C(0x763404), C(0xE6921C), C(0xFFCE5C), C(0xFFF9DA)), Blue = Film.Table(C(0x06386E), C(0x1C8CE8), C(0x74CCFF), C(0xE8F8FF)), Orange = Film.Table(C(0x7E2600), C(0xFF6A10), C(0xFFAA5C), C(0xFFF2DC)),
+    static readonly int[] Gold = Film.Table(C(0x763404), C(0xE6921C), C(0xFFCE5C), C(0xFFF9DA)), Teal = Film.Table(C(0x04484C), C(0x14A8A2), C(0x66E8DC), C(0xE4FFFA)), Orange = Film.Table(C(0x7E2600), C(0xFF6A10), C(0xFFAA5C), C(0xFFF2DC)),
         Red = Film.Table(C(0x641010), C(0xE84038), C(0xFF9088), C(0xFFE8E4)), Grey = Film.Table(C(0x33363A), C(0x83888E), C(0xBFC4C8), C(0xF2F4F6));
-    readonly Film film = new Film(); Layer.Sheet sheet; readonly int[] tint = (int[])Gold.Clone();
+    readonly Film film = new Film(); readonly Soul soul; Layer.Sheet sheet; readonly int[] tint = (int[])Gold.Clone();
     readonly Action<string> post;       // JSON for the server
     readonly Action<string> window;     // "open <chat>" or "quit"
     readonly bool test; readonly int off;  // the self-tests keep everything outside the screens
@@ -129,13 +129,14 @@ class Orb : Glass
     float level, shown, bright, speed, data, grown, scale = 1, mixed = 1; int[] from_, to_ = Gold; double last; bool leaving;
     float fx = 1, fy = 1; bool own;     // place on the monitor as shares of its free area; own: the user put it there
     Point down; bool pressed, dragged; Point from;
+    Point mouse; double mouseMoved = -9; float[] mouseSaid;
     public int Frames;
 
     public Orb(Action<string> post, Action<string> window, bool test) : base("Jarvis", false)
     {
         this.post = post; this.window = window; this.test = test; off = test && Environment.GetEnvironmentVariable("VOSA_ORB_SEEN") == null ? -20000 : 0;
         AccessibleDescription = "Click to speak, right-click for the menu";
-        bubble = new Bubble(post, window, this); hand = new Hand();
+        soul = new Soul(test ? 5 : Environment.TickCount); bubble = new Bubble(post, window, this); hand = new Hand();
         beat.Tick += (s, e) => Draw();
         seen = (a, b, h, c, d, t, m) => Cover(h);
         Cursor = Cursors.Hand;
@@ -169,9 +170,10 @@ class Orb : Glass
         if (d.ContainsKey("voice")) { var v = d["voice"] as IList; spoken = v == null ? null : v.Cast<object>().Select(Convert.ToSingle).ToArray(); spokenAt = Now; }
         if (!on) return;
         if (d.ContainsKey("say")) { var s = d["say"] as IDictionary<string, object>; if (s == null) bubble.Vanish(); else bubble.Say(s); }
-        if (d.ContainsKey("point")) { var p = d["point"] as IList; if (p != null) hand.Go(new Point(Convert.ToInt32(p[0]), Convert.ToInt32(p[1])), Middle, off); }
+        if (d.ContainsKey("point")) { var p = d["point"] as IList; var z = d.ContainsKey("size") ? d["size"] as IList : null; if (p != null) hand.Go(new Point(Convert.ToInt32(p[0]), Convert.ToInt32(p[1])), z == null ? Size.Empty : new Size(Convert.ToInt32(z[0]), Convert.ToInt32(z[1])), Get(d, "what", ""), Middle, off); }
+        if (test && d.ContainsKey("mouse")) { var p = d["mouse"] as IList; mouseSaid = p == null ? null : p.Cast<object>().Select(Convert.ToSingle).ToArray(); }
         if (test && d.ContainsKey("press")) bubble.Press(Get(d, "press", 0));
-        if (d.ContainsKey("shot")) { string f = Get(d, "shot", ""); Save(f + "-orb.png"); bubble.Save(f + "-bubble.png"); hand.Save(f + "-hand.png"); System.IO.File.WriteAllText(f + ".txt", Frames.ToString()); }
+        if (d.ContainsKey("shot")) { string f = Get(d, "shot", ""); Save(f + "-orb.png"); bubble.Save(f + "-bubble.png"); hand.Save(f + "-hand.png"); System.IO.File.WriteAllText(f + "-soul.json", string.Format(System.Globalization.CultureInfo.InvariantCulture, "{{\"x\":{0:0.###},\"y\":{1:0.###},\"near\":{2:0.###},\"pupil\":{3:0.###},\"lid\":{4:0.###},\"size\":{5:0.####}}}", soul.X, soul.Y, soul.Near, soul.Pupil, soul.Lid, soul.Size)); System.IO.File.WriteAllText(f + ".txt", Frames.ToString()); }
         Draw(); Wake();
     }
 
@@ -223,12 +225,23 @@ class Orb : Glass
     // ---------- the picture ----------
     bool Busy { get { return state != "idle" && state != "deaf"; } }
     bool Away { get { return (hidden || covered) && !Busy && !pressed && !bubble.Visible; } }
-    int[] Tint { get { return state == "deaf" ? Red : state == "hear" ? Blue : state == "think" || state == "work" ? Orange : !word && !Busy ? Grey : Gold; } }
+    int[] Tint { get { return state == "deaf" ? Red : state == "hear" ? Teal : state == "think" || state == "work" ? Orange : !word && !Busy ? Grey : Gold; } }
 
-    // 30 pictures a second while he does something, 9 while he waits, none when nobody can see him or he has to stand still.
+    // Where the mouse is, seen from him, in widths of his picture; null when it has been still for a while.
+    float[] Mouse(double t)
+    {
+        if (test) return mouseSaid;
+        var c = Cursor.Position; if (c != mouse) { mouse = c; mouseMoved = t; }
+        return t - mouseMoved > 4 ? null : Way(c);
+    }
+    float[] Way(Point p) { var m = Middle; float w = S * scale; return new[] { (p.X - m.X) / w, (p.Y - m.Y) / w }; }
+    // What he looks at while he works or asks: his own pointer, or his words.
+    float[] Spot { get { if (hand.Visible) return Way(hand.Goal); if (state == "ask" && bubble.Visible) return Way(new Point(bubble.At.X - off + bubble.Pic.Width / 2, bubble.At.Y + bubble.Pic.Height / 2)); return null; } }
+
+    // 30 pictures a second while he does something or looks around, about 15 while he waits, none when nobody can see him or he has to stand still.
     void Wake()
     {
-        bool settled = grown >= 1 && mixed >= 1; int want = !settled || Busy && Layer.Moves ? 33 : Layer.Moves && !Away && state != "deaf" && word ? 110 : 0;
+        bool settled = grown >= 1 && mixed >= 1; int want = !settled || Busy && Layer.Moves ? 33 : Layer.Moves && !Away && state != "deaf" && word ? soul.Lively ? 33 : soul.Awake < .8f ? 110 : 66 : 0;
         if (want == 0) { beat.Stop(); return; }
         if (beat.Interval != want) beat.Interval = want;
         if (!beat.Enabled) { last = Now; beat.Start(); }
@@ -243,7 +256,7 @@ class Orb : Glass
         bool moves = Layer.Moves; float want = state == "hear" ? level : 0;
         if (state == "speak" && spoken != null && spoken.Length > 0) { int i = (int)((t - spokenAt) * 15); want = i >= 0 && i < spoken.Length ? Math.Min(1, spoken[i] * 5) : 0; }
         shown += (want - shown) * Math.Min(1, dt * (want > shown ? 22 : 9));
-        grown = leaving ? Math.Max(0, grown - dt * 3) : moves ? Math.Min(1, grown + dt * 2) : 1;
+        grown = leaving ? Math.Max(0, grown - dt * 3) : moves ? Math.Min(1, grown + dt * 1.5f) : 1;
         if (leaving && grown <= 0) { Gone(); return; }
         if (to_ != Tint) { from_ = (int[])tint.Clone(); to_ = Tint; mixed = 0; }
         if (mixed < 1)
@@ -254,11 +267,11 @@ class Orb : Glass
         bool works = state == "think" || state == "work"; float near = moves ? Math.Min(1, dt * 5) : 1;
         bright += ((state == "ask" ? .95f + .25f * (float)Math.Sin(t * 4.5) : state == "speak" ? 1.05f : Busy ? 1f : state == "deaf" || !word ? .55f : .66f) - bright) * near;
         speed += ((works ? state == "think" ? 5.5f : 4.2f : state == "speak" ? 1.3f + 2.4f * shown : state == "hear" ? .9f : state == "ask" ? .5f : .28f) - speed) * near;
-        data += ((works ? 1 : state == "speak" ? .7f : state == "hear" ? .35f : .12f) - data) * near;
-        if (moves) film.Step(dt, speed);
+        data += ((works ? 1 : 0) - data) * near;
         var p = pressed && dragged ? at : Corner(); int s = (int)(S * scale); at = p;
+        if (moves) { film.Step(dt, speed); soul.Step(dt, state, shown, Away ? null : Mouse(t), Spot); }
         if (sheet == null || sheet.N != s) { if (sheet != null) sheet.Dispose(); sheet = new Layer.Sheet(s); }
-        film.Draw(s, bright, shown, data, tint, .8f, 1 - (1 - grown) * (1 - grown));
+        film.Draw(s, bright, shown, data, tint, .8f, soul, 1 - (1 - grown) * (1 - grown));
         if (IsHandleCreated) sheet.Show(Handle, film.Pixels, p, Away && !leaving ? (byte)0 : (byte)255);
         if (beat.Enabled && !leaving) Wake();
     }
@@ -431,40 +444,89 @@ class Bubble : Glass
     protected override void Dispose(bool d) { if (d) gone.Dispose(); base.Dispose(d); }
 }
 
-// Jarvis's own pointer. It glides to the control that he presses; the real mouse stays where the user left it.
+// Jarvis's own pointer. It glides to the control that he presses, a frame snaps shut around it, and a few words say what he does; the real mouse stays where the user left it.
 class Hand : Glass
 {
-    readonly Timer beat = new Timer { Interval = 15 }; PointF here, start, goal; double t0; bool pressed; float k = 1; int off;
-    const int S = 76;
+    readonly Timer beat = new Timer { Interval = 15 }; readonly Mark mark = new Mark(); PointF here, start, goal; double t0; bool pressed; float k = 1; int off; Size size; string what = "";
+    const int S = 76; public static readonly Color Ink = Color.FromArgb(255, 122, 28);
     public Hand() : base("Jarvis points", true) { beat.Tick += (s, e) => Step(); }
     static double Now { get { return Environment.TickCount / 1000.0; } }
-    public void Go(Point p, Point orb, int off)
+    public Point Goal { get { return new Point((int)goal.X, (int)goal.Y); } }
+    public void Go(Point p, Size size, string what, Point orb, int off)
     {
-        this.off = off; k = Layer.Scale(p);
+        this.off = off; this.size = size; this.what = what; k = Layer.Scale(p);
         if (!Visible) { here = orb; Show(); }
         start = here; goal = p; t0 = Now; pressed = false; if (!Layer.Moves) start = goal; beat.Start(); Step(); Rise();
     }
-    public void Vanish(bool now = false) { if (!Visible) return; if (now) { beat.Stop(); Hide(); } else t0 = Math.Min(t0, Now - 1.6); }
+    public void Vanish(bool now = false) { if (!Visible) return; if (now) End(); else t0 = Math.Min(t0, Now - 1.6); }
+    void End() { beat.Stop(); Hide(); mark.Hide(); }
     void Step()
     {
         double t = Now - t0; float a = (float)Math.Min(1, t / .26); a = 1 - (1 - a) * (1 - a) * (1 - a);
-        here = new PointF(start.X + (goal.X - start.X) * a, start.Y + (goal.Y - start.Y) * a);
-        if (t > 2.4) { beat.Stop(); Hide(); return; }
+        // it does not go straight: a hand moves in a light curve
+        float dx = goal.X - start.X, dy = goal.Y - start.Y, bow = (float)Math.Sin(a * Math.PI) * .07f; here = new PointF(start.X + dx * a - dy * bow, start.Y + dy * a + dx * bow);
+        if (t > 2.4) { End(); return; }
         if (t > .8 && t < 1.9 && pressed) return;  // it rests: nothing to draw
         pressed = t > .7;
         float ring = (float)Math.Max(0, Math.Min(1, (t - .22) / .45)), fade = (float)Math.Max(0, Math.Min(1, (2.4 - t) / .4));
+        mark.Put(Goal, size, what, Layer.Moves ? (float)Math.Max(0, Math.Min(1, (t - .10) / .24)) : 1, ring, fade, k, off);
         int s = (int)(S * k); var b = new Bitmap(s, s, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(b))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias; g.TranslateTransform(s / 2f, s / 2f); g.ScaleTransform(k, k);
-            if (ring > 0 && ring < 1) using (var p = new Pen(Color.FromArgb((int)(230 * (1 - ring)), 255, 224, 26), 3f)) { float r = 6 + 26 * ring; g.DrawEllipse(p, -r, -r, 2 * r, 2 * r); }
-            var arrow = new[] { new PointF(0, 0), new PointF(0, 23), new PointF(5.6f, 17.8f), new PointF(9.6f, 26.4f), new PointF(13.6f, 24.6f), new PointF(9.7f, 16.2f), new PointF(17, 16.2f) };
-            using (var br = new SolidBrush(Color.FromArgb(255, 224, 26))) g.FillPolygon(br, arrow);
+            if (ring > 0 && ring < 1) using (var p = new Pen(Color.FromArgb((int)(230 * (1 - ring)), Ink), 2.5f)) { float r = 5 + 24 * ring; g.DrawEllipse(p, -r, -r, 2 * r, 2 * r); }
+            float push = ring > 0 && ring < .5f ? 1 - .14f * (float)Math.Sin(ring * 2 * Math.PI) : 1; g.ScaleTransform(push, push);  // it presses
+            var arrow = new[] { new PointF(0, 0), new PointF(7.6f, 25), new PointF(12.4f, 14.2f), new PointF(23.4f, 10.4f) };
+            using (var p = new Pen(Color.FromArgb(46, Ink), 8) { LineJoin = LineJoin.Round }) g.DrawPolygon(p, arrow);
+            using (var br = new SolidBrush(Ink)) g.FillPolygon(br, arrow);
             using (var p = new Pen(Color.FromArgb(13, 13, 13), 1.8f) { LineJoin = LineJoin.Round }) g.DrawPolygon(p, arrow);
         }
         Put(b, new Point((int)here.X - s / 2 + off, (int)here.Y - s / 2), (byte)(255 * fade));
     }
-    protected override void Dispose(bool d) { if (d) beat.Dispose(); base.Dispose(d); }
+    public override void Save(string f) { base.Save(f); mark.Save(f.Replace("-hand", "-mark")); }
+    protected override void Dispose(bool d) { if (d) { beat.Dispose(); mark.Dispose(); } base.Dispose(d); }
+
+    // The frame around what he presses, and his few words below it.
+    class Mark : Glass
+    {
+        float drawn = -1; string said; Point spot;
+        public Mark() : base("Jarvis marks", true) { }
+        public void Put(Point middle, Size size, string what, float shut, float ring, float fade, float k, int off)
+        {
+            if (shut <= 0) { if (Visible) Hide(); drawn = -1; return; }
+            float flash = ring > 0 && ring < 1 ? 1 - ring : 0, now = shut + flash; bool same = Visible && now == drawn && said == what && spot == middle;
+            if (same) { Fade((byte)(255 * fade)); return; }
+            drawn = now; said = what; spot = middle;
+            bool known = size.Width > 3 && size.Height > 3 && size.Width < 620 * k && size.Height < 260 * k; float w = known ? size.Width : 40 * k, h = known ? size.Height : 30 * k;
+            float x = shut - 1, snap = 1 + 2.7f * x * x * x + 1.7f * x * x, far = (4 + 20 * (1 - snap)) * k, rim = 30 * k;  // it closes a little too far and springs back
+            using (var font = new Font("Segoe UI Semibold", 12.5f * k, FontStyle.Regular, GraphicsUnit.Pixel)) using (var f = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                SizeF ts = SizeF.Empty; if (what != "") using (var probe = new Bitmap(1, 1)) using (var m = Graphics.FromImage(probe)) { m.TextRenderingHint = TextRenderingHint.AntiAliasGridFit; ts = m.MeasureString(what, font, new SizeF(280 * k, 40 * k), f); }
+                float tag = what == "" ? 0 : ts.Width + 23 * k, high = what == "" ? 0 : 26 * k; var area = System.Windows.Forms.Screen.FromPoint(middle).WorkingArea; bool above = middle.Y + h / 2 + 12 * k + high > area.Bottom;
+                int W = (int)Math.Ceiling(Math.Max(w + 2 * rim, rim + tag + 4 * k)), H = (int)Math.Ceiling(h + 2 * rim + high + 8 * k); float top = above ? high + 8 * k + rim : rim; var b = new Bitmap(W, H, PixelFormat.Format32bppPArgb);
+                using (var g = Graphics.FromImage(b))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit; int alpha = (int)(255 * Math.Min(1, shut * 1.5f));
+                    float l = rim - far, t = top - far, r = rim + w + far, u = top + h + far, e = Math.Min(13 * k, Math.Min(r - l, u - t) * .34f);
+                    if (flash > 0) using (var br = new SolidBrush(Color.FromArgb((int)(46 * flash), Ink))) g.FillRectangle(br, l, t, r - l, u - t);
+                    foreach (int pass in new[] { 0, 1 }) using (var p = new Pen(pass == 0 ? Color.FromArgb(alpha / 5, Ink) : Color.FromArgb(alpha, Ink), (pass == 0 ? 6 : 2.2f) * k) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLines(p, new[] { new PointF(l, t + e), new PointF(l, t), new PointF(l + e, t) }); g.DrawLines(p, new[] { new PointF(r - e, t), new PointF(r, t), new PointF(r, t + e) });
+                        g.DrawLines(p, new[] { new PointF(r, u - e), new PointF(r, u), new PointF(r - e, u) }); g.DrawLines(p, new[] { new PointF(l + e, u), new PointF(l, u), new PointF(l, u - e) });
+                    }
+                    if (what != "")
+                    {
+                        float ty = above ? 2 * k : top + h + 12 * k; var box = new RectangleF(rim - 4 * k, ty, tag, high);
+                        using (var path = Layer.Round(box, 7 * k)) using (var br = new SolidBrush(Color.FromArgb(alpha * 240 / 255, 20, 20, 20))) g.FillPath(br, path);
+                        using (var br = new SolidBrush(Color.FromArgb(alpha, Ink))) g.FillRectangle(br, box.X + 7 * k, ty + 6.5f * k, 2.6f * k, high - 13 * k);
+                        using (var br = new SolidBrush(Color.FromArgb(alpha, 240, 240, 240))) g.DrawString(what, font, br, new RectangleF(box.X + 15 * k, ty + (high - ts.Height) / 2, ts.Width + 3 * k, ts.Height + 2), f);
+                    }
+                }
+                if (!Visible) { Show(); Rise(); }
+                Put(b, new Point((int)(middle.X - w / 2 - rim) + off, (int)(middle.Y - h / 2 - top)), (byte)(255 * fade));
+            }
+        }
+    }
 }
 
 // A line to type an order, for rooms where nobody should speak.
