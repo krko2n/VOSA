@@ -28,3 +28,7 @@ Checked on 24 December 2026, in the tools' own files or on their GitHub page. Al
 | TypeScript and its language server | Apache-2.0 | own files |
 
 Only if you ever pass VOSA on to other people: the GPL tools (golangci-lint, ShellCheck, Pandoc, OpenJDK) ask you to pass on their licence and to say where their source code is.
+
+# The wake word of Jarvis in `bin\wake`
+
+LiveKit WakeWord 2, version 2.2.0, file `hey_jarvis.onnx`: Apache-2.0. The licence and the notice lie beside the file. Downloaded on 29 December 2026 from the project's release page on GitHub, the checksum matched.

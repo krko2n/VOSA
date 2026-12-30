@@ -22,6 +22,7 @@ Nothing here is part of this repository. Get each one from its maker and unpack 
 | `llama-cuda13`, `cudart13` | [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for Windows and its CUDA files; or `llama-cuda12`, `llama-vulkan`, `llama-cpu` | language models |
 | `git`, `node`, `rg` | [Git portable](https://git-scm.com), [Node.js](https://nodejs.org), [ripgrep](https://github.com/BurntSushi/ripgrep) | Code mode |
 | `whisper`, `kokoro`, `piper` | [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX), [Piper](https://github.com/rhasspy/piper) voices | hearing and speaking |
+| `wake` | `hey_jarvis.onnx` from [LiveKit WakeWord](https://github.com/livekit/livekit-wakeword/releases) 2.2.0 (7 MB) | Jarvis hears his name; he also needs `whisper` and `kokoro` |
 | `chess` | [Fairy-Stockfish](https://github.com/fairy-stockfish/Fairy-Stockfish) | the chess engine |
 | `dev` | portable compilers and checkers; `python tools\dev-tools.py list` shows them | more languages in Code mode |
 | `blender` | [Blender](https://www.blender.org) | 3D scenes |
@@ -46,4 +47,4 @@ builds `VOSA.exe` with the C# compiler that is part of Windows. Then start `VOSA
 vosa.cmd test quick
 ```
 
-runs the most important tests; `vosa.cmd test` runs all of them (about 2 hours).
+runs the most important tests; `vosa.cmd test` runs all of them (about 3 hours).

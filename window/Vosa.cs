@@ -61,10 +61,15 @@ static class Native
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     static IntPtr job;
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    public static readonly uint Come = RegisterWindowMessage("VOSA-come");
+
     public static void ShowOther()
     {
         IntPtr h = FindWindow(null, "VOSA");
-        if (h != IntPtr.Zero) { ShowWindow(h, 9); SetForegroundWindow(h); }
+        if (h != IntPtr.Zero) { AllowSetForegroundWindow(-1); PostMessage(h, Come, IntPtr.Zero, IntPtr.Zero); }  // it may be closed to the background, see Shell.Back
     }
 
     [StructLayout(LayoutKind.Sequential)] struct FLASHWINFO { public uint size; public IntPtr hwnd; public uint flags, count, timeout; }
@@ -90,7 +95,10 @@ class Shell : Form
     readonly string root, token;
     readonly bool test;
     readonly int port;
-    readonly WebView2 web = new WebView2();
+    WebView2 web;
+    CoreWebView2Environment env; TaskCompletionSource<bool> ready;
+    Orb orb; bool quit, away; string first;  // away: the window is closed and Jarvis goes on; first: what the page opens when it is there
+    static readonly System.Net.Http.HttpClient http = new System.Net.Http.HttpClient();
     readonly Label wait = new Label();
     readonly StringBuilder errors = new StringBuilder();
     Process server;
@@ -119,8 +127,7 @@ class Shell : Form
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         wait.Text = "Starting VOSA"; wait.ForeColor = Color.FromArgb(179, 179, 179); wait.Font = new Font("Segoe UI", 11f);
         wait.Dock = DockStyle.Fill; wait.TextAlign = ContentAlignment.MiddleCenter;
-        web.Dock = DockStyle.Fill; web.Visible = false; web.DefaultBackgroundColor = BackColor;
-        Controls.Add(web); Controls.Add(wait);
+        Controls.Add(wait);
         Load += async (s, e) => { try { await Start(); } catch (Exception x) { Fail(x.Message); } };
         FormClosed += (s, e) => { try { if (server != null && !server.HasExited) server.Kill(); } catch { } };
     }
@@ -129,7 +136,9 @@ class Shell : Form
 
     void Fail(string why)
     {
-        web.Visible = false;
+        if (web != null) web.Visible = false;
+        wait.Visible = true;
+        if (away) Back(null);
         wait.Text = "VOSA could not start.\n\n" + why + "\n\nIf an antivirus removed files from the VOSA folder, allow the folder and copy the files back.\nUntil then, OpenCode.exe on this SSD still works.";
     }
 
@@ -139,7 +148,7 @@ class Shell : Form
         CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(root, "bin", "webview2"));
         bool have = Environment.GetEnvironmentVariable("VOSA_NO_WEBVIEW") == null;
         if (have) try { have = !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()); } catch (Exception) { have = false; }
-        var ready = new TaskCompletionSource<bool>();
+        ready = new TaskCompletionSource<bool>();
         var si = new ProcessStartInfo(Path.Combine(root, "bin", "python", "python.exe"), "-X utf8 -I -u \"" + Path.Combine(root, "server", "app.py") + "\" --ready")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = root };
         si.EnvironmentVariables["VOSA_TOKEN"] = token;
@@ -151,7 +160,7 @@ class Shell : Form
         string log = Path.Combine(root, "logs", "app", "server.log");
         Directory.CreateDirectory(Path.GetDirectoryName(log));
         File.WriteAllText(log, "");
-        server.OutputDataReceived += (s, e) => { if (e.Data != null && e.Data.StartsWith("READY")) ready.TrySetResult(true); };
+        server.OutputDataReceived += (s, e) => { if (e.Data == null) return; if (e.Data.StartsWith("READY")) ready.TrySetResult(true); else if (e.Data.StartsWith("ORB ")) Tell(e.Data.Substring(4)); };
         server.ErrorDataReceived += (s, e) => { if (e.Data == null) return; lock (errors) { errors.AppendLine(e.Data); try { File.AppendAllText(log, e.Data + "\n"); } catch { } } };
         server.Exited += (s, e) => { ready.TrySetResult(false); if (have && IsHandleCreated && !IsDisposed) try { BeginInvoke((Action)(() => Fail(Tail()))); } catch { } };
         server.Start();
@@ -164,9 +173,17 @@ class Shell : Form
         if (test) args += " --mute-audio --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --remote-debugging-port=" + Environment.GetEnvironmentVariable("VOSA_CDP");
         string data = Environment.GetEnvironmentVariable("VOSA_WEBDATA") ?? Path.Combine(home, "webview");
         if (!have) { await InEdge(ready.Task, data + "-edge", args); return; }
-        var env = await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions(args));
-        await web.EnsureCoreWebView2Async(env);
-        var c = web.CoreWebView2;
+        env = await CoreWebView2Environment.CreateAsync(null, data, new CoreWebView2EnvironmentOptions(args));
+        await Page();
+    }
+
+    // The page of VOSA. It is made again when the window comes back from the background.
+    async Task Page()
+    {
+        var w = web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = BackColor };
+        Controls.Add(w); w.BringToFront(); wait.Visible = true; wait.BringToFront();
+        await w.EnsureCoreWebView2Async(env);
+        var c = w.CoreWebView2;
         c.Settings.IsNonClientRegionSupportEnabled = true;
         c.Settings.AreDefaultContextMenusEnabled = false;
         c.Settings.IsStatusBarEnabled = false;
@@ -188,11 +205,64 @@ class Shell : Form
         Action go = () => { body.Position = 0; c.NavigateWithWebResourceRequest(env.CreateWebResourceRequest(own + "open", "POST", new MemoryStream(body.ToArray()), "Content-Type: application/x-www-form-urlencoded")); };
         c.NavigationCompleted += async (s, e) =>
         {
-            if (e.IsSuccess) { web.Visible = true; wait.Visible = false; }
-            else if (!web.Visible && ++tries < 10) { await Task.Delay(500); go(); }  // never stay on an error page
-            else if (!web.Visible) Fail("The page did not load (" + e.WebErrorStatus + ").");
+            if (e.IsSuccess) { w.Visible = true; wait.Visible = false; }
+            else if (!w.Visible && ++tries < 10) { await Task.Delay(500); go(); }  // never stay on an error page
+            else if (!w.Visible) Fail("The page did not load (" + e.WebErrorStatus + ").");
         };
         go();
+    }
+
+    // ---------- Jarvis ----------
+    readonly System.Web.Script.Serialization.JavaScriptSerializer json = new System.Web.Script.Serialization.JavaScriptSerializer();
+
+    void Tell(string line)
+    {
+        System.Collections.Generic.Dictionary<string, object> d;
+        try { d = json.Deserialize<System.Collections.Generic.Dictionary<string, object>>(line); } catch (Exception) { return; }
+        try { BeginInvoke((Action)(() => { if (IsDisposed) return; if (orb == null) { if (!d.ContainsKey("on") || !(d["on"] is bool) || !(bool)d["on"]) return; orb = new Orb(Post, Window, test); } orb.Take(d); if (d.ContainsKey("open")) Back(d["open"] as string == "" ? null : d["open"] as string); else if (!orb.On && away) Back(null); })); } catch (InvalidOperationException) { }
+    }
+
+    async void Post(string body)
+    {
+        try
+        {
+            var q = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, "http://127.0.0.1:" + port + "/api/jarvis") { Content = new System.Net.Http.StringContent(body, Encoding.UTF8, "application/json") };
+            q.Headers.Add("X-Vosa", token);
+            (await http.SendAsync(q)).Dispose();
+        }
+        catch (Exception) { }  // the server is ending
+    }
+
+    void Window(string what)
+    {
+        if (what == "quit") { quit = true; Close(); }
+        else if (what.StartsWith("open")) Back(what.Length > 5 ? what.Substring(5) : null);
+    }
+
+    // Closing the window while Jarvis is on: the page and its memory go, the server and the orb stay.
+    void Aside()
+    {
+        away = true; Hide();
+        var w = web; web = null;
+        if (w != null) { Controls.Remove(w); w.Dispose(); }
+        GC.Collect();
+    }
+
+    // The window again, on the given chat or page.
+    async void Back(string what)
+    {
+        first = what;
+        if (away) { away = false; Show(); if (env != null) try { await Page(); } catch (Exception x) { Fail(x.Message); } }
+        else if (what != null && web != null && web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsString("show " + what);
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        if (!test) { Activate(); Native.SetForegroundWindow(Handle); }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (!quit && orb != null && orb.On && env != null && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Aside(); }
+        else if (orb != null) { orb.Dispose(); orb = null; }
     }
 
     // A PC without WebView2: the same page in an Edge app window. This small window stays minimized; when Edge closes, VOSA ends.
@@ -224,7 +294,9 @@ class Shell : Form
         string m = e.TryGetWebMessageAsString();
         if (m == "min") WindowState = FormWindowState.Minimized;
         else if (m == "max") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-        else if (m == "close") Close();
+        else if (m == "close") BeginInvoke((Action)Close);  // not inside the message of the page that ends with it
+        else if (m == "first") { if (first != null) { web.CoreWebView2.PostWebMessageAsString("show " + first); first = null; } }
+        else if (m == "quit") { quit = true; BeginInvoke((Action)Close); }
         else if (test) { }  // self-tests open nothing outside the window
         else if (m.StartsWith("open http://") || m.StartsWith("open https://")) Process.Start(new ProcessStartInfo(m.Substring(5)) { UseShellExecute = true });
         else if (m.StartsWith("attention ")) Attention(m.Substring(10).Split('\t'));
@@ -262,6 +334,7 @@ class Shell : Form
     // The page draws its own title bar: give the whole top to it, keep the resize borders on the other sides.
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == Native.Come) { Back(null); return; }
         if (m.Msg == 0x83 && m.WParam != IntPtr.Zero)
         {
             var before = (Native.RECT)Marshal.PtrToStructure(m.LParam, typeof(Native.RECT));

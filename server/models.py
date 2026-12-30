@@ -82,6 +82,8 @@ class Slot:
 
 
 class Manager:
+    beside = False  # Jarvis is on: every model leaves room for the hearing
+
     def __init__(self, hw, emit=lambda *a: None):
         self.hw, self.emit = hw, emit
         self.models = catalog.load()
@@ -143,7 +145,7 @@ class Manager:
             if m["arch"].startswith("qwen"):  # small pictures get at least so many tokens: 29 of 30 right instead of 24, and signs are no longer misspelt (24 Dec 2026)
                 a += ["--image-min-tokens", "1024"]
         if gpu and self.hw["build"] != "cpu":
-            target = 1900 if tight else 900  # tight: room for hearing beside the talking model
+            target = 1900 if tight or self.beside else 900  # tight: room for hearing beside the talking model, also while Jarvis is on
             if self.hw["limited"]:  # leave everything above the pretended card size free
                 target = max(900, hwmod.gpu_memory()[1] - self.hw["vram_mb"] + 900)
             if os.environ.get("VOSA_ENGINE_ARGS") and m["id"] == "qwen4-35b":  # the comparisons try other engine settings

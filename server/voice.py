@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -23,6 +24,7 @@ VOICES = {  # id: (name, gender, accent for the pronunciation)
     "af_heart": ("Heart", "female", "en-us"), "af_bella": ("Bella", "female", "en-us"), "bf_emma": ("Emma", "female", "en-gb"),
     "am_michael": ("Michael", "male", "en-us"), "am_fenrir": ("Fenrir", "male", "en-us"), "bm_george": ("George", "male", "en-gb")}
 DEFAULT = "am_michael"
+WINDOW = 512  # the shortest piece of sound the hearing looks at, in steps of 20 ms
 SAMPLE = "Hello, I am {name}. The train to Prague leaves at half past seven, so take your keys and a warm coat."
 # Names and words the user uses; whisper then writes Czech words inside English speech the Czech way.
 HINT = ("[NAME] is a student from Czechia. He speaks English with Czech words in it, for example: Send it to paní učitelka by pátek. The test about Karel Čapek is v úterý. "
@@ -31,6 +33,15 @@ HINT = ("[NAME] is a student from Czechia. He speaks English with Czech words in
 
 HINT_EN = ("This is English speech. [NAME] plays chess, writes code and checks tests. A few words are Czech, for example paní učitelka, v úterý, rohlíky, svíčková, nádraží, čeština, úkol, "
            "Karel Čapek, Olomouc, Budějovice.")
+
+
+def unhint(t, hint):
+    """Out of near silence the hearing sometimes repeats a sentence of its own hint: "The úkol for češtinu is hotový" (30 Dec 2026). Nobody said that."""
+    low = hint.lower()
+    keep = [s for s in re.split(r"(?<=[.!?])\s+", t) if len(s.split()) < 4 or s.lower().strip(" .!?") not in low]
+    return " ".join(keep)
+
+
 # English words that the Czech hint likes to spell the Czech way ("Čes" for chess)
 CH = set("""chess check checks checked checking chat chats change changes changed changelog choose chose choice chair chairs church child children cheap cheese chicken chance charge chart charts chip chips chapter
 channel cheat cherry chest chief chocolate much such each which watch teach teacher match branch search touch lunch march launch catch fetch switch patch batch reach coach speech beach bench inch french kitchen
@@ -106,6 +117,17 @@ def both(a, b, most):
                 out += y
                 spare -= len(y)
     return " ".join(out)
+
+
+def once(text):
+    """The hearing sometimes writes a short sentence two or three times. The same sentence directly after itself is kept once; single words may repeat ("No. No.")."""
+    parts, out = re.findall(r"[^.!?]+[.!?]*\s*", text) or [text], []
+    key = lambda s: re.sub(r"\W+", " ", s.lower()).strip()
+    for p in parts:
+        if out and key(p) == key(out[-1]) and len(key(p).split()) > 1:
+            continue
+        out.append(p)
+    return "".join(out).strip()
 
 
 class Voice:
@@ -226,23 +248,25 @@ class Voice:
             if second is None and language == "en" and hint is HINT and re.search(r"[\u010d\u0161\u017e\u010f]", t, re.I):
                 t = english(t, await self._listen(wav, language, HINT_EN, full=True))
             return t
-        except (aiohttp.ClientError, RuntimeError):  # most often the graphics card is full: once more on the processor
+        except (aiohttp.ClientError, OSError, RuntimeError) as e:  # most often the graphics card is full: once more on the processor
+            print("hearing:", type(e).__name__, e, "exit code", self.hear and self.hear.poll(), flush=True, file=sys.stderr)
             await self.close()
             await self.start_hearing(gpu=False)
             return await self._listen(wav, language, hint)
 
     async def _listen(self, wav, language, hint, full=False):
+        k_hint = me.fill(hint)
         f = aiohttp.FormData()
         f.add_field("file", wav, filename="a.wav", content_type="audio/wav")
         secs = max(0.5, (len(wav) - 44) / 32000)
-        # a short clip needs only a short window: 3 to 4 times faster on the processor
-        for k, v in {"audio_ctx": str(1500 if full else min(1500, int(secs * 50) + 256)), "temperature": "0", "response_format": "json", "language": language, "prompt": me.fill(hint)}.items():
+        # A short clip needs only a short window: 3 to 4 times faster on the processor. Below WINDOW it repeats itself: 14 of 38 short orders, with it 1 of 38 (29 Dec 2026)
+        for k, v in {"audio_ctx": str(1500 if full else min(1500, max(WINDOW, int(secs * 50) + 256))), "temperature": "0", "response_format": "json", "language": language, "prompt": me.fill(hint)}.items():
             f.add_field(k, v)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s, s.post(f"http://127.0.0.1:{PORT}/inference", data=f) as r:
             d = await r.json(content_type=None)
         if "text" not in d:
             raise RuntimeError(f"Hearing failed: {str(d)[:200]}")
-        t = " ".join(d["text"].split())
+        t = unhint(once(" ".join(d["text"].split())), k_hint)
         return "" if re.fullmatch(r"[\s\[\](){}.*\u266a-]*|(\[|\()[^\])]*(\]|\))", t) else t
 
     async def close(self, _=None):
@@ -250,6 +274,12 @@ class Voice:
             self.hear.kill()
             await asyncio.to_thread(self.hear.wait)
         self.hear = None
+
+    async def rest(self):
+        """Nobody has spoken for a while: give the memory back. The next word loads it again, about two seconds."""
+        await self.close()
+        async with self.lock:
+            self.kokoro = self.piper = None
 
     # ---------- routes ----------
     async def post_listen(self, req):

@@ -26,7 +26,7 @@ on('block', d => {
 });
 on('turn', d => { if (d.state === 'start') t0[d.message] = Date.now(); if (d.state === 'end') { const long = Date.now() - (t0[d.message] || 0) > 4000; delete t0[d.message]; if (!failed.delete(d.message) && !d.stopped && long) cue('done', d.chat, d.text); } });
 on('cue-tap', () => { if (conf().tap) play('tap', true); });
-window.chrome?.webview?.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('show ')) fire('open-chat', e.data.slice(5)); });
+window.chrome?.webview?.addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('show ')) { const to = e.data.slice(5); to.startsWith('settings:') ? fire('view', to) : fire('open-chat', to); } });
 
 settings.sounds = { title: 'Sounds', draw: () => {
   const c = conf(), save = guardErr(async x => { S.cueSet = { ...conf(), ...x }; await post('settings', { cues: S.cueSet }); fire('render'); });

@@ -18,6 +18,7 @@ static class P {
             var name = new TextBox { AccessibleName = "Your name", Width = 260 }; Add(f, name, 20, 60, null);
             var note = new TextBox { AccessibleName = "Note", Width = 260 }; Add(f, note, 20, 100, null);
             Add(f, new TextBox { AccessibleName = "Password", UseSystemPasswordChar = true, Width = 260 }, 20, 140, null);
+            Add(f, new TextBox { AccessibleName = "Diary", Multiline = true, Width = 260, Height = 70, Text = "Monday: my own words.\r\nTuesday: more of them." }, 20, 240, null);
             Add(f, new Button { Text = "Cancel order", Width = 130 }, 20, 190, b => ((Button)b).Click += (s, e) => log("cancel"));
             Add(f, new Button { Text = "Save draft", Width = 130 }, 160, 190, b => ((Button)b).Click += (s, e) => log("save|" + name.Text + "|" + note.Text));
             Add(f, new Button { Text = "Send order", Width = 130 }, 300, 190, b => ((Button)b).Click += (s, e) => log("send"));

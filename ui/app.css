@@ -262,3 +262,7 @@ button.upd-top:hover b { text-decoration: underline; text-decoration-color: #666
 }
 .cam[data-cam="top"] { background: #4F735C; } .cam[data-cam="top"] .hill, .cam[data-cam="top"] .sun { display: none; } .cam[data-cam="top"] .man { width: 11%; height: auto; aspect-ratio: 1; border-radius: 50%; bottom: 44%; } .cam[data-cam="shoulder"]::after { content: ""; position: absolute; left: -8%; bottom: -30%; width: 46%; height: 95%; border-radius: 45% 45% 0 0; background: #141A1F; }
 @media (max-width: 1100px) { .shot { grid-template-columns: 1fr; } .filmset { grid-template-columns: 1fr; } .cams { grid-template-columns: repeat(3, 1fr); } }
+.desk { position: relative; margin-top: 12px; }
+.mon { position: absolute; display: grid; place-content: center; gap: 3px; text-align: center; border-radius: 10px; border: 1px solid var(--line-2); background: var(--raise); color: var(--text-2); font-size: 12.5px; }
+.mon b { font-size: 14px; font-weight: 600; color: var(--text); } .mon:hover { background: var(--raise-2); } .mon.on { border-color: var(--y); background: var(--y-tint); } .mon.on b { color: var(--y-text); }
+.mon .dot { position: absolute; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--y); background: var(--y); background-clip: content-box; padding: 3px; box-shadow: inset 0 0 0 3px var(--bg); }

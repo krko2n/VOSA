@@ -728,7 +728,14 @@ async def test_writes_in_circles(v):
         check(mode == "chat" or n <= most, f"{mode}: {n} of 9 writings went through: {out}")
         check(any("enough writing" in x or "already made exactly this call" in x for x in out), f"{mode}: it is told to stop: {out}")
         check(m["blocks"][-1]["type"] == "text", f"{mode}: it ends with an answer")
-        check(("does not seem to ask for a file" in out[0]) == (mode == "chat"), f"{mode}: a file that nobody asked for is turned down once: {out[0]}")
+        check([("there is no file" in x) for x in out[:3]] == [mode == "chat"] * 2 + [False], f"{mode}: a text file that nobody asked for is turned down twice in a chat: {out[:3]}")
+    for name, words, want in (("letter.txt", "Napi\u0161 \u010desky reklamaci, sluch\u00e1tka nehraj\u00ed.", "there is no file"), ("table.csv", "What is the capital of Peru?", "does not seem to ask for a file"), ("page.html", "Make me a page about caves.", "Created")):
+        c = await new(v, mode="chat", title=f"wish {name}", perm="yolo")
+        await v.post("test_script", chat=c, calls=[{"name": "write_file", "arguments": {"path": name, "content": "a,b\n"}}], more=1, check=True)
+        await v.say(words)
+        await v.done(60)
+        out = [x["content"] for x in (await v.get(f"test_prompt?chat={c}"))["history"] if x["role"] == "tool"]
+        check(want in out[0], f"{words} -> {name}: {out[0]}")
     c = await new(v, mode="chat", title="a wanted file", perm="yolo")
     await v.post("test_script", chat=c, calls=calls[:1], more=1, check=True)
     await v.say("Ulo\u017e mi to do souboru count.txt.")

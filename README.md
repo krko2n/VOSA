@@ -14,6 +14,7 @@ VOSA lives in one folder on a portable SSD. It leaves nothing behind on the PC i
 - **Permissions** decide what it may do alone. Commands run in a sandbox that cannot write outside the project folder.
 - **Pictures, video, music, 3D** through ComfyUI, with a small film studio: shots, camera moves, one film at the end.
 - **Voice calls** with an answer in 2 to 4 seconds, while a bigger model works in the background.
+- **Jarvis**, an orb in the corner of the monitor you pick: say "Hey Jarvis" and he opens and moves windows, reads what a window shows, fills in forms, does sums in the calculator, sets timers and answers questions. He has a pointer of his own, so your mouse stays yours, he works behind a game without taking it out of front, and he asks before he sends anything.
 - **Night jobs** that run while you sleep and leave a report.
 - **Web search** through your own SearXNG, a built-in browser, desktop control, and connectors for Google, Discord, Spotify and GitHub.
 - **118 chess variants** against an engine or the language models.
@@ -51,7 +52,7 @@ See [SETUP.md](SETUP.md). It is not a one-click installer: the programs and mode
 
 - `window/` a small C# window around WebView2, `ui/` plain JavaScript without a framework, `server/` Python with aiohttp and SQLite.
 - Language models run in [llama.cpp](https://github.com/ggml-org/llama.cpp), pictures and video in [ComfyUI](https://github.com/comfyanonymous/ComfyUI), hearing in [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
-- `tests/` starts the real program and uses it like a person: about 110 tests, half of them with real models.
+- `tests/` starts the real program and uses it like a person: about 120 tests, half of them with real models.
 
 It was written with [Claude Code](https://claude.com/claude-code) in December 2026.
 

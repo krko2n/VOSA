@@ -34,7 +34,7 @@ import tools as toolset
 PORT = int(os.environ.get("VOSA_PORT") or 11700)
 TOKEN = os.environ.pop("VOSA_TOKEN", "") or secrets.token_urlsafe(32)
 DRAFT = {"id": "", "mode": "chat", "folder": None, "perm": None, "project": None, "extra": {}}  # what a new chat looks like
-FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates")  # each has install(app) and adds its own routes, tools and prompt lines
+FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates", "jarvis")  # each has install(app) and adds its own routes, tools and prompt lines
 IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".opus"}
 VIDEO = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
@@ -59,6 +59,7 @@ def _careful(f):
 class App:
     def __init__(self):
         self.sockets, self.port = set(), PORT
+        self.watchers = []  # (kind, data): parts of the server that want to know what the page is told
         self.db = DB()
         me.load(self.db)
         self.hw = hwmod.detect()
@@ -81,6 +82,8 @@ class App:
             self.loop.call_soon_threadsafe(self._spread, msg)
         else:
             self._spread(msg)
+            for f in self.watchers:
+                f(kind, data)
 
     def _spread(self, msg):
         for ws in list(self.sockets):
@@ -164,7 +167,7 @@ class App:
     async def preload(self):
         """Load the everyday model while the user is still reading the home screen; the first words then come without the load."""
         await asyncio.sleep(1.5)
-        mid = next((m for m in ((catalog.here(self.models.models, "qwen4-35b"), catalog.here(self.models.models, "ornith-9b")) if self.hw["ram_mb"] >= 24000 else (catalog.here(self.models.models, "ornith-9b"),)) if m in self.models.models), None)
+        mid = next((m for m in ((catalog.here(self.models.models, "qwen4-35b"), catalog.here(self.models.models, "ornith-9b")) if self.hw["ram_mb"] >= 24000 and not self.jarvis.cfg()["on"] else (catalog.here(self.models.models, "ornith-9b"),)) if m in self.models.models), None)
         used, total = await asyncio.to_thread(hwmod.gpu_memory)
         if mid and not self.agent.tasks and not self.agent.gpu.locked() and self.models.slots["main"].proc is None and (not total or used < total // 2):  # another program may need the card
             async with self.agent.gpu:

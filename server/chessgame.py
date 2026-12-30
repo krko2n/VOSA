@@ -27,7 +27,8 @@ class Chess:
         self.app, self.db, self.agent = app, app.db, app.agent
         self.db.x(TABLE)
         self.live, self.tasks, self.cache = {}, {}, {}
-        self.eng, self.eng_lock = None, threading.Lock()
+        self.eng, self.eng_lock, self.eng_used = None, threading.Lock(), 0
+        self.eng_timer = threading.Timer(0, print)  # not started; replaced at the first use
         r = app.web.router
         r.add_get("/api/chess", self.info)
         r.add_get("/api/chess_game", lambda q: self.reply(int(q.query["id"])))
@@ -40,14 +41,23 @@ class Chess:
     async def resume(self, _):
         self.names = set()  # without the engine program the models still play
         self.names = await asyncio.to_thread(lambda: self.engine(lambda e: e.variants - OTHER_RULES))
+        await asyncio.to_thread(self.rest, 0)  # it holds 365 MB; the next game starts it again
 
     async def close(self, _):
         for t in self.tasks.values():
             t.cancel()
+        self.eng_timer.cancel()
         if self.eng:
             self.eng.close()
 
     # ---------- engine ----------
+    def rest(self, after=120):
+        """Close the engine when nobody has asked it for two minutes."""
+        with self.eng_lock:
+            if self.eng and time.time() - self.eng_used >= after:
+                self.eng.close()
+                self.eng = None
+
     def engine(self, f):
         """Use the one engine process; it is started when it is first needed and again if it ever stops."""
         with self.eng_lock:
@@ -55,7 +65,13 @@ class Chess:
                 try:
                     if self.eng is None:
                         self.eng = chessengine.Engine()
-                    return f(self.eng)
+                    r = f(self.eng)
+                    self.eng_used = time.time()
+                    self.eng_timer.cancel()
+                    self.eng_timer = threading.Timer(121, self.rest)
+                    self.eng_timer.daemon = True
+                    self.eng_timer.start()
+                    return r
                 except (RuntimeError, OSError):
                     self.eng = None
                     if not again:

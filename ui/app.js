@@ -120,5 +120,5 @@ on('open-chat', guardErr(id => openChat(id)));
 addEventListener('resize', () => { const c = document.querySelector('.cols'); c?.classList.add('still'); size(); requestAnimationFrame(() => c?.classList.remove('still')); }); addEventListener('online', bar); addEventListener('offline', bar);
 addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); home(); } });
 S.chats.forEach(c => { c.extra = typeof c.extra === 'string' ? JSON.parse(c.extra || '{}') : c.extra; });
-await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
-render(); connect(); document.querySelector('.composer textarea')?.focus();
+await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio', 'jarvis'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
+render(); connect(); document.querySelector('.composer textarea')?.focus(); host('first');  // VOSA.exe may have a chat or page to show

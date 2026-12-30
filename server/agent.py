@@ -25,6 +25,8 @@ TOOL_CAP = 9000
 FULL = 0.82  # from here on the older steps of a running job become a summary
 FILE_WISH = re.compile(r"file|save|store|document|script|code|program|\bapp\b|page|site|html|css|json|csv|excel|word|pdf|\btable\b|folder|project|canvas|note|letter|essay|report|write|create|make|build|edit|change|fix|add|"
                        r"soubor|ulo[z\u017e]|dokument|skript|k[o\u00f3]d|str[a\u00e1]nk|slo[z\u017e]k|tabulk|pozn[a\u00e1]m|dopis|napi[s\u0161]|vytvo|ud[e\u011b]lej|postav|uprav|zm[e\u011b][n\u0148]|oprav|p[r\u0159]idej|\.\w{1,5}\b", re.I)
+# For a plain text only these words mean a file: "write a letter" and "napi\u0161 reklamaci" want to be read in the chat. Qwen4 put such a letter into a .txt in 2 of 3 runs (30 Dec 2026).
+TEXT_WISH = re.compile(r"\bfile|\bsave|\bstore|\bdownload|\bdocument|\bfolder|\bcanvas|\bdisk|\bexport|\bword\b.{0,12}\bdoc|soubor|ulo[z\u017e]|dokument|slo[z\u017e]k|\bdisk|st[a\u00e1]hn|\.(?:txt|md|docx?|pdf)\b", re.I)
 ALOUD = re.compile(r"\s*(The|This) user('s (message|question|request)|\s+((also|just|now|only|probably|really|clearly)\s+)?(is asking|is requesting|wants|asks|asked|needs|would like))\b")  # so begins a thought, not an answer
 
 BRIEF = ("You are VOSA, [NAME]'s assistant on their own PC. Answer in the language of the message. Write exactly what is asked, complete and ready to use, without emoji and without talk around it. "
@@ -95,6 +97,7 @@ class Agent:
         self.notes = []        # chat -> text for the note that goes with each message
         self.prompt_parts = []  # chat -> text added to the system prompt
         self.flows = {}         # name -> async (chat, turn, message): fixed procedures a message can start instead of the tool loop
+        self.on_question = []   # (turn, block, answer): called when a question is asked (answer None) and when it is answered
         self.before_answer = []  # async (chat, turn, message): prepares what was attached
         self.pulse = self.rewind = self.inbox = self.project = self.learn = None  # set by the modules of these names
         self.turns = {}         # chat id -> Turn, while it runs
@@ -122,6 +125,8 @@ class Agent:
         was = self.pulse.phase(turn.chat["id"], "asking")
         self.db.set_chat(turn.chat["id"], state="needs you")
         self.emit("chat", self.db.chat(turn.chat["id"]))
+        for f in self.on_question:
+            f(turn, b)
         main, lent = self.pulse.main, lend and turn.holds and not turn.tied
         if lent:
             turn.holds = False
@@ -134,6 +139,8 @@ class Agent:
                 self.pulse.phase(turn.chat["id"], was[0], **was[1])
             self.db.set_chat(turn.chat["id"], state="working")
             self.emit("chat", self.db.chat(turn.chat["id"]))
+            for f in self.on_question:
+                f(turn, b, b.get("answer") or "")
         b["answer"] = answer
         turn.push(b)
         turn.save()
@@ -731,10 +738,13 @@ class Agent:
                      text={"read_file": f"Read `{rel(path, folder)}`", "list_files": f"Looked in `{rel(path, folder)}`",
                            "search_files": f"Searched for `{a.get('text', '')}`"}[name], **label)
             return out
-        if name == "write_file" and chat["mode"] == "chat" and not sub and not getattr(turn, "filed", False) and (chat["id"] not in self.scripts or self.scripts[chat["id"]].get("check")):
-            turn.filed = True  # small models write a file where a sentence was wanted; asked once more, they get it
+        words = Path(str(a.get("path") or "")).suffix.lower() in ("", ".txt", ".md")  # a letter or an article belongs in the chat, where it can be read
+        if name == "write_file" and chat["mode"] == "chat" and not sub and getattr(turn, "filed", 0) < (2 if words else 1) and (chat["id"] not in self.scripts or self.scripts[chat["id"]].get("check")):
+            turn.filed = getattr(turn, "filed", 0) + 1  # small models write a file where a sentence was wanted; when they insist, they get it
             last = next(m["text"] for m in reversed(self.db.messages(chat["id"])) if m["role"] == "user")
-            if not FILE_WISH.search(last):
+            if not (TEXT_WISH if words else FILE_WISH).search(last):
+                if words:
+                    return "Nothing was written, there is no file. The user wants to read the text here. Your answer now is the whole text itself, from the first to the last word, without a tool and without a remark about a file."
                 return "Nothing was written: the user's message does not seem to ask for a file. Answer it in words, here in the chat. Only if it clearly needs a file, call this again."
         if name in ("write_file", "edit_file", "delete_file"):
             return await self._change(chat, turn, name, a, label)
