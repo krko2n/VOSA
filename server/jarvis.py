@@ -638,12 +638,18 @@ class Jarvis:
 
     async def do_reminder(self, at, text):
         self.timers(self.timers() + [{"at": at, "text": text, "kind": "reminder"}])
-        day = "" if time.strftime("%j", time.localtime(at)) == time.strftime("%j") else "tomorrow " if at - time.time() < 172800 else time.strftime("%A ", time.localtime(at))
+        days = round((time.mktime((*time.localtime(at)[:3], 12, 0, 0, 0, 0, -1)) - time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1))) / 86400)
+        day = "" if not days else "tomorrow " if days == 1 else time.strftime("%A " if days < 7 else "%A %d %B ", time.localtime(at))
         return f"I will remind you {day}at {orders.spoken_time(at)}: {text}."
 
-    async def do_timers_off(self):
-        n = len(self.timers())
-        self.timers([])
+    async def do_timers_off(self, seconds=0):
+        """seconds: only the timer of that length, "cancel the 10 minute timer"."""
+        L = self.timers()
+        off = [t for t in L if t.get("long") == orders.length(seconds)] if seconds else L
+        n = len(off)
+        if seconds and not n and L:
+            return f"There is no timer for {orders.length(seconds)}."
+        self.timers([t for t in L if t not in off])
         return "There was no timer." if not n else "The timer is off." if n == 1 else f"All {n} timers and reminders are off."
 
     async def clock(self):
@@ -737,6 +743,11 @@ class Jarvis:
         return hit
 
     async def do_window(self, what, do):
+        if do == "min_all":
+            for w in (await self.desktop.call("windows"))["windows"]:
+                if not self.desktop.mine(w):
+                    await self.desktop.call("place", window=w["id"], do="min")
+            return "Done.", False
         w = (await self.meant(what))[0]
         L, name = pc.screens(), what or w["title"][:40]
         x, y = (w["rect"][0] + w["rect"][2]) / 2, (w["rect"][1] + w["rect"][3]) / 2
