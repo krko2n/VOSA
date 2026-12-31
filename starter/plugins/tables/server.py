@@ -27,12 +27,14 @@ CODE = {"kč": "czk", "€": "eur", "$": "usd", "£": "gbp", "zł": "pln", "ft":
 NONE = {"", "-", "--", "n/a", "na", "null", "none", "nan", "?"}
 DAY = re.compile(r"(\d{1,2})([./-])\s?(\d{1,2})\2\s?(\d{4}|(?<!-)\d\d)(?:,?\s+(\d{1,2}):(\d\d)(?::(\d\d))?(?:\s?([AP])M)?)?", re.I)
 ISO = re.compile(r"(\d{4})-(\d\d)-(\d\d)(?:[ T]\d\d:\d\d.*)?")
+BIG_FIRST = re.compile(r"((?:19|20)\d\d)([/.])(\d\d?)\2(\d\d?)(?:[ T](\d\d:\d\d(?::\d\d)?))?")  # 2025/01/31
 AS_TEXT = re.compile(r"\b(verze|version|release|section|chapter|kapitola|tel|telefon|phone|mobil|psč|psc|zip|iban|isbn|ean|ič|ičo|dič|účet|account)\b", re.I)  # digits, but nothing to add up
 COUNTS = re.compile(r"tel|phone|mobil", re.I)  # 5, 12 and 100 are sold phones, not their numbers
 AMOUNT = re.compile(r"balance|amount|revenue|sales|obrat|tržb|umsatz|sum|total|price|cost|cena|částk|zůstat|hodnot|celkem|betrag|saldo|preis", re.I)  # "Account balance" is money
-TOTAL = re.compile(r"((grand[ -]?|sub[ -]?)?totals?|celkem|celkov[áéý]|mezisoučet|součet|suma|sum|(gesamt|end|zwischen)?(summe|ergebnis|betrag)|(ins)?gesamt|spolu|razem)\b.{0,30}", re.I)
+TOTAL = re.compile(r"((?:grand[ -]?|sub[ -]?)?totals?|celkem|celkov[áéý]|mezisoučet|součet|suma|sum|(?:gesamt|end|zwischen)?(?:summe|ergebnis|betrag)|(?:ins)?gesamt|spolu|razem)\b(.{0,30})", re.I)
+FOLLOWS = re.compile(r"[\s:]*(?:\d.*|(?:za|by|for|of|per|pro|amount|sum|price|cost|balance|částka|kč|czk|eur|usd|úč|řád|pol|led|úno|bře|dub|kvě|čer|srp|zář|říj|lis|pro|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|q[1-4])\b.*|(?:led|úno|bře|dub|kvě|čer|srp|zář|říj|lis|pro)\w+)", re.I)
 MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
-NAMED_DAY = re.compile(r"(?:([a-z]{3,9})\.? (\d{1,2})|(\d{1,2})\.?[ -]([a-z]{3,9})\.?),?[ -](\d{4})", re.I)  # Dec 31, 2025 or 31 Dec 2025
+NAMED_DAY = re.compile(r"(?:([a-z]{3,9})\.? (\d{1,2})|(\d{1,2})\.?[ -]([a-z]{3,9})\.?),?[ -](\d{4}|\d\d)(?:,?\s+(\d{1,2}):(\d\d)(?::(\d\d))?(?:\s?([AP])M)?(?:\s+[A-Z]{2,4})?)?", re.I)  # Dec 31, 2025 or 31 Dec 2025
 KINDS = [(k, re.compile(p)) for k, p in (
     ("text", r"0\d+|\d{16,}|(\d{1,3}\.){3}\d{1,3}"),  # 007, a card number, an address in a network
     ("phone", r"[1-9]\d\d \d{3} \d{3}"),  # or a big number: the other cells tell
@@ -69,7 +71,7 @@ def rare(v):
         for k, p in KINDS if not (m[6] and digits.isdigit() and not unit) else ():  # "12-" is a code, "100,00-" an amount
             if p.fullmatch(digits):
                 return k, unit, ("-" if less else "") + digits
-    if ISO.fullmatch(t):
+    if ISO.fullmatch(t) or (m := BIG_FIRST.fullmatch(t)) and 1 <= int(m[3]) <= 12 and 1 <= int(m[4]) <= 31:
         return "iso", "", ""
     if (m := NAMED_DAY.fullmatch(t)) and (m[1] or m[4]).lower()[:3] in MONTHS and 1 <= int(m[2] or m[3]) <= 31:
         return "date", "", ""
@@ -82,10 +84,20 @@ def rare(v):
     return "word", "", ""
 
 
+def full_year(y):
+    return y if len(y) == 4 else ("20" if int(y) < 41 else "19") + y
+
+
+def clock(h, m, s, half):
+    return f" {int(h) % (12 if half else 24) + 12 * ((half or '').lower() == 'p'):02}:{m}:{s or '00'}" if h else ""
+
+
 @functools.lru_cache(100_000)
 def as_day(v, us=False):
     if (m := NAMED_DAY.fullmatch(v.strip())) and kind(v)[0] == "date":
-        return f"{m[5]}-{MONTHS[(m[1] or m[4]).lower()[:3]]:02}-{int(m[2] or m[3]):02}"
+        return f"{full_year(m[5])}-{MONTHS[(m[1] or m[4]).lower()[:3]]:02}-{int(m[2] or m[3]):02}{clock(*m.groups()[5:9])}"
+    if kind(v)[0] == "iso" and (m := BIG_FIRST.fullmatch(v.strip())):
+        return f"{m[1]}-{int(m[3]):02}-{int(m[4]):02}" + (f" {m[5]}" if m[5] else "")
     m = DAY.fullmatch(v.translate(SPACES).strip())
     if not m or kind(v)[0] not in DATES:
         return None if v.strip().lower() in NONE else v
@@ -121,18 +133,19 @@ class Column:
             self.units[unit] += 1
             self.long = max(self.long, len(v))
         elif k in ("word", "text"):
-            self.near += NEAR.fullmatch(v.strip()) is not None
+            self.near += k == "word" and NEAR.fullmatch(v.strip()) is not None and not re.fullmatch(r"\d\d?:\d\d(:\d\d)?", v.strip())
             if len(self.odd) < 3:
                 self.odd.append(v.strip()[:30])
             self.gave_up = self.kinds["word"] > 200 and self.kinds["word"] > self.kinds.total() / 2
 
-    def decide(self, sep):
+    def decide(self, sep, usual=""):
         """(type for SQLite, function that converts a text)"""
         k = self.kinds
         numbers = sum(k[x] for x in (*NUMBERS, "number"))
         full = k.total() - k["none"]
         said = f'Column "{self.name}": '
-        named = AS_TEXT.search(self.name) and not AMOUNT.search(self.name) and not k["number"] and not (COUNTS.search(self.name) and (self.long < 6 or k["comma"] + k["dot"]))
+        label = AS_TEXT.search(self.name)
+        named = label and any(k[x] for x in k if x not in ("int", "none")) and not AMOUNT.search(self.name) and not k["number"] and not (COUNTS.search(self.name) and (self.long < 6 or k["comma"] + k["dot"]))
         days = sum(k[x] for x in DATES)
         if days and days >= .8 * full and not (named and not k["iso"]):  # version 3.10.11 is no day
             if k["d/m"] and k["m/d"] or k["d/d"] and not k["d/m"] and not k["m/d"]:
@@ -143,7 +156,7 @@ class Column:
             return "TEXT", as_us_day if k["m/d"] else as_day
         phones = k["phone"] and k["phone"] == full and not AMOUNT.search(self.name)
         if not numbers or self.gave_up or k["text"] or named or phones or numbers < .8 * full:
-            if numbers and numbers + k["text"] >= .8 * full and not named:
+            if numbers and numbers + k["text"] >= .8 * full and not label:
                 self.notes.append(said + ("these look like phone numbers" if phones else f"some are no ordinary numbers, like {', '.join(map(repr, self.odd))}") + ', so it is text, and > or max compare it letter by letter. Write number("...") if they are numbers.')
             elif numbers and k["word"] and not self.gave_up and numbers > .3 * full:
                 self.notes.append(said + f"numbers and texts mixed (like {', '.join(map(repr, self.odd))}), so it is text. number('...') reads what is a number.")
@@ -158,7 +171,7 @@ class Column:
         if len(units) > 1:
             self.notes.append(said + f"different units ({', '.join(units)}), so it is text and cannot be summed.")
             return "TEXT", None
-        point = "," if comma else "." if dot else "." if k["dot?"] or sep != ";" else ","
+        point = "," if comma else "." if dot else usual or "." if k["dot?"] or sep != ";" else ","
         if not comma and not dot and (k["comma?"] or k["dot?"]):
             self.notes.append(said + (f"1{point}234 was read as a little more than 1, not as a thousand." if k["comma?" if point == "," else "dot?"] else "1,234 was read as one thousand, not as 1.234."))
         if units:
@@ -273,7 +286,8 @@ def fill(db, table, again, sep, notes):
         notes.append(f"The first line ({', '.join(x for _, _, x in told)[:80]}) was taken for the names of the columns. If it is a row like the others, count it too.")
     if second and sum(what(x) == "word" and (mostly(c, digits, 1) or mostly(c, DATES, 1)) for c, x in zip(cols, second)) > 1:
         notes.append(f"The first row under the head ({', '.join(str(x).strip() for x in second)[:80]}) is no data. Perhaps it holds the real names of the columns.")
-    made = [c.decide(sep) for c in cols]
+    commas, dots = (sum(c.kinds[x] > 0 for c in cols) for x in ("comma", "dot"))
+    made = [c.decide(sep, "," if commas > dots else "." if dots > commas else "") for c in cols]
     for c in cols:
         notes += c.notes
     db.execute(f"create table {q(table)} ({', '.join(f'{q(c.name)} {t}' + (' collate words' if t == 'TEXT' else '') for c, (t, _) in zip(cols, made))})")
@@ -293,17 +307,20 @@ def fill(db, table, again, sep, notes):
 
 def totals(db, table, texts, numbers, notes):
     """Rows that hold sums of the others: by their name, or the last one by what it says."""
-    found = set()
+    found, n = set(), db.execute(f"select max(rowid) from {q(table)}").fetchone()[0] or 0
     for c in texts:
-        found |= {(i, x) for i, x in db.execute(f"select rowid, {q(c)} from {q(table)} where lower(substr({q(c)}, 1, 3)) in ('tot','cel','mez','sou','sum','ges','ins','end','zwi','spo','raz','gra','sub','erg') limit 2000") if isinstance(x, str) and TOTAL.fullmatch(x.strip().rstrip(":"))}
+        found |= {(i, x) for i, x in db.execute(f"select rowid, {q(c)} from {q(table)} where lower(substr({q(c)}, 1, 3)) in ('tot','cel','mez','sou','sum','ges','ins','end','zwi','spo','raz','gra','sub','erg') limit 2000") if isinstance(x, str) and (m := TOTAL.fullmatch(x.strip().rstrip(":"))) and (not m[2] or i == n or FOLLOWS.fullmatch(m[2]))}
     rows = {i: x for i, x in found}
+    if len(rows) > max(5, .3 * n):  # so many: it is the name of something
+        return
     if rows:
         name = rows[max(rows)].strip()[:40]
         notes.append(f'{len(rows)} row{"s look like totals" if len(rows) > 1 else " looks like a total"}, "{name}"' + (f" and {len(rows) - 1} more" if len(rows) > 1 else "") + f". Leave {'them' if len(rows) > 1 else 'it'} out with where, else sums count everything twice.")
         return
-    n = db.execute(f"select max(rowid) from {q(table)}").fetchone()[0] or 0
     if n < 3 or texts and any(x not in (None, "") for x in db.execute(f"select {', '.join(map(q, texts))} from {q(table)} where rowid = {n}").fetchone()):
         return
+    if all(x not in (None, "") for x in db.execute(f"select * from {q(table)} where rowid = {n}").fetchone()):
+        return  # a whole row like the others: that it is their sum is chance
     for c in numbers:
         whole, end = db.execute(f"select sum({q(c)}), (select {q(c)} from {q(table)} where rowid = {n}) from {q(table)} where rowid < {n}").fetchone()
         if end and isinstance(end, (int, float)) and whole and abs(whole - end) < 1e-6 * abs(end):
@@ -312,7 +329,7 @@ def totals(db, table, texts, numbers, notes):
 
 
 def letters(p):
-    """How the letters of a text file are written: UTF-8, UTF-16 (the "Unicode text" of Excel), else the code page of a Czech Windows."""
+    """How the letters of a text file are written: UTF-8, UTF-16 (the "Unicode text" of Excel), else a code page of Windows: the one of Prague, or the one of Paris and London when the letters speak for it."""
     with open(p, "rb") as f:
         if f.read(2) in (b"\xff\xfe", b"\xfe\xff"):
             return "utf-16"
@@ -322,7 +339,14 @@ def letters(p):
                 pass
         return "utf-8-sig"
     except UnicodeDecodeError:
-        return "cp1250"
+        pass
+    with open(p, "rb") as f:
+        b = f.read(4_000_000)
+    count = lambda *ps: sum(len(re.findall(x, b)) for x in ps)
+    cons, vow = rb"[b-df-hj-np-tv-zB-DF-HJ-NP-TV-Z]", rb"[aeiouyAEIOUY\xe1\xe9\xed\xf3]"
+    east = count(rb"[\x9a\x9d\x9e\x8a\x8d\x8e\xec\xcc]", rb"[a-z][\xb3\xb9\xbf]", rb"\xe8" + vow, vow + rb"\xe8", rb"\xf8" + vow, rb"\xf9" + cons)
+    west = count(rb"\xa3\s?\d", rb"[\xe0\xe5\xc5\xf1\x9c]", cons + rb"\xe8" + cons, cons + rb"[\xea\xf8]" + cons, rb"\xf1" + vow, rb"\xe3o|\xe7\xe3|\xe7\xf5", rb"\xe6[a-z]")
+    return "cp1252" if west > east else "cp1250"
 
 
 def separator(p, enc):
