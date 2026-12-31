@@ -1,0 +1,6 @@
+{
+ "name": "Tables",
+ "description": "Asks questions of big CSV, Excel and SQLite files without loading them into the chat. Reads only.",
+ "defaultEnabled": false,
+ "mcpServers": {"tables": {"command": "python", "args": ["-I", "${PLUGIN}/server.py"]}}
+}
