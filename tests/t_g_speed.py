@@ -284,6 +284,8 @@ async def test_start_stays(v):
         check(s2 == s1 and h2[0] == h1[0] and str(h2).count("likes jazz") == 1, f"a new fact: {h2}")
         s3, h3 = say("plan")
         check(s3 == s1 and h3[:len(h2)] == h2 and "Plan mode is on" in str(h3[-1]) and str(h3).count("likes jazz") == 1, "plan mode on")
+        beside = str(a.history(db.chat(cid), told=False))
+        check("jazz" not in beside and "Plan mode" not in beside, "a comparison or a picture gets the facts and the plan mode too")
         s4, h4 = say()
         check(s4 == s1 and h4[:len(h3)] == h3 and "Plan mode is off now" in str(h4[-1]), "plan mode off")
         s5, h5 = say()

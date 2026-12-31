@@ -15,7 +15,7 @@ def install(app):
         if len(pair) < 2 or pair[0] == pair[1]:
             raise ValueError("Pick 2 different models to compare.")
         b = turn.add(type="compare", cols=[{"model": x, "name": m.models[x]["name"], "text": "", "state": "waiting", "speed": None} for x in pair])
-        msgs = agent.history(chat)
+        msgs = agent.history(chat, told=False)
         for i in range(len(msgs) - 1, -1, -1):  # only real turns; the other flows leave their notes out
             if msgs[i]["role"] == "tool" or msgs[i].get("tool_calls"):
                 del msgs[i]
