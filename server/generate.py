@@ -89,6 +89,9 @@ class Studio:
             return
         if kind == "video" and pic and not any(b.get("kind") == "image" for b in msg["blocks"]):
             pic = None  # a video starts from a picture only when it was attached to this message
+        if pic and not Path(pic).is_file():
+            turn.add(type="text", text=f"The picture `{Path(pic).name}` is no longer in `{Path(pic).parent}`. Attach it again.")
+            return
         ok, why, _ = await self.agent.permit(turn, {"module": "generate", "kind": "create"}, f"Make {KINDS[kind]}?", "", wish[:300])
         if not ok:
             return why

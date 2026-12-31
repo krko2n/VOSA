@@ -53,6 +53,9 @@ class Comfy:
     async def start(self, *extra):
         if self.proc and self.proc.poll() is None:
             return
+        for f in (COMFY / "python_embeded/python.exe", Path(next(x for x in program() if x.endswith((".py", "ComfyUI"))))):
+            if not f.exists():
+                raise RuntimeError(f"ComfyUI cannot start, because {f} is missing. An antivirus program may have taken it away, or ComfyUI was not unpacked completely.")
         e = env()
         log = open(LOGS / "app" / "comfy.log", "w", encoding="utf8", errors="replace")
         self.proc = subprocess.Popen(
