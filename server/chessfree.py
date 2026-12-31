@@ -3,16 +3,14 @@ import json
 import re
 import threading
 
-import pyffish as _sf
-
-
 
 class _Serialized:
     """pyffish is not thread-safe: run every call under one lock."""
     lock = threading.RLock()
 
     def __getattr__(self, name):
-        attr = getattr(_sf, name)
+        import pyffish  # at the first game: it makes its tables while it loads, 0.2 s of one core
+        attr = getattr(pyffish, name)
         if not callable(attr):
             return attr
 

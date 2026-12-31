@@ -1243,10 +1243,18 @@ class Jarvis:
 
     async def start(self, _=None):
         self.tock = asyncio.Event()
-        self.loops = [asyncio.create_task(self.clock()), asyncio.create_task(self.tidy())]
-        await self.apply()
+        self.up = asyncio.create_task(self.wake())
+        self.loops = [asyncio.create_task(self.clock()), asyncio.create_task(self.tidy()), self.up]
         if self.cfg()["on"]:
             self.app.loop.call_later(10, lambda: self.app.loop.create_task(self.rehearse()))
+
+    async def wake(self):
+        """The first apply(). The window does not wait for it: the library for the wake word takes a moment to load."""
+        try:
+            await self.apply()
+        except Exception:
+            import traceback
+            traceback.print_exc()
 
     async def apply(self):
         """The switch and the microphone as the settings say."""
@@ -1273,12 +1281,14 @@ class Jarvis:
 
     # ---------- routes ----------
     async def get(self, req):
+        await asyncio.wait([self.up])
         c, L = self.cfg(), pc.screens()
         return web.json_response({**c, "state": self.state, "note": self.note, "screens": L, "screen": self.screen()["name"], "mics": sound.microphones(), "timers": self.timers(), "key": "Ctrl+Alt+J",
                                   "chat": (self.db.get("jarvis.chat") or {}).get("id")})
 
     async def post(self, req):
         d = await req.json()
+        await asyncio.wait([self.up])
         do = d["do"]
         if do in ("on", "word", "talk", "hidden", "moves", "speak", "mic", "language", "breath"):
             if do == "language" and d["value"] not in ("en", "cs", "auto"):
