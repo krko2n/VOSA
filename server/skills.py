@@ -318,6 +318,20 @@ class Skills:
         """His own first, then the output styles of the plugins."""
         return (self.app.db.get("personas") or []) + [{**x, "from": p["name"]} for p in self.plugins() if p["on"] for x in p["styles"]]
 
+    def answers_as(self, new):
+        """Give every chat the persona that new(the one it has) says."""
+        for c in self.app.db.q("select id from chats where extra like '%\"persona\"%'"):
+            c = self.app.db.chat(c["id"])
+            has = c["extra"].get("persona")
+            if has and (now := new(has)) != has:
+                self.app.db.set_chat(c["id"], extra={**c["extra"], "persona": now})
+                self.app.emit("chat", self.app.db.chat(c["id"]))
+
+    def still_there(self):
+        """A plugin that goes takes its output styles along: a chat must not say that it answers as one of them when it does not."""
+        there = {p["name"] for p in self.personas()}
+        self.answers_as(lambda has: has if has in there else None)
+
     def prompt(self, chat):
         p = next((p for p in self.personas() if p["name"] == chat["extra"].get("persona")), None) if chat["extra"].get("persona") else None
         s = f"\nPersona for this chat, {p['name']}: {p['text']}" if p else ""
@@ -538,6 +552,8 @@ class Skills:
         name = " ".join(str(d.get("name") or "").split())[:60]
         if do == "switch":
             self.switch(d["key"], bool(d["on"]))
+            if d["key"].startswith("plugin:") and not d["on"]:
+                self.still_there()
         if do == "retry" or do == "switch" and d["key"].startswith(("plugin:", "servers:")):
             self.app.plug = asyncio.create_task(self.connect())
             await asyncio.wait({self.app.plug}, timeout=1)  # a slow one goes on by itself; the page hears of it
@@ -555,11 +571,7 @@ class Skills:
             new = {"name": name, "text": text, **({"chat": bool(d.get("chat", (now or {}).get("chat")))} if do == "mine" else {})}
             db.set(key, [x for x in ([new if x is now else x for x in rows] if now else [*rows, new]) if x["text"].strip()])
             if do == "persona" and now and (old != name or not text.strip()):  # the chats that use it come along
-                for c in db.q("select id from chats where extra like '%\"persona\"%'"):
-                    c = db.chat(c["id"])
-                    if c["extra"].get("persona") == old:
-                        db.set_chat(c["id"], extra={**c["extra"], "persona": name if text.strip() else None})
-                        self.app.emit("chat", db.chat(c["id"]))
+                self.answers_as(lambda has: (name if text.strip() else None) if has == old else has)
         elif do == "remove":  # out of the window; the files wait in the data folder
             kind, _, name = d["key"].partition(":")
             row = next((x for x in {"skill": self.all, "plugin": self.plugins, "helper": self.helpers}[kind]() if (x["id"] if kind == "plugin" else x["name"]) == name and x["from"] == "yours"), None)
@@ -586,6 +598,8 @@ class Skills:
             for k in ("skills.off", "skills.on"):
                 db.set(k, [x for x in db.get(k) or [] if x not in gone])
             self.seen = (0, [])
+            if kind == "plugin":
+                self.still_there()
         elif do == "skill" and "old" in d:
             s, text = self.own_skill(d["old"]), str(d["whole"]).strip() + "\n"
             h = cf.front(text)[0]
