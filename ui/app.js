@@ -10,6 +10,7 @@ import { knob } from './jswitch.js';
 document.getElementById('sprite').innerHTML = (await (await fetch('/ui/sprite.svg')).text()).replaceAll(' id="', ' id="i-');  // icon names must not clash with element ids
 Object.assign(S, await get('state')); S.mem = S.memory;
 const L = S.layout = { side: 284, sideOpen: true, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults(), max: null, ...S.layout };
+if (!(L.right?.chat > 0 && L.right.code > 0 && L.bottom > 0 && L.side > 0 && ['chat', 'code'].every(m => Array.isArray(L.tabs?.[m]?.top) && Array.isArray(L.tabs[m].bottom)))) Object.assign(L, { side: 284, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults() });  // damaged sizes must not leave an empty window
 if (!L.big) { L.big = true; L.side = Math.max(284, L.side); L.right.chat = Math.max(330, L.right.chat); }  // the text is one step bigger since 30 Dec 2026
 let saveT; export const saveLayout = () => { clearTimeout(saveT); saveT = setTimeout(() => post('settings', { layout: { big: true, side: L.side, sideOpen: L.sideOpen, right: L.right, bottom: L.bottom, tabs: L.tabs } }), 250); };
 const host = m => window.chrome?.webview ? window.chrome.webview.postMessage(m) : m.startsWith('open ') && window.open(m.slice(5), '_blank', 'noopener');
@@ -73,6 +74,7 @@ const CHIPS = [['image', 'Make an image', 'gen:image'], ['video', 'Video with so
 actions.build = () => setMode('code');
 actions.scene = () => { S.text = 'Build a 3D scene: '; render(); const t = document.querySelector('.composer textarea'); t?.focus(); t?.setSelectionRange(t.value.length, t.value.length); };
 function homeView() {
+  if (S.draft.page) S.draft = { ...S.draft, project: null, folder: null, page: false };  // looking at a project does not put the next new chat into it
   const last = S.chats.filter(c => c.mode === S.mode).slice(0, 3);
   return h('div.scroll', {}, h('div.column.home', {}, h('h1.hl', {}, S.mode === 'code' ? 'What should we build?' : 'What should we work on?'), h('div', { style: 'margin-top:22px' }, composer(S.mode === 'code' ? 'Describe the app, script or change' : 'Ask anything, or drop files, images, audio or video')),
     S.mode === 'chat' && h('div.chips', {}, CHIPS.filter(c => actions[c[2]]).map(([i, t, a]) => h('button.chip', { 'data-action': a, onclick: () => actions[a]() }, icon(i, 'sm'), t))),
@@ -85,9 +87,9 @@ export const go = v => { S.view = v; if (!v.startsWith('chat')) { S.chat = null;
 function size(drawn) {
   const cols = document.querySelector('.cols'); if (!cols) return;
   const r = document.querySelector('.right'), max = L.max && r;
-  const room = innerWidth - (L.sideOpen ? L.side : 0) - 450, wide = room < 240 ? 0 : Math.max(240, Math.min(room, L.right[S.mode]));  // in a small window the chat comes first; the width that was chosen is kept for a bigger one
+  const side = L.sideOpen ? Math.min(L.side, Math.max(200, innerWidth * .36)) : 0, room = innerWidth - side - 450, wide = room < 240 ? 0 : Math.max(240, Math.min(room, L.right[S.mode]));  // in a small window the chat comes first; the width that was chosen is kept for a bigger one
   if (drawn && wide) L.right[S.mode] = wide;
-  cols.style.gridTemplateColumns = max ? '0px 0px minmax(0,1fr)' : `${L.sideOpen ? L.side : 0}px minmax(0,1fr) ${r ? wide : 0}px`;
+  cols.style.gridTemplateColumns = max ? '0px 0px minmax(0,1fr)' : `${side}px minmax(0,1fr) ${r ? wide : 0}px`;
   if (r) { const two = r.children.length > 2 || r.querySelectorAll('.pane').length > 1; L.bottom = Math.max(110, Math.min(innerHeight - 220, L.bottom)); r.style.gridTemplateRows = two ? `minmax(0,1fr) ${L.bottom}px` : 'minmax(0,1fr)'; }
 }
 // Every region is patched on its own. Pages that load their data are swapped only when it is there, so nothing flashes.
@@ -102,7 +104,7 @@ export function render() {
     patch(win.firstChild, titlebar()); const s0 = document.getElementById('aside'); s0.className === aside.className ? patch(s0, aside) : s0.replaceWith(aside);
     if (right) { if (was) patch(was, right); else { cols.append(right); fade(right, 200); } } else was?.remove();
     if (soft && same) patch(old, main);
-    else if (same) { main.style.display = 'none'; document.body.append(main); settled().then(() => { main.style.display = ''; if (my === turnNo && old.isConnected) { const top = old.querySelector('.page')?.scrollTop; old.replaceWith(main); const p = main.querySelector('.page'); if (p && top) p.scrollTop = top; } else main.remove(); }); }
+    else if (same) { main.style.display = 'none'; document.body.append(main); settled().then(() => { main.style.display = ''; if (my === turnNo && old.isConnected) { const top = old.querySelector('.page')?.scrollTop; swap(old, main); const p = main.querySelector('.page'); if (p && top) p.scrollTop = top; } else main.remove(); }); }
     else { swap(old, main); fade(main, 180); }
   }
   shown = { view: v, chat: S.chat?.id }; size();
@@ -122,7 +124,7 @@ on('link', url => dialog('Open this link?', h('p.mono', { style: 'overflow-wrap:
 on('to-code', () => setMode('code')); on('mode', setMode); on('home', () => home()); on('sidebar', () => { L.sideOpen = !L.sideOpen; saveLayout(); render(); });
 on('open-chat', guardErr(id => openChat(id)));
 addEventListener('resize', () => { const c = document.querySelector('.cols'); c?.classList.add('still'); size(); requestAnimationFrame(() => c?.classList.remove('still')); }); addEventListener('online', bar); addEventListener('offline', bar);
-addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); home(); } });
+addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); document.getElementById('search')?.closest('.dlg').remove(); if (!document.querySelector('.dlg')) home(); } });
 S.chats.forEach(c => { c.extra = typeof c.extra === 'string' ? JSON.parse(c.extra || '{}') : c.extra; });
 await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio', 'jarvis'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
 let tabbed = 0; addEventListener('keydown', e => { if (e.key === 'Tab') tabbed = Date.now(); }, true);

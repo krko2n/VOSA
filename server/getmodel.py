@@ -1,6 +1,7 @@
 """Get a new model: from Hugging Face into AI\\Models\\LLM, checked against the published SHA-256 before it appears in the list."""
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -17,18 +18,28 @@ HUB = os.environ.get("VOSA_HUB") or "https://huggingface.co"
 TARGET = Path(os.environ.get("VOSA_MODELS_NEW") or MODELS_LLM)
 
 
+NO_NET = "Hugging Face cannot be reached. Is there a connection to the internet?"
+
+
 def install(app):
     jobs = app.downloads = {}
 
     async def tree(repo):
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s, s.get(f"{HUB}/api/models/{repo}/tree/main?recursive=true") as r:
-            if r.status != 200:
-                raise ValueError(f"There is no public model {repo} (answer {r.status}).")
-            return await r.json(content_type=None)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s, s.get(f"{HUB}/api/models/{repo}/tree/main?recursive=true") as r:
+                if r.status != 200:
+                    raise ValueError(f"There is no public model {repo} (answer {r.status}).")
+                return await r.json(content_type=None)
+        except (aiohttp.ClientError, OSError):
+            raise ValueError(NO_NET) from None
+
+    def free():
+        TARGET.mkdir(parents=True, exist_ok=True)  # a fresh VOSA has no Models folder yet
+        return shutil.disk_usage(TARGET).free
 
     async def look(req):
         t = req.query["repo"].strip()
-        m = re.search(r"(?:https?://[^/]+/)?([\w.\-]+/[\w.\-]+)", t)
+        m = re.search(r"(?:https?://[^/]+/|(?:www\.)?(?:huggingface\.co|hf\.co)/)?([\w.\-]+/[\w.\-]+)", t)
         if not m:
             raise ValueError("Write it as owner/name, or paste the page address from Hugging Face.")
         repo, files = m[1], {}
@@ -41,13 +52,15 @@ def install(app):
         out = [{"name": k, "size": sum(p["size"] for p in v), "parts": v} for k, v in files.items() if "mmproj" not in k.lower()]
         if not out:
             raise ValueError("This page has no GGUF file with a published SHA-256. VOSA only takes files it can check.")
-        return web.json_response({"repo": repo, "files": sorted(out, key=lambda f: f["size"]), "vision": files[vis[0]][0] if vis else None, "free": shutil.disk_usage(TARGET).free,
+        return web.json_response({"repo": repo, "files": sorted(out, key=lambda f: f["size"]), "vision": files[vis[0]][0] if vis else None, "free": free(),
                                   "ram": app.hw["ram_mb"] * 2**20, "vram": app.hw["vram_mb"] * 2**20})
 
     async def fetch(job):
         folder = TARGET / job["id"]
         part_dir = TARGET / f".{job['id']}.part"
         part_dir.mkdir(parents=True, exist_ok=True)
+        note = part_dir / "job.json"  # what is needed to go on after VOSA was closed
+        note.write_text(json.dumps({k: job[k] for k in ("repo", "parts", "size")}), "utf8")
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_read=90)) as s:
                 for p in job["parts"]:
@@ -75,33 +88,56 @@ def install(app):
                     if h.hexdigest() != p["sha256"]:
                         to.unlink()
                         raise ValueError(f"{Path(p['path']).name} does not match its published SHA-256, so it was deleted.")
+            note.unlink()
             part_dir.rename(folder)
             app.models.models = catalog.load()
             job["state"] = "done"
             app.emit("models", list(app.models.models.values()))
         except asyncio.CancelledError:
-            job.update(state="stopped", error="Stopped. Starting it again goes on from here.")
+            job.update(state="stopped", error="Stopped. Go on continues from here.")
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            job.update(state="failed", error="The connection broke off. Go on continues from here.")
         except Exception as e:
             job.update(state="failed", error=str(e) or type(e).__name__)
-            if part_dir.exists() and not any(part_dir.iterdir()):
-                part_dir.rmdir()
+            if part_dir.exists() and not any(x != note for x in part_dir.iterdir()):
+                shutil.rmtree(part_dir, ignore_errors=True)
         app.emit("download", shown(job))
 
     def shown(j):
         return {k: j[k] for k in ("id", "repo", "size", "done", "state", "error")}
 
+    for p in TARGET.glob(".*.part/job.json"):  # begun and not finished when VOSA was closed
+        try:
+            j, name = json.loads(p.read_text("utf8")), p.parent.name[1:-5]
+            jobs[name] = {"id": name, "repo": j["repo"], "parts": j["parts"], "size": j["size"], "done": sum(x.stat().st_size for x in p.parent.iterdir() if x != p), "state": "stopped", "error": "Not finished yet.", "told": 0}
+        except (OSError, ValueError, KeyError):
+            continue
+
     async def post(req):
         d = await req.json()
-        if d["do"] == "stop":
-            jobs[d["id"]]["task"].cancel()
-            return web.json_response({})
+        if d["do"] in ("stop", "again", "drop"):
+            j = jobs.get(d["id"])
+            if not j:
+                raise ValueError("This download is not there any more.")
+            if d["do"] != "again":
+                if t := j.get("task"):
+                    t.cancel()
+                    await asyncio.wait([t])
+                if d["do"] == "drop" and j["state"] != "done":
+                    await asyncio.to_thread(shutil.rmtree, TARGET / f".{j['id']}.part", True)
+                    jobs.pop(j["id"], None)
+                    app.emit("download", {**shown(j), "state": "gone"})
+                return web.json_response({})
+            d = {"repo": j["repo"], "name": j["id"] + ".gguf", "parts": j["parts"]}
         name = re.sub(r"[^\w.\-]", "-", Path(d["name"]).stem)
+        have = {Path(p["path"]).name for p in d["parts"]}
+        name = next((Path(k[1]).parent.name for k in catalog.KNOWN.values() if Path(k[1]).name in have), name)  # one that VOSA knows gets its place, and with it its name and its job in Auto
         size = sum(p["size"] for p in d["parts"])
         if (TARGET / name).exists():
             raise ValueError(f"{name} is already on this SSD.")
         if name in jobs and jobs[name]["state"] == "running":
             raise ValueError("This model is already on its way.")
-        if size + 2 * 2**30 > shutil.disk_usage(TARGET).free:
+        if size + 2 * 2**30 > free():
             raise ValueError("There is not enough free space on the SSD.")
         if any(not re.fullmatch(r"[0-9a-f]{64}", p.get("sha256") or "") or ".." in p["path"] for p in d["parts"]):
             raise ValueError("Every file needs its published SHA-256.")

@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 from harness import ROOT, SLOT, check
 
 PORT = 11790 + SLOT
+MODELS = ROOT.parent / "Models" / "LLM"
 T = ROOT / "temp" / f"updates{SLOT or ''}"
 DIRS = ("llama-cuda13", "llama-cuda12", "llama-vulkan", "llama-cpu", "cudart13", "cudart12")
 NAMES = {"llama-cuda13": "llama-b{}-bin-win-cuda-13.5-x64.zip", "llama-cuda12": "llama-b{}-bin-win-cuda-12.4-x64.zip", "llama-vulkan": "llama-b{}-bin-win-vulkan-x64.zip", "llama-cpu": "llama-b{}-bin-win-cpu-x64.zip",
@@ -173,7 +175,6 @@ async def test_updates(v):
     (old / "version.json").write_text('{"build": 99}')
     await asyncio.sleep(2.5)
     check(old.exists() and (await v.get("updates"))["old"] == 99 and not rest.exists(), "the old engine stays on the first day, the leftover goes")
-    import os
     os.utime(old / "version.json", (time.time() - 90000,) * 2)
     await asyncio.sleep(2.5)
     check(not old.exists() and (await v.get("updates"))["old"] is None, "after a day it is deleted")
@@ -203,14 +204,31 @@ async def test_updates(v):
     r = await ended()
     check(r["done"] == ["Shiny-9B"] and any(m["id"] == "shiny-9b-ud-q4_k_xl" for m in (await v.get("state"))["models"]), f"{r}")
     check(not (await v.post("updates", do="look"))["found"], "a model that is here is suggested")
+    # closed while a new version was being tested: the one before is back at the next start
+    await v.post("updates", do="seen")
+    tiny, was = T / "models/tiny/tiny.gguf", (T / "models/tiny/tiny.gguf").read_bytes()
     n = looks()
     await v.post("updates", do="auto", on=False)
+    await v.post("settings", **{"updates.undo": [[os.path.relpath(tiny, MODELS), os.path.relpath(tiny, MODELS) + ".old"]]})
+    await v.stop()
+    tiny.rename(tiny.with_name("tiny.gguf.old"))
+    tiny.write_bytes(was + b"untested")
+    await v.start(fresh=False)
+    p = v.page
+    check(tiny.read_bytes() == was and [x.name for x in tiny.parent.iterdir()] == ["tiny.gguf"] and "closed" in (await v.get("updates"))["result"]["bad"][0], "an update that was cut off is taken back")
+    (T / "bins/.old/llama-cpu").mkdir(parents=True)
+    (T / "bins/.old/llama-cpu/build.txt").write_text("77")
+    await v.post("settings", **{"updates.undo": "engine"})
+    await v.restart()
+    p = v.page
+    check(number("llama-cpu") == "77" and not (T / "bins/.old").exists() and (await v.get("settings"))["updates.undo"] is None, "and so is a new engine")
+    await v.post("updates", do="seen")
     s = (await v.get("settings"))["updates"]
     await v.post("settings", updates={**s, "last": 0})
     await asyncio.sleep(3)
     check(looks() == n, "it looks although that is switched off")
     told = {k: x for _, h in HITS for k, x in h.items() if k not in ("Host", "Accept", "Accept-Encoding", "Range")}
-    check(told == {"User-Agent": "update-check"} and all(h[0].startswith(("/repos/ggml-org/llama.cpp/releases", "/api/models?author=unsloth", "/api/models/test/tiny/tree", "/api/models/unsloth/Shiny-9B-GGUF/tree", "/dl/", "/test/tiny/", "/unsloth/Shiny-9B-GGUF/")) for h in HITS), f"what goes out: {told} {sorted({h[0] for h in HITS})}")
+    check(told == {"User-Agent": "update-check"} and all(h[0].startswith(("/repos/ggml-org/llama.cpp/releases", "/repos/krko2n/VOSA/contents/server/global-prompt.md", "/api/models?author=unsloth", "/api/models/test/tiny/tree", "/api/models/unsloth/Shiny-9B-GGUF/tree", "/dl/", "/test/tiny/", "/unsloth/Shiny-9B-GGUF/")) for h in HITS), f"what goes out: {told} {sorted({h[0] for h in HITS})}")
     await v.home()
     return "looked by itself once, card above the name; put off, planned, waited for a free PC; a bad build and a wrong file were taken back; a good one stayed, going back works; a corrected model replaced; a new model suggested and added"
 

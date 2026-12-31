@@ -63,7 +63,13 @@ class DB:
     # settings
     def get(self, key, default=None):
         r = self.one("select value from settings where key=?", key)
-        return json.loads(r["value"]) if r else default
+        try:
+            return json.loads(r["value"]) if r else default
+        except (TypeError, ValueError):  # one damaged value must not keep VOSA closed
+            return default
+
+    def settings(self):
+        return {r["key"]: self.get(r["key"]) for r in self.q("select key from settings")}
 
     def set(self, key, value):
         self.x("insert or replace into settings values(?,?)", key, json.dumps(value))

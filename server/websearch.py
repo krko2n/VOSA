@@ -156,12 +156,14 @@ def install(app):
 
     async def test(req):
         d = await req.json()
-        old = app.db.get("searxng")
-        app.db.set("searxng", d["url"].strip())
+        old, url = app.db.get("searxng"), d["url"].strip()
+        if url and "://" not in url:  # written the way people write it: 192.168.1.5:8080
+            url = "http://" + url
+        app.db.set("searxng", url)
         try:
-            return web.json_response({"found": len(await s.find("test"))})
+            return web.json_response({"found": len(await s.find("test")), "url": url})
         except Unreachable as e:
-            return web.json_response({"error": str(e)})
+            return web.json_response({"error": str(e), "url": url})
         finally:
             if d.get("only_test"):
                 app.db.set("searxng", old)

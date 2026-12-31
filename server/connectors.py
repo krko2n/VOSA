@@ -215,13 +215,20 @@ class Connectors:
         if d["do"] == "forget":
             self.vault.put(s, None)
         elif d["do"] == "token":
+            if not d["token"].strip():
+                raise ValueError("Paste the token first.")
             self.vault.put(s, {"token": d["token"].strip()})
-            try:  # a wrong token is not kept
+            try:  # a wrong token is not kept, and neither is one that could not be tried
                 await self.call(s, "GET", url(s, "/users/@me" if s == "discord" else "/user"))
             except ValueError:
                 self.vault.put(s, None)
                 raise ValueError(f"{SERVICES[s][0]} does not accept this token.") from None
+            except (aiohttp.ClientError, OSError):
+                self.vault.put(s, None)
+                raise ValueError(f"{SERVICES[s][0]} cannot be reached, so the token was not tried or kept. Is there a connection to the internet?") from None
         elif d["do"] == "login":  # sign-in happens in his normal browser, VOSA only gets the token back
+            if not d["client"].strip():
+                raise ValueError("Paste the client ID first.")
             state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
             back = f"http://127.0.0.1:{self.app.port}/oauth"
             self.logins[state] = {"service": s, "verifier": verifier, "client": d["client"].strip(), "secret": (d.get("secret") or "").strip(), "back": back, "t": time.time()}

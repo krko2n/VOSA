@@ -109,11 +109,16 @@ export function opt(ic, label, small, props = {}) {
     h('div', {}, label, tag && h('span.tag2', {}, tag), small && h('small', {}, small)), sel && h('span.tick', {}, icon('check', 'sm')));
 }
 export function dialog(title, body, acts) {
-  let busy = false; const run = guardErr(async a => { if (busy) return; busy = true; try { if (await a.run() !== false) d.remove(); } finally { busy = false; } });  // a double click does it once
-  const d = h('div.dlg', { role: 'dialog', 'aria-label': title, onkeydown: e => { if (e.key === 'Enter' && acts.length && e.target.tagName === 'INPUT' && !/checkbox|radio|range/.test(e.target.type) && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); run(acts.at(-1)); } } }, h('div', {}, h('h3', {}, title), body,
+  let busy = false; const was = document.activeElement, run = guardErr(async a => { if (busy) return; busy = true; try { if (await a.run() !== false) d.remove(); } finally { busy = false; } });  // busy: a double click must not make two projects, or use up two tries of a password
+  const d = h('div.dlg', { role: 'dialog', 'aria-modal': 'true', 'aria-label': title, onkeydown: e => { if (e.key === 'Enter' && acts.length && e.target.tagName === 'INPUT' && !/checkbox|radio|range/.test(e.target.type) && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); run(acts.at(-1)); } } }, h('div', {}, h('h3', {}, title), body,
     h('div.acts', {}, h('button.btn', { onclick: () => d.remove() }, 'Cancel'), acts.map(a => h('button.btn', { class: a.cls || 'primary', onclick: () => run(a) }, a.label)))));
+  d.remove = () => { Element.prototype.remove.call(d); if (was?.isConnected && document.activeElement === document.body) was.focus(); };  // the keyboard goes on where it was
   document.getElementById('float').append(d);
   d.querySelector('input,textarea,button')?.focus();
   return d;
 }
-addEventListener('keydown', e => { if (e.key === 'Escape') { if (document.querySelector('#float .pop')) closePop(); else document.querySelector('.dlg')?.remove(); } });
+addEventListener('keydown', e => {
+  const d = [...document.querySelectorAll('.dlg')].at(-1);  // the one in front
+  if (e.key === 'Escape') { if (document.querySelector('#float .pop')) closePop(); else d?.remove(); }
+  if (e.key === 'Tab' && d) { const l = [...d.querySelectorAll('button, input, select, textarea, summary, a[href]')].filter(x => !x.disabled && x.offsetParent), at = l.indexOf(document.activeElement); if (l.length && (at < 0 || at === (e.shiftKey ? 0 : l.length - 1))) { e.preventDefault(); l.at(e.shiftKey ? -1 : 0).focus(); } }  // Tab stays in the dialog, not in the page behind it
+});

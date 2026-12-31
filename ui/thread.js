@@ -190,7 +190,7 @@ export const setChat = guardErr(async f => {
 const cur = () => S.view === 'chat' && S.chat ? S.chat : { ...S.draft, mode: S.mode, extra: {} };
 function pickers() {
   const c = cur(), auto = !c.model || c.model === 'auto', last = [...S.msgs].reverse().find(m => m.meta?.model), id = auto ? (S.view === 'chat' && last?.meta.model) || S.auto[S.mode] : c.model;
-  const p = PERMS.find(x => x[0] === permOf(c)), used = c.extra?.used || 0, size = c.ctx || c.extra?.ctx_now || S.ctx, pc = Math.round(100 * used / size);
+  const p = PERMS.find(x => x[0] === permOf(c)), used = c.extra?.used || 0, size = c.ctx || c.extra?.ctx_now || S.ctxFor?.[c.model] || S.ctx, pc = Math.round(100 * used / size);
   const short = (model(id)?.name || id || 'no model yet').replace(/ (80B|119B|320B)?(-A3B)?$/, '').replace('35B-A3B', '35B');
   const folder = c.folder || S.output + '\\';
   return [h('button.pick', { id: 'pick-model', onclick: e => modelMenu(e.currentTarget, c, auto, id) }, auto && 'Auto ', h('b', {}, short), c.thinking && c.thinking !== 'low' ? ', thinking ' + c.thinking : '', icon('down', 'xs')),
@@ -216,8 +216,9 @@ function permMenu(a, c) {
 const ctxMenu = guardErr(async (a, c, id, size) => { const lim = await get('limits', { model: id }); pop(a, ctxSlider(id, lim, size, v => setChat({ ctx: v }), c), 380); });
 export function ctxSlider(id, lim, size, set, c) {
   const lo = 12, hi = Math.log2(lim.train), pos = v => (Math.log2(v) - lo) / (hi - lo) * 100, val = p => { const v = Math.round(2 ** (lo + (hi - lo) * p / 100) / 1024) * 1024; return Math.min(v, lim.train); };
-  const out = h('b', {}, K(size)), zone = h('span.t3'), say = v => { out.textContent = K(v); zone.textContent = v <= lim.fast ? 'fast, in graphics memory' : v <= lim.max ? 'slower, uses RAM' : 'does not fit on this PC'; r.style.setProperty('--v', pos(v) + '%'); };
-  const r = h('input', { type: 'range', id: 'ctx-range', min: 0, max: 100, step: .1, value: pos(size), 'aria-label': 'Context size', oninput: () => say(val(+r.value)), onchange: () => { const v = Math.min(val(+r.value), lim.max); r.value = pos(v); say(v); set(v); } });
+  const out = h('b', {}, K(size)), zone = h('span.t3'), say = v => { out.textContent = K(v); zone.textContent = v <= lim.fast ? 'fast, in graphics memory' : v <= lim.max ? 'slower, uses RAM' : 'does not fit on this PC'; r.style.setProperty('--v', pos(v) + '%'); r.setAttribute('aria-valuetext', `${out.textContent}, ${zone.textContent}`); };
+  const r = h('input', { type: 'range', id: 'ctx-range', min: 0, max: 100, step: .1, value: pos(size), 'aria-label': 'Context size', oninput: () => say(val(+r.value)), onchange: () => { const v = Math.min(val(+r.value), lim.max); r.value = pos(v); say(v); set(v); },
+    onkeydown: e => { const k = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (!k) return; e.preventDefault(); const now = val(+r.value), v = Math.max(4096, Math.min(now + k * Math.max(1024, 2 ** Math.floor(Math.log2(now) - 3)), lim.max)); r.value = pos(v); say(v); set(v); } });  // a tenth of a percent is less than the 1K it is rounded to: with the arrow keys it never moved
   say(size);
   return h('div', { style: 'padding:8px 10px' }, h('div', { style: 'display:flex;gap:8px;font-size:14.5px;margin-bottom:8px' }, 'Context', out, zone), r,
     h('div.zones', {}, h('i', { style: `width:${pos(lim.fast)}%` }), h('i', { style: `width:${pos(lim.max) - pos(lim.fast)}%` }), h('i', { style: 'flex:1' })),
