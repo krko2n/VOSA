@@ -122,6 +122,7 @@ async def test_connectors(v):
     await ready(v)
     p = v.page
     await v.shot("connectors")
+    check("not accept" in (await v.post("connect", do="token", service="github", token="wrong")).get("error", "") and "github" in (await v.get("vault"))["services"], "a wrong token leaves the good one alone")
     raw = b"".join(f.read_bytes() for f in DATA.rglob("*") if f.is_file())
     check(SECRET.encode() not in raw and b"client-secret-1" not in raw and PW.encode() not in raw, "no token, secret or password is readable on the SSD")
     c = await new(v, perm="yolo", title="connectors")
