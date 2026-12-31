@@ -554,7 +554,6 @@ class Agent:
         budget = craft.ponder(level, pace, chat["mode"] == "code")
         wish = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
         wish = wish if isinstance(wish, str) else " ".join(p.get("text", "") for p in wish)
-        talk = False  # only words from now on. The tools stay in the request: without them its start differs, and the model would read the whole chat again
         most, base, kept = night.STEPS if turn.night else CODE_STEPS if chat["mode"] == "code" and not sub else MAX_STEPS, len(msgs), len(turn.llm)
         for _ in range(most):
             if turn.steers and not sub:
@@ -603,7 +602,7 @@ class Agent:
             if script is None:
                 room = craft.looks(budget, level, spent, turn.work.changes > seen) if early else budget  # the last look over the work has its own limit
                 turn.job = asyncio.ensure_future(self._ask(chat, turn, (mid, size), msgs, schemas, on_delta, cur, level=level, thinking_budget_tokens=room if room > 0 else None,
-                                                           chat_template_kwargs={"enable_thinking": budget != 0}, prose=chat["mode"] != "code", tool_choice="none" if talk and schemas else None, **extra))
+                                                           chat_template_kwargs={"enable_thinking": budget != 0}, prose=chat["mode"] != "code", **extra))
                 try:
                     r = await turn.job
                 except asyncio.CancelledError:
@@ -614,14 +613,6 @@ class Agent:
                 finally:
                     turn.job = None
             used = r["used"]
-            if talk and (r["calls"] or "<tool_call>" in r["text"]):  # it asks for a tool all the same
-                r["calls"], r["text"] = [], r["text"].split("<tool_call>")[0].rstrip()
-                if cur["b"]:
-                    cur["b"]["text"] = r["text"]
-                    turn.push(cur["b"])
-                if not r["text"] and schemas:  # no word at all: then really without tools
-                    schemas = []
-                    continue
             if "</think>" in r["text"]:  # some models close their thinking late: what stands before the mark was still thinking
                 r["text"] = r["text"].split("</think>")[-1].strip() or r["text"].replace("</think>", "").strip()
                 if cur["b"]:
@@ -683,7 +674,7 @@ class Agent:
                     turn.add(**{k: v for k, v in early.items() if k != "id"})
                 return used
             if script is None and r["calls"] and all(done_before.get((c["name"], c["arguments"]), 0) >= 3 for c in r["calls"]):
-                talk = True  # it goes in circles: the next step has to be an answer
+                schemas = []  # it goes in circles: the next step has to be an answer. Not with tool_choice "none": llama-server then writes a sentence into the last question, so the job is read again all the same
             for c in r["calls"]:
                 same = (c["name"], c["arguments"])
                 done_before[same] = done_before.get(same, 0) + 1
@@ -700,7 +691,7 @@ class Agent:
                         wrote[args.get("path")] = wrote.get(args.get("path"), 0) + 1
                         if chat["mode"] == "chat" and max(wrote.values()) >= 4 or len(wrote) >= 8 and chat["mode"] == "chat":  # nobody asked for a project here
                             result += "\nThat is enough writing. Answer the user now in words."
-                            talk = True
+                            schemas = []
                 except (json.JSONDecodeError, KeyError, TypeError) as e:
                     result = f"Wrong arguments: {type(e).__name__}: {e}. {c['name']} takes {', '.join((shapes.get(c['name'], {}).get('parameters') or {}).get('properties') or ['nothing'])}."
                     turn.add(type="step", icon="hand", text=f"`{c['name']}` was called wrongly", detail=result, status="failed")
@@ -934,16 +925,17 @@ class Agent:
             self.db.x("insert into changes values(?,?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat["id"], path, before, after,
                       time.time(), "open", turn.mid)
 
-    def _photo(self, folder):
-        """The files of the folder as they are before a command: (their signs, their bytes)."""
+    def _photo(self, folder, early=False):
+        """The files of the folder as they are before a command: (their signs, their bytes). early: only to have them in memory, so not when they do not fit there."""
         now = folders.scan(folder, SKIP_DIRS)
-        raw = folders.contents(folder, {p: s for p, s in (now or {}).items() if s[1] < 400_000})
+        small = {p: s for p, s in (now or {}).items() if s[1] < 400_000}
+        raw = {} if early and sum(s[1] for s in small.values()) > folders.ROOM else folders.contents(folder, small)
         folders.forget(folder, now or {})
         return now, raw
 
     async def _early(self, cid, folder):
         """At the start of a job in Code, while the model loads and reads: what its first command would wait for. If something goes wrong here, the command says so itself."""
-        for part in (self.sandbox.ready(), asyncio.to_thread(self._photo, folder)) if folder else (self.sandbox.ready(),):
+        for part in (self.sandbox.ready(), asyncio.to_thread(self._photo, folder, True)) if folder else (self.sandbox.ready(),):
             with contextlib.suppress(Exception):
                 await part
 
@@ -1047,7 +1039,7 @@ class Agent:
         if after is None:
             return False
         for p in set(before) | set(after):
-            if before.get(p) == after.get(p):
+            if (before.get(p) or ())[:2] == (after.get(p) or ())[:2]:  # time and size
                 continue
             if p not in before:
                 turn.work.made.add(p)

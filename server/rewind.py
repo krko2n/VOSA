@@ -79,7 +79,7 @@ class Rewind:
 
     async def restore(self, chat, want, keep=False):
         done, failed, undo = [], [], []
-        for p, (before, kept) in want.items():
+        for p, (before, kept) in sorted(want.items(), key=lambda x: x[1][0] is not None or not x[1][1]):  # what has to go goes first: after a rename from a.txt to A.txt both names are the same file on Windows, and it was gone
             now = Path(p).read_bytes() if os.path.isfile(p) else None
             if not kept or now is not None and len(now) > BIG:
                 failed.append(p)

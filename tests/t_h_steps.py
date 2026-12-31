@@ -21,6 +21,9 @@ async def test_diff_pieces(v):
             b[i:i + R.randrange(3)] = [f"l{R.randrange(k)}" for _ in range(R.randrange(3))]
         old, new = "".join(x + "\n" for x in a), "".join(x + "\n" for x in b)
         add, rem = diffs.counts(old, new)
+        seen = diffs.hunks(old, new)  # after the counts, as the review asks for them
+        diffs._seen.clear()
+        check(seen == diffs.hunks(old, new), f"{n}: counted before, a change shows other lines around it")
         check(len(a) + add - rem == len(b), f"{n}: +{add} -{rem} for {len(a)} and {len(b)} lines")
         for _ in range(60):
             left = diffs.hunks(old, new)
@@ -94,6 +97,42 @@ async def test_search_sees(v):
     return "changes, deleted files and other letters are seen; secrets are left out"
 
 
+async def test_other_file_same_time(v):
+    """A file replaced by another one with the same size and time, as unpacking does it: search sees it, and going back brings back the right bytes."""
+    import folders
+    d = OUT / "sametime"
+    d.mkdir(parents=True, exist_ok=True)
+    for name, text in (("a.txt", "one"), ("b", "two")):
+        (d / name).write_text(text, "utf8")
+        os.utime(d / name, (1_500_000_000,) * 2)
+    look = lambda: folders.contents(str(d), folders.scan(str(d), set()))[str(d / "a.txt")]
+    check(look() == b"one", "the first file")
+    os.replace(d / "b", d / "a.txt")
+    check(look() == b"two", "the old bytes were taken from memory")
+    return "the new file was read"
+
+
+async def test_case_rename(v):
+    """A command that only changes a.txt to A.txt: on Windows both are the same file, and going back must not lose it."""
+    d = OUT / "letters"
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(6):
+        for f in d.iterdir():
+            f.unlink()
+        (d / "name.txt").write_text("one\n", "utf8")
+        c = (await v.post("chat", mode="code", folder=str(d), perm="yolo"))["id"]
+        await v.post("test_script", chat=c, calls=[{"name": "run_command", "arguments": {"command": "python -c \"import os; os.rename('name.txt','x'); os.rename('x','NAME.txt')\""}}])
+        await v.post("send", chat=c, text="go")
+        for _ in range(300):
+            await asyncio.sleep(0.1)
+            if (await v.get(f"chat?id={c}"))["state"] == "done":
+                break
+        check(os.listdir(d) == ["NAME.txt"], f"after the command: {os.listdir(d)}")
+        await v.post("rewind", chat=c, seq=1, do="files")
+        check(os.listdir(d) == ["name.txt"] and (d / "name.txt").read_text("utf8") == "one\n", f"{i}: after going back: {os.listdir(d)}")
+    return "six times the file came back under its old name"
+
+
 async def test_stop_command(v):
     """Stop in the middle of a command: the files it had written by then can be taken back."""
     d = OUT / "halfway"
@@ -116,4 +155,14 @@ async def test_stop_command(v):
     check(got == ["a.txt", "b.txt"], f"in the review: {got}")
     await v.post("rewind", chat=c, seq=1, do="files")
     check((d / "a.txt").read_text("utf8") == "one\n" and not (d / "b.txt").exists(), "the files were not taken back")
-    return "both files are in the review and were taken back"
+    await v.post("test_script", chat=c, calls=[{"name": "run_command", "arguments": {"command": "python -c \"[open(f'n{i}.txt','w').write('new') for i in range(900)]; open('c.txt','w').write('new'); import time; time.sleep(30)\""}}])
+    await v.post("send", chat=c, text="go")
+    for _ in range(300):
+        await asyncio.sleep(0.1)
+        if (d / "c.txt").exists():
+            break
+    await asyncio.sleep(0.3)
+    await v.post("delete_chat", id=c)
+    await asyncio.sleep(1)
+    check(await v.get(f"changes?chat={c}") == [], "something of the deleted chat stays")
+    return "both files are in the review and were taken back; a chat deleted in the middle leaves nothing"
