@@ -210,7 +210,8 @@ class App:
 
     async def preload(self):
         """Load the everyday model while the user is still reading the home screen; the first words then come without the load."""
-        await asyncio.gather(asyncio.sleep(1.5), self.sure)
+        await asyncio.sleep(1.5)
+        await asyncio.wait([self.sure])  # not gather: Load and Unload end this preparation, and the trial of the engine would end with it
         if getattr(self, "plug", None):  # the tools of the plugins belong to the instructions: read without them, they would be read again at the first question
             await asyncio.wait({self.plug}, timeout=10)
         mid = next((m for m in ((catalog.here(self.models.models, "qwen4-35b"), catalog.here(self.models.models, "ornith-9b")) if self.hw["ram_mb"] >= 24000 and not self.jarvis.cfg()["on"] else (catalog.here(self.models.models, "ornith-9b"),)) if m in self.models.models), None)
@@ -703,6 +704,7 @@ class App:
 
     async def idle(self):
         """The lock of the model, for a model that is loaded or unloaded by hand: under an answer that would end the answer."""
+        await asyncio.wait([self.sure])  # right after the start it tries the engine and has the lock; the size of the memory depends on what it finds
         if (early := getattr(self, "early", None)) and not early.done():  # only the preparation after the start: the user's wish comes first
             early.cancel()
             await asyncio.wait({early})
@@ -712,7 +714,6 @@ class App:
 
     async def post_load(self, req):
         d = await req.json()
-        await asyncio.wait([self.sure])  # the size of the memory depends on the card
         if d["model"] not in self.models.models:
             raise ValueError("That model is not on this SSD.")
         async with await self.idle():

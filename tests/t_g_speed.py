@@ -659,3 +659,110 @@ async def test_stays_open(v):
     finally:
         await v.post("delete_chat", id=c)
     return "open until it is closed by hand"
+
+
+async def test_too_long_grows(v):
+    """A question that does not fit is asked again with more room, after what the chat had read was saved."""
+    import agent
+    from db import DB
+    from models import TooLong
+    db, asked = DB(DATA / "speed-long.db"), []
+
+    class Models:
+        models = {"m": {"name": "M"}}
+        slots = {"main": type("S", (), {"model": "m", "ctx": 8192})()}
+        limits = lambda s, m: {"fast": 32768, "max": 65536}
+
+        async def ensure(self, m, ctx):
+            asked.append(ctx)
+            self.slots["main"].ctx = ctx
+
+        async def chat(self, slot, msgs, tools, on_delta, **k):
+            if self.slots["main"].ctx < 20000:
+                raise TooLong(20000)
+            return {"text": "Read.", "think": "", "calls": [], "used": 20000, "timings": {}, "finish": "stop"}
+    try:
+        a = agent.Agent(db, Models(), None, lambda *x: None)
+        a.pulse = type("P", (), {"beats": {}, "phase": lambda s, *x, **k: None})()
+        chat = db.new_chat(mode="chat", ctx=8192)
+        turn = agent.Turn(a, chat, db.add_message(chat["id"], "assistant"))
+        await a.loop(chat, turn, [{"role": "system", "content": "s"}, {"role": "user", "content": "long"}], [], 8192)
+        if turn.late:
+            turn.late.cancel()
+        check(asked == [32768] and db.chat(chat["id"])["ctx"] == 32768 and [b.get("kind") for b in turn.blocks if b["type"] == "step"] == ["grow"], f"loaded with {asked}: {turn.blocks}")
+    finally:
+        db.c.close()
+    return "asked again with 32K"
+
+
+async def test_stop_pressed_twice(v):
+    """The second Stop does not cut off what the first one waits for, and the engine ends also when its folder for saved states is gone."""
+    import threading
+
+    import agent
+    import models
+    go, done = threading.Event(), []
+
+    async def job():
+        await agent.whole(lambda: (go.wait(5), done.append(1)))
+        done.append("not stopped")
+    t = asyncio.create_task(job())
+    for _ in range(3):
+        await asyncio.sleep(0.05)
+        t.cancel()
+    await asyncio.sleep(0.05)
+    check(not t.done(), "it did not wait for the end")
+    go.set()
+    await asyncio.wait({t})
+    check(t.cancelled() and done == [1], f"after three times Stop: {done}")
+    async with Engine() as e:
+        await e.ask("aaa", "one")
+        ended, was = [], models.SAVED
+        e.s.proc = type("Proc", (), {"poll": lambda s: None, "kill": lambda s: ended.append(1), "wait": lambda s: None})()
+        try:
+            models.SAVED = was / "not-there"
+            await e.m.unload("main")
+        finally:
+            models.SAVED = was
+        check(ended and e.s.state == "empty", f"the engine still runs: {e.s.state}")
+    return "waited to the end, then stopped"
+
+
+async def test_start_trial_stays(v):
+    """Unload right after the start ends the preparation of the first model, not the trial of the engine, and does not say that the model is at work."""
+    import app
+    a, go, left = app.App.__new__(app.App), asyncio.Event(), []
+    a.agent = type("A", (), {"gpu": asyncio.Lock()})()
+
+    async def trial():
+        async with a.agent.gpu:
+            await go.wait()
+            left.append("done")
+    a.sure, a.preload = asyncio.create_task(trial()), app.App.preload.__get__(a)
+    a.plug = asyncio.create_task(asyncio.sleep(9))  # so that the preparation comes no further than this
+    a.early = asyncio.create_task(a.preload())
+    await asyncio.sleep(1.7)  # it waits for the trial now
+    t = asyncio.create_task(a.idle())
+    await asyncio.sleep(0.1)
+    check(not a.sure.done() and not t.done(), "the trial was ended")
+    go.set()
+    check(await t is a.agent.gpu and left == ["done"] and a.early.cancelled(), f"{left}")
+    a.plug.cancel()
+    return "the trial ran to its end"
+
+
+async def test_answer_again_moves(v):
+    """"Answer again" of an empty answer stands only at the last one, also when the older answers are not drawn anew."""
+    seen = await v.page.evaluate("""async () => {
+        const { S } = await import('/ui/core.js'), { thread } = await import('/ui/thread.js'), was = [S.msgs, S.live, S.jump, S.view], host = document.createElement('div');
+        const m = (id, seq, role, text) => ({ id, seq, role, text, meta: {}, blocks: text ? [] : [{ id: 'b' + id, type: 'note', text: 'Stopped.' }] });
+        try {
+            document.getElementById('thread')?.removeAttribute('id'); document.getElementById('scroll')?.removeAttribute('id'); document.body.append(host); S.live = null;
+            const { patch } = await import('/ui/smooth.js'), count = () => host.querySelectorAll('[data-id="t-a"] [aria-label="Answer again"]').length, a = m('t-a', 2, 'assistant', '');
+            S.msgs = [m('t-q', 1, 'user', 'one'), a]; S.jump = true; host.append(thread()[0]); const n = [count()];
+            S.msgs = [...S.msgs, m('t-r', 3, 'user', 'two')]; S.jump = false; patch(host.firstChild, thread()[0]); n.push(count());
+            S.msgs = S.msgs.slice(0, 2); patch(host.firstChild, thread()[0]); n.push(count()); return n;
+        } finally { host.remove(); [S.msgs, S.live, S.jump, S.view] = was; const c = await import('/ui/core.js'); c.fire('render'); }
+    }""")
+    check(seen == [1, 0, 1], f"last, not last, last again: {seen}")
+    return "only at the last one"

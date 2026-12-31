@@ -188,7 +188,7 @@ class Rewind:
         """Take back the last going back, or the last Reject. A file that was changed since stays as it is."""
         done, failed, changed = [], [], []
         end = self.db.one("select id from messages where chat=? and role='assistant' order by seq desc", chat["id"])
-        for u in self.db.q("select rowid, * from undos where chat=? and kind=?", chat["id"], kind):
+        for u in self.db.q("select rowid, * from undos where chat=? and kind=? order by was is not null, rowid", chat["id"], kind):  # what has to go goes first, as in restore()
             p = u["path"]
             try:
                 now = Path(p).read_bytes() if os.path.isfile(p) else None

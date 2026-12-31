@@ -348,7 +348,7 @@ class Agent:
         """Before a chat is deleted: its answer has really ended, and the servers it started end too, because nobody could end them later."""
         await self.stop(chat_id)
         if t := self.tasks.get(chat_id):
-            await asyncio.wait({t}, timeout=10)
+            await asyncio.wait({t}, timeout=20)  # what a command has changed is written down first; after the deletion it would stay for ever
         if t := self.ends.pop(chat_id, None):
             t.cancel()
         self.turns.pop(chat_id, None)
@@ -728,7 +728,7 @@ class Agent:
                 except TooLong as e:  # a long paste or big files: the same question again with more room, as far as this PC goes
                     top = self.models.limits(mid)
                     more = min(-(-int(e.need * 1.25) // 16384) * 16384, top["max"] // 1024 * 1024)
-                    if more <= max(ctx, e.need) or await self.grow(chat, turn, mid, ctx, more, msgs[0]["content"], schemas) != more:
+                    if more <= max(ctx, e.need) or await self.grow(chat, turn, mid, ctx, more) != more:
                         raise RuntimeError(f"This is too long for {self.models.models[mid]['name']}: about {-(-e.need // 1024)}K are needed, and {max(ctx, top['max']) // 1024}K fit on this PC. "
                                            "Press Context under the message box to compact the older messages, or send a shorter text or fewer files.") from e
                     ctx = size = more
@@ -1089,11 +1089,8 @@ class Agent:
         op, args = ("delete", {"path": str(path)}) if kind == "delete" else ("write", {"path": str(path), "hex": readers.alike(raw, after).hex()})
         if kind != "delete":  # with the line ends it really has now, else Reject would take it for changed by somebody else
             after = readers.of_bytes("", bytes.fromhex(args["hex"]))
-        t, stopped = asyncio.ensure_future(self.sandbox.outside_once(op, "allowed by the user", **args) if outside else self.sandbox.call(op, **args)), None
-        try:
-            r = await asyncio.shield(t)
-        except asyncio.CancelledError as e:  # Stop, while a big folder is being deleted: it cannot be held up any more, so it is written down before the answer ends
-            r, stopped = await t, e
+        # Stop, while a big folder is being deleted: it cannot be held up any more, so it is written down before the answer ends
+        r, stopped = await to_end(self.sandbox.outside_once(op, "allowed by the user", **args) if outside else self.sandbox.call(op, **args))
         for p, text in inner.items():
             if not os.path.exists(p):  # also when Windows stopped in the middle, because a program had one of the files open
                 self.track(chat, turn, p, text, None)
@@ -1229,12 +1226,7 @@ class Agent:
 
     async def _whole(self, f, *a):
         """Work in a thread that comes to its end also when the answer is stopped meanwhile."""
-        t = asyncio.ensure_future(asyncio.to_thread(f, *a))
-        try:
-            return await asyncio.shield(t)
-        except asyncio.CancelledError:
-            await t
-            raise
+        return await whole(f, *a)
 
     async def recovered(self):
         """recover() has done its work. Nobody changes files or goes back before: it would take that for the work of the command."""
@@ -1465,6 +1457,27 @@ class Agent:
         self.models.void(chat_id)
         self.emit("chat", self.db.chat(chat_id))
         return used
+
+
+async def whole(f, *a):
+    """f in a thread, always to its end: Stop comes through only after it, so that nobody goes back while changes are still being written down."""
+    out, stopped = await to_end(asyncio.to_thread(f, *a))
+    if stopped:
+        raise stopped
+    return out
+
+
+async def to_end(work):
+    """(what the work gives back, the Stop that came meanwhile or None). However often Stop is pressed: a second click would else cut off what the first one waited for."""
+    t, stopped = asyncio.ensure_future(work), None
+    while not t.done():
+        try:
+            await asyncio.wait({t})
+        except asyncio.CancelledError as e:
+            stopped = e
+    if stopped and (t.cancelled() or t.exception()):
+        raise stopped
+    return t.result(), stopped
 
 
 def no_room(e):
