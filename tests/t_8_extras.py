@@ -211,10 +211,10 @@ async def test_skills_model(v):
     await new(v, model=MAIN, title="haiku")
     await v.say("Write a haiku about snow.")
     m = await v.done(400)
-    check("LANTERN" in m["text"], f"the model used the skill by itself: {m['text'][:200]}")
+    check(any(b.get("kind") == "skill" for b in m["blocks"]) and "lantern" in m["text"].lower(), f"the model used the skill by itself: {[b.get('text', '')[:80] for b in m['blocks']]} {m['text'][:200]}")  # the everyday model puts the word in, but not always in capitals
     c = await new(v, model=MAIN, title="pirate")
-    await v.post("skills", do="persona", name="Pirate", text="Talk like a pirate. Say ARRR in every answer.")
-    await v.post("chat", id=c, persona="Pirate")
+    await v.post("skills", do="persona", name="Corsair", text="Talk like a pirate. Say ARRR in every answer.")  # another name than in skills-ui, which runs after it in the same VOSA
+    await v.post("chat", id=c, persona="Corsair")
     await v.say("What is the capital of Austria?")
     m = await v.done(400)
     check("arr" in m["text"].lower() and "vienna" in m["text"].lower(), m["text"][:200])

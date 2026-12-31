@@ -1,15 +1,21 @@
 # VOSA's tests with its own language models, the everyday one (3 bits) and the small one, on a free Windows PC of GitHub. Without a graphics card
 # the everyday model writes 3 words a second there, so this takes hours:
-# it runs when it is started by hand (Actions, "Real model", Run workflow) and when a pull request changes this file or tools/prompt-compare.py.
+# it runs when it is started by hand (Actions, "Real model", Run workflow) and when a pull request changes this file. The comparison of a waiting idea
+# of the global prompt (docs/GLOBAL-PROMPT.md) runs only by hand: write the name of the idea into the field.
 name: Real model
 on:
   pull_request:
-    paths: [.github/workflows/real-model.yml, tools/prompt-compare.py]
+    paths: [.github/workflows/real-model.yml]
   workflow_dispatch:
+    inputs:
+      idea:
+        description: Compare this idea of the global prompt instead of running the tests (sources, parallel)
+        default: ""
 permissions:
   contents: read
 jobs:
   test:
+    if: ${{ !inputs.idea }}
     runs-on: windows-latest
     timeout-minutes: 340
     strategy:
@@ -28,7 +34,7 @@ jobs:
       - name: Programs and the models
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/cloud-setup.py everyday ${{ matrix.part == 'real-talk' && 'voice' || '' }}
+        run: python tools/cloud-setup.py everyday ${{ (matrix.part == 'real-talk' || matrix.part == 'real-skills') && 'voice' || '' }}
       - name: A screen like the one of a PC
         shell: powershell
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
@@ -45,12 +51,12 @@ jobs:
             AI/VOSA/logs
             AI/VOSA/temp/cloud-tests.txt
   compare:
+    if: ${{ inputs.idea }}
     runs-on: windows-latest
     timeout-minutes: 340
     strategy:
       fail-fast: false
       matrix:
-        idea: [sources, parallel]
         first: [1, 3, 5, 7, 9, 11]
     defaults:
       run:
@@ -68,9 +74,10 @@ jobs:
         env:
           VOSA_NO_BOARD: "1"
           BENCH_LIMIT: "3000"
-        run: bin/python/python.exe -X utf8 -I -u tools/prompt-compare.py run ${{ matrix.idea }} qwen4-small runs=2 first=${{ matrix.first }}
+          IDEA: ${{ inputs.idea }}
+        run: bin/python/python.exe -X utf8 -I -u tools/prompt-compare.py run "$env:IDEA" qwen4-small runs=2 first=${{ matrix.first }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: compare-${{ matrix.idea }}-${{ matrix.first }}
+          name: compare-${{ matrix.first }}
           path: AI/VOSA/logs

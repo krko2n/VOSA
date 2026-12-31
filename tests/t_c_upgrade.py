@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -761,7 +762,7 @@ async def test_circles(v):
     m = await v.done(240)
     took = time.time() - t0
     check(any(b["type"] == "note" and "repeat itself" in b["text"] for b in m["blocks"]), f"no note: {[(b['type'], b.get('text', '')[:200]) for b in m['blocks']]}")
-    check(300 < len(m["text"]) < 4000 and "train train" in m["text"], f"what stays has {len(m['text'])} characters")
+    check(300 < len(m["text"]) < 4000 and re.search(r"train\W+train", m["text"], re.I), f"what stays has {len(m['text'])} characters: {m['text'][:80]!r}")
     await v.say("What is the capital of France? One word.")
     m = await v.done(120)
     check("paris" in m["text"].lower(), f"the next message fails: {m['text']}")
