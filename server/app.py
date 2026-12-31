@@ -373,6 +373,8 @@ class App:
             if f:
                 self.db.set_chat(d["id"], **f)
             c = self.db.chat(d["id"])
+            if "perm" in f and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to it from its next step on
+                turn.chat["perm"] = f["perm"]
         else:
             c = self.db.new_chat(**f)
             if d.get("persona"):

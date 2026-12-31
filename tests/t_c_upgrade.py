@@ -188,6 +188,23 @@ async def test_quick_hands(v):
     return "nothing mixed up, nothing lost"
 
 
+async def test_mode_midway(v):
+    """The permission mode is changed while the answer runs: its next step keeps to the new one, in both directions."""
+    d, calls = folder("midway"), (("run_command", {"command": "ping -n 5 127.0.0.1 >nul"}), ("run_command", {"command": "echo hi> made.txt"}))
+    await scripted(v, "two commands", *calls, wait=False, folder=str(d))
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await v.page.click("#yolo")
+    await v.page.click("#pick-perm")
+    await v.page.click('.pop .opt:has-text("Manual")')
+    q = await v.ask_red(30)
+    check(q and not (d / "made.txt").exists(), "YOLO was switched off, and the running answer still ran a command without asking")
+    await v.page.click("#yolo")
+    await v.answer(q, "once")
+    await v.done(30)
+    check((d / "made.txt").exists(), "the command that was allowed did not run")
+    return "a running answer follows the mode under the message box"
+
+
 async def test_odd_files(v):
     """A broken picture, a broken sound, an empty and a very long file: the chat goes on, and the model is told what it did not see."""
     d = folder("odd")

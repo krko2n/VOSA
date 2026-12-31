@@ -345,6 +345,7 @@ class Agent:
             self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
             await self.gpu.acquire()
             turn.holds = True
+            chat.update(self.db.chat(chat_id) or {})  # it may have waited long behind another chat: what was chosen under the message box meanwhile counts
             self.pulse.main = chat_id
             turn.began = time.time()
             turn.night = night.begin(self, chat, turn)
