@@ -186,6 +186,8 @@ def plain(cmd):
 
 def norm(p, base=None):
     p = os.path.expandvars(str(p)).strip().strip('"').replace("/", "\\")
+    if "\0" in p:
+        raise ValueError("This is not a file name.")
     if re.match(r"\\\\[?.]\\", p):  # the long way to write a path: \\\\?\\E:\\x
         p = p[4:] if re.match(r"[A-Za-z]:\\", p[4:]) else "\\\\" + p[8:] if p[4:8].upper() == "UNC\\" else p
     p = Path(p) if os.path.isabs(p) else Path(base or OUTPUT) / p
