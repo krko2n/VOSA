@@ -22,6 +22,7 @@ import catalog
 import diffs
 import guard
 import hw as hwmod
+import letter
 import me
 import memory as mem
 import readers
@@ -75,6 +76,7 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
+        letter.follow(self.db)
         self.interrupted()
 
     def interrupted(self):
