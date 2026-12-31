@@ -132,7 +132,7 @@ class Studio:
                        + ("\nThe picture that is attached becomes the first frame." if kind == "video" and pic else "")}
                 schema = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
                 for n in range(2):
-                    r = await m.chat("main", self.agent.history(chat, bool(m.models[back[0]]["vision"]))[-6:] + [ask], temperature=0.4, repeat_penalty=1.08, seed=(seed + n) % 1000, max_tokens=1500,
+                    r = await m.chat("main", self.agent.history(chat, bool(m.models[back[0]]["vision"]), told=False)[-6:] + [ask], temperature=0.4, repeat_penalty=1.08, seed=(seed + n) % 1000, max_tokens=1500,
                                      chat_template_kwargs={"enable_thinking": False}, response_format={"type": "json_schema", "json_schema": {"name": "inputs", "strict": True, "schema": schema}})
                     try:
                         inputs = json.loads(r["text"])

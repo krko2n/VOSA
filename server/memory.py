@@ -33,8 +33,7 @@ def shrink(agent):
         db.x("update memory set scope='chat' where id=?", old["id"])
         n += 1
     now, was = {r["id"]: r["text"] for r in db.q("select id, text from memory")}, getattr(agent, "remembered", {})
-    if gone := [t for i, t in was.items() if now.get(i) != t]:  # deleted or edited since the last look: the read states on the SSD still know it
-        agent.models.wipe(gone)
+    agent.models.wipe([t for i, t in was.items() if now.get(i) != t], now.values())  # deleted or edited since the last look: the read states on the SSD still know it
     agent.remembered = now
     return n
 

@@ -112,6 +112,7 @@ class Manager:
         self.gone, self.resting, self.writing = set(), None, False  # chats that were deleted; the wait before a chat is saved; a state is on its way to the SSD
         self.saved, self.sizes = {}, {}  # file -> tokens in it; model -> bytes a token took in its last saved state
         self.unsaid = set()  # texts of deleted facts: a request that holds one is not saved
+        self.left = set()  # files that Windows would not let go
         self.sweep()
         self.slots = {n: Slot(n) for n in PORTS}
         self.history = []  # (time, event, slot, model): the tests read the order of swaps from here
@@ -224,6 +225,9 @@ class Manager:
             ok = r.status == 200
             if not ok:
                 print("keep:", (await r.text())[:300], file=sys.stderr, flush=True)
+        if any(t in json.dumps(system) for t in self.unsaid):  # deleted while the model read it
+            self._drop(f)
+            ok = False
         for old in sorted(SAVED.glob("start-*.bin"), key=lambda p: -p.stat().st_mtime)[4:]:
             old.unlink(missing_ok=True)
         return ok
@@ -238,32 +242,48 @@ class Manager:
     def forget(self, chat):
         """A deleted chat: nothing of it stays on the SSD."""
         self.gone.add(chat)
+        self.void(chat)
         for s in self.slots.values():
             s.seen.discard(chat)
+
+    def void(self, chat):
+        """The end of this chat was taken back or became a summary: what is on the SSD holds more than the chat does. Its next request can be saved again."""
+        for s in self.slots.values():
             if s.last and s.last[0] == chat:
-                s.last = None
+                s.last = None  # store() sees it too, when it is just writing
+        for f in SAVED.glob(f"chat-{MINE}-{chat}-*.bin"):
+            self._drop(f)
         self.sweep()
 
-    def wipe(self, texts):
-        """Facts were deleted or changed, and the saved states still know them."""
-        self.unsaid |= {json.dumps(t)[1:-1] for t in texts}
-        for f in [*SAVED.glob(f"chat-{MINE}-*.bin"), *SAVED.glob("start-*.bin")]:
-            self._drop(f)
+    def wipe(self, texts, known=()):
+        """Facts were deleted or changed, and the saved states still know them. known: the facts there are now; what stands in one of them is no secret (added again, or only made longer)."""
+        known = [json.dumps(t)[1:-1] for t in known]
+        self.unsaid = {t for t in self.unsaid | {json.dumps(t)[1:-1] for t in texts} if not any(t in k for k in known)}
+        if texts:
+            for f in [*SAVED.glob(f"chat-{MINE}-*.bin"), *SAVED.glob("start-*.bin")]:
+                self._drop(f)
+            self.sweep()
 
     def _drop(self, f):
+        self.saved.pop(f.name, None)
+        self.left.discard(f)
         try:
             f.unlink(missing_ok=True)
         except OSError:  # Windows keeps a file that the engine has open: then it goes the next time, and is of no use until then
+            self.left.add(f)
             with contextlib.suppress(OSError):
                 os.truncate(f, 0)
 
     def sweep(self, chats=None):
         """Remove what nobody needs: states of deleted chats (chats: all that exist), the oldest ones above the limit, and pieces of a VOSA that ended while it wrote."""
         import psutil
+        for f in list(self.left):
+            self._drop(f)
         for f in [*SAVED.glob("part-*.bin"), *SAVED.glob("held*.bin")]:
             n = f.stem.partition("-")[2]
-            if not (f == PART and self.writing) and (f == PART or not n.isdigit() or not psutil.pid_exists(int(n))):
-                self._drop(f)
+            with contextlib.suppress(OSError):  # an hour: on another PC the number may belong to another program
+                if not (f == PART and self.writing) and (f == PART or not n.isdigit() or not psutil.pid_exists(int(n)) or time.time() - f.stat().st_mtime > 3600):
+                    self._drop(f)
         rows = []
         for f in SAVED.glob("chat-*.bin"):
             with contextlib.suppress(OSError):
@@ -305,17 +325,18 @@ class Manager:
         return r.status == 200
 
     async def store(self, least=0):
-        """Save what the chat that used the main model last has read, when reading it again takes longer than writing and loading it (and at least so many seconds). Nothing that goes wrong here may stop anybody."""
+        """Save what the chat that used the main model last has read, when reading it again takes longer than writing and loading it. least: in a quiet moment, for at least so many seconds and when a quarter of it is new,
+        so that a chat of 4 GB that grows all day is written about seven times and not at every pause: that would be up to 400 GB a day for the SSD. Nothing that goes wrong here may stop anybody."""
         s = self.slots["main"]
         if not s.last or s.busy or s.state != "ready" or s.proc is None or s.proc.poll() is not None or self.writing:
             return
         chat, body, used = s.last
-        secret = lambda: chat in self.gone or self.unsaid and any(t in said for t in self.unsaid)
+        secret = lambda: chat in self.gone or not s.last or s.last[1] is not body or self.unsaid and any(t in said for t in self.unsaid)
         said = json.dumps(body["messages"]) if self.unsaid else ""
         size = used * (self.sizes.get(s.model) or self.models[s.model]["kv_bytes_per_token"] * 1.2)
         f = self._state(chat, [body["messages"][0], body.get("tools")])
         have = self.saved.get(f.name, 0) if f.exists() else 0
-        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or size > STATES or secret() or shutil.disk_usage(SAVED).free < size + SPARE:
+        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or least and used - have < used / 4 or size > STATES or secret() or shutil.disk_usage(SAVED).free < size + SPARE:
             return
         self.writing = True
         try:
@@ -479,6 +500,8 @@ class Manager:
                 s.proc.kill()
                 await asyncio.to_thread(s.proc.wait)
             s.proc = s.model = None
+            if self.left:
+                self.sweep()  # nobody has them open any more
             self.freed = time.time()
             s.state, s.used_ctx = "empty", 0
             self.note("unloaded", s.name, mid)

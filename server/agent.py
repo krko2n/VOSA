@@ -338,9 +338,10 @@ class Agent:
             s += craft.project(chat["folder"], SKIP_DIRS)
         return s
 
-    def history(self, chat, eyes=True, without=None, ctx=0):
+    def history(self, chat, eyes=True, without=None, ctx=0, told=True):
         """What the model sees: the summary of compacted messages, then everything after it. The thoughts between the steps of earlier answers stay while there is room (ctx):
-        without them the text differs from what the model has read, and after a long job it would read the whole job again at your next message."""
+        without them the text differs from what the model has read, and after a long job it would read the whole job again at your next message.
+        told: with the new facts and the plan mode that belong to the messages; the models that only write a comparison or a picture's inputs do not get them."""
         out, cut = [], chat["extra"].get("compact_seq", 0)
         if cut:
             out.append({"role": "user", "content": "Summary of the earlier part of this chat:\n" + chat["extra"]["summary"]})
@@ -351,7 +352,7 @@ class Agent:
             if m["seq"] <= cut or m["id"] == without:
                 continue
             if m["role"] == "user":
-                out.append({"role": "user", "content": self.user_content({**m, "text": m["text"] + self.news(m, now, knows)}, eyes)})
+                out.append({"role": "user", "content": self.user_content({**m, "text": m["text"] + (self.news(m, now, knows) if told else "")}, eyes)})
             else:
                 out += bare(m["llm"]) if m["seq"] <= plain else m["llm"]
                 end = m["seq"]
@@ -1122,6 +1123,7 @@ class Agent:
         text = r["text"].strip() + f"\n\nWhat {me.name} wrote:\n" + "\n".join(said)
         used = r["timings"].get("predicted_n", 300) + sum(map(len, said)) // 3 + 600
         self.db.set_chat(chat_id, extra={**{k: v for k, v in chat["extra"].items() if k != "knows"}, "summary": text, "compact_seq": old[-1]["seq"], "used": used})
+        self.models.void(chat_id)
         self.emit("chat", self.db.chat(chat_id))
         return used
 

@@ -86,6 +86,7 @@ class Skills:
     def __init__(self, app):
         self.app, self.agent = app, app.agent
         self.servers, self.state, self.busy = {}, {}, asyncio.Lock()
+        self.since = 0  # when the tool servers were started last
         for d in (SKILLS, PLUGINS, HELPERS):
             d.mkdir(parents=True, exist_ok=True)
 
@@ -201,6 +202,7 @@ class Skills:
     async def connect(self):
         """Start the tool servers of the plugins that are on, and give their tools to the agent."""
         async with self.busy:
+            self.since = time.time()
             want = {f"{p['id']}.{n}": (p, c) for p in self.plugins() if p["on"] and p["runs"] for n, c in p["servers"].items()}
             for k in list(self.servers):
                 if k not in want:
@@ -239,10 +241,11 @@ class Skills:
         self.servers[k], self.state[k] = (srv, names), "runs"
 
     async def ready(self, chat, turn, message):
-        """The connectors were unlocked meanwhile: the tool servers that waited for their password can start. Right after the start of VOSA the others get a moment:
-        a tool that arrives after the first message makes the model read the whole chat again at the second."""
-        if (first := getattr(self.app, "plug", None)) and not first.done():
-            await asyncio.wait({first}, timeout=15)
+        """The connectors were unlocked meanwhile: the tool servers that waited for their password can start. The others get 15 seconds from their start, not from each message:
+        a tool that arrives after the first message makes the model read the whole chat again at the second, but one that hangs may take three minutes until it is given up."""
+        left = self.since + 15 - time.time()
+        if (first := getattr(self.app, "plug", None)) and not first.done() and left > 0:
+            await asyncio.wait({first}, timeout=left)
         if self.app.vault.open and "locked" in self.state.values():
             await self.connect()
 
