@@ -201,6 +201,17 @@ async def test_read_state(v):
         job.cancel()
         await asyncio.gather(job, return_exceptions=True)
         check(not e.files() and not m.writing, f"after Stop: {e.files()}")
+        # in a quiet moment only when a good part is new: each time the whole state is written
+        await e.ask("aaa", "seven")
+        await m.store()
+        name = e.files()[0]
+        for have, saves in ((40000, 0), (30000, 1)):  # of 50,000; reading 10,000 takes 33 seconds here
+            m.saved[name] = have
+            e.log.clear()
+            await m.store(least=20)
+            check(len([x for x in e.log if x[0] == "save"]) == saves, f"{have} of 50,000 were saved already: {e.log}")
+        m.void("aaa")
+        await e.ask("aaa", "eight")
         # deleted while it is written
         e.slow = 0.6
         job = asyncio.create_task(m.store())

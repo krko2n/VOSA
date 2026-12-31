@@ -224,6 +224,9 @@ class Manager:
             ok = r.status == 200
             if not ok:
                 print("keep:", (await r.text())[:300], file=sys.stderr, flush=True)
+        if any(t in json.dumps(system) for t in self.unsaid):  # deleted while the model read it
+            self._drop(f)
+            ok = False
         for old in sorted(SAVED.glob("start-*.bin"), key=lambda p: -p.stat().st_mtime)[4:]:
             old.unlink(missing_ok=True)
         return ok
@@ -321,7 +324,8 @@ class Manager:
         return r.status == 200
 
     async def store(self, least=0):
-        """Save what the chat that used the main model last has read, when reading it again takes longer than writing and loading it (and at least so many seconds). Nothing that goes wrong here may stop anybody."""
+        """Save what the chat that used the main model last has read, when reading it again takes longer than writing and loading it. least: in a quiet moment, for at least so many seconds and when a quarter of it is new,
+        so that a chat of 4 GB that grows all day is written about seven times and not at every pause: that would be up to 400 GB a day for the SSD. Nothing that goes wrong here may stop anybody."""
         s = self.slots["main"]
         if not s.last or s.busy or s.state != "ready" or s.proc is None or s.proc.poll() is not None or self.writing:
             return
@@ -331,7 +335,7 @@ class Manager:
         size = used * (self.sizes.get(s.model) or self.models[s.model]["kv_bytes_per_token"] * 1.2)
         f = self._state(chat, [body["messages"][0], body.get("tools")])
         have = self.saved.get(f.name, 0) if f.exists() else 0
-        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or size > STATES or secret() or shutil.disk_usage(SAVED).free < size + SPARE:
+        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or least and used - have < used / 4 or size > STATES or secret() or shutil.disk_usage(SAVED).free < size + SPARE:
             return
         self.writing = True
         try:
