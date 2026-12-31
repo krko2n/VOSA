@@ -363,7 +363,8 @@ class Agent:
                 turn.holds = False
                 self.gpu.release()
             if turn.night:
-                turn.night.close(state)
+                with contextlib.suppress(sqlite3.DatabaseError):  # without its report rather than at work for ever
+                    turn.night.close(state)
             with contextlib.suppress(sqlite3.DatabaseError):
                 if chat := self.db.chat(chat_id):
                     await self.name_chat(chat, ask=False)  # stopped or failed before it had a name: its first words are better than ten chats called "New chat"
