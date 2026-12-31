@@ -629,7 +629,27 @@ async def test_exact_tables(v):
     return "no wrong number without a word"
 
 
+async def helper_reports():
+    """A helper that ends without a word is asked once more, without tools, for what it saw."""
+    import types
+
+    import agent
+    asked = []
+
+    async def loop(chat, turn, msgs, schemas, ctx, sub):
+        asked.append((len(msgs), len(schemas)))
+        sub["report"] = "" if len(asked) == 1 else "calc.py line 2: divides by len - 1"
+
+    async def folder(chat):
+        return "X"
+    me = types.SimpleNamespace(loop=loop, folder=folder, switches=dict, extra_tools={}, models=types.SimpleNamespace(slots={"main": types.SimpleNamespace(ctx=8000)}))
+    turn = types.SimpleNamespace(add=lambda **k: dict(k), push=lambda b: None)
+    said = await agent.Agent._subagent(me, {"mode": "code"}, turn, {"role": "reviewer", "task": "check calc.py"})
+    check("line 2" in said and len(asked) == 2 and asked[0][1] and asked[1] == (3, 0), f"the helper reports in the end: {said} {asked}")
+
+
 async def test_library(v):
+    await helper_reports()
     p, box = v.page, ".composer textarea"
     await v.post("skills", do="prompt", name="ship it", text="Ship $ARGUMENTS now")
     await v.post("skills", do="prompt", name="brew", text="Tea or coffee?")

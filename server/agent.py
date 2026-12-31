@@ -1050,6 +1050,9 @@ class Agent:
         elif not how and a["role"] in ("reviewer", "researcher"):
             allowed = [t for t in allowed if t["function"]["name"] in ("list_files", "read_file", "search_files")]
         await self.loop(chat, turn, msgs, allowed, self.models.slots["main"].ctx, sub)
+        if not sub["report"].strip():  # it only thought, or ran out of steps: what it found would be lost
+            msgs.append({"role": "user", "content": "You ended without a report. Write it now, in at most 8 lines, from what you have seen. Say what you could not check."})
+            await self.loop(chat, turn, msgs, [], self.models.slots["main"].ctx, sub)
         first = (sub["report"].strip().splitlines() or ["no report"])[0]
         b.update(text=f"{a['role'].capitalize()}: {first[:200]}", detail=sub["report"], status="done")
         turn.push(b)
