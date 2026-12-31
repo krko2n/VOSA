@@ -4,6 +4,7 @@ import ctypes
 import importlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -437,6 +438,11 @@ class App:
             raise ValueError("This folder is not a git project.")
         name = slug(d.get("name") or "") or f"session-{time.strftime('%m%d-%H%M%S')}"
         to = OUTPUT / f"{src.name}-{name}"
+        git = lambda cmd: self.sandbox.call("command", cmd="git " + cmd, cwd=str(src), timeout=120)
+        if (await git("rev-parse --verify -q HEAD")).get("code"):
+            raise ValueError("There is no commit in this project yet, and a worktree starts from the last commit. Commit first, then try again.")
+        if not d.get("sure") and (n := len([x for x in ((await git("status --porcelain")).get("out") or "").splitlines() if re.match(r"[ MTADRCU?]{2} ", x)])):
+            return _json({"open": n})  # the window says it before anything is made
         r = await self.sandbox.call("command", cmd=f'git worktree add -b {name} "{to}"', cwd=str(src), timeout=120)
         if not r["ok"] or r["code"]:
             raise ValueError(r.get("out") or r.get("error"))
