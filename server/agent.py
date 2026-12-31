@@ -197,7 +197,7 @@ class Agent:
         if verdict == "block":
             turn.add(type="step", icon="shield", text=f"Blocked: {why}", detail=mono or body, status="blocked")
             return False, f"Blocked by the safety guard: {why} Do not try another way around it.", False
-        key = ("protected", d["protected"]) if d["protected"] else (action["module"], d["kind"], d.get("class"), d["outside"])
+        key = ("protected", d["protected"], *action.get("who", ())) if d["protected"] else (action["module"], d["kind"], d.get("class"), d["outside"], *action.get("who", ()))
         have = self.grants.setdefault(chat["id"], set())
         if key in have and not once:
             return True, "", c_drive
@@ -667,6 +667,8 @@ class Agent:
                     seen = turn.work.changes
                     if (script is None or script.get("check")) and done_before[same] > 2 and c["name"] not in ("desktop_look", "desktop_windows", "browser_read", "desktop_key"):
                         result = "You already made exactly this call and have its result. Do not repeat it; answer the user now with what you know."
+                    elif sub and c["name"] not in shapes:  # a helper that may only read stays one, whatever it calls
+                        result = f"You do not have the tool {c['name']}. You have: {', '.join(shapes)}."
                     else:
                         self.pulse.phase(chat["id"], "tool")
                         result = await self.tool(chat, turn, c["name"], args, sub)
@@ -676,7 +678,7 @@ class Agent:
                         if chat["mode"] == "chat" and max(wrote.values()) >= 4 or len(wrote) >= 8 and chat["mode"] == "chat":  # nobody asked for a project here
                             result += "\nThat is enough writing. Answer the user now in words."
                             schemas = []
-                except (json.JSONDecodeError, KeyError, TypeError) as e:
+                except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as e:
                     result = f"Wrong arguments: {type(e).__name__}: {e}. {c['name']} takes {', '.join((shapes.get(c['name'], {}).get('parameters') or {}).get('properties') or ['nothing'])}."
                     turn.add(type="step", icon="hand", text=f"`{c['name']}` was called wrongly", detail=result, status="failed")
                 except (OSError, ValueError) as e:
@@ -1053,10 +1055,13 @@ class Agent:
                 {"role": "user", "content": a["task"]}]
         allowed = toolset.for_chat(chat["mode"], self.switches(), depth=1)
         if can is not None:
-            allowed = [t for t in allowed if t["function"]["name"] in can]
+            allowed = [t for t in allowed if t["function"]["name"] in can] + [s for n, (s, on, _) in self.extra_tools.items() if n in can and on(chat)]
         elif not how and a["role"] in ("reviewer", "researcher"):
             allowed = [t for t in allowed if t["function"]["name"] in ("list_files", "read_file", "search_files")]
         await self.loop(chat, turn, msgs, allowed, self.models.slots["main"].ctx, sub)
+        if not sub["report"].strip():  # it only thought, or ran out of steps: what it found would be lost
+            msgs.append({"role": "user", "content": "You ended without a report. Write it now, in at most 8 lines, from what you have seen. Say what you could not check."})
+            await self.loop(chat, turn, msgs, [], self.models.slots["main"].ctx, sub)
         first = (sub["report"].strip().splitlines() or ["no report"])[0]
         b.update(text=f"{a['role'].capitalize()}: {first[:200]}", detail=sub["report"], status="done")
         turn.push(b)

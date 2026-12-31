@@ -137,35 +137,41 @@ on('turn', async d => {
   if (d.state === 'end') { if (S.live === d.message) S.live = null; const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = known(all); redraw(d.message); fire('chat-open'); } }
   sendButton();
 });
-on('say', text => send(text));
+const back = text => { S.text = [text, S.text].filter(Boolean).join('\n'); };  // before what was written meanwhile
+on('say', async text => { if (!await send(text)) { back(text); fire('render'); } });
 
-export const send = guardErr(async (text, files = [], flow = null, now = false, night) => {
-  if (!S.chat || S.view !== 'chat') {
-    const d = S.draft, c = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
+/** Whether it went out. What did not goes back into the message box. */
+export const send = async (text, files = [], flow = null, now = false, night) => { const sent = {}; await guardErr(deliver)(sent, text, files, flow, now, night); return !!sent.yes && sent.id; };
+const deliver = async (sent, text, files, flow, now, night) => {
+  let id = S.view === 'chat' && S.chat?.id;
+  if (!id) {
+    const view = S.view, was = S.chat, d = S.draft, c = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null, persona: d.persona || null });
     if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
-    S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {};
+    id = c.id; if (S.view === view && S.chat === was) { S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {}; }  // else he went on to something else meanwhile
   }
-  const r = await post('send', { chat: S.chat.id, text, files, flow, now, night });
-  if (!r.message) { S.files = []; fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
-  S.live = ended.has(r.message) ? null : r.message; S.msgs = known(await fresh(S.chat.id)); S.files = []; if (ended.has(r.message)) S.live = null;
+  sent.id = id;
+  const r = await post('send', { chat: id, text, files, flow, now, night }); sent.yes = true; if (S.view !== 'chat' || S.chat?.id !== id) return;  // he looks at another chat by now
+  if (!r.message) { fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
+  S.live = ended.has(r.message) ? null : r.message; const all = await fresh(id); if (S.chat?.id !== id) return; S.msgs = known(all); if (ended.has(r.message)) S.live = null;
   fire('render'); toEnd(); document.querySelector('.composer textarea')?.focus();
-});
+};
 export const flow = (name, label, ic, more) => { S.flow = { flow: name, label, icon: ic, ...more }; fire('render'); document.querySelector('.composer textarea')?.focus(); };
 
 // ---------- message box ----------
+const persona = () => S.view === 'chat' && S.chat ? S.chat.extra?.persona : S.draft.persona;
 export function composer(ph) {
   const ta = h('textarea', { rows: 1, placeholder: ph, 'aria-label': 'Message', value: S.text || '', oninput: () => { S.text = ta.value; grow(); sendButton(); }, onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (S.live && S.view === 'chat' && !(S.text || '').trim() && !S.files.length) return; go(e.ctrlKey); } },
     onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); upload(f); } } });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
   setTimeout(grow);
   const box = h('div.composer', { ondragover: e => { e.preventDefault(); box.classList.add('drop'); }, ondragleave: () => box.classList.remove('drop'), ondrop: e => { e.preventDefault(); box.classList.remove('drop'); upload([...e.dataTransfer.files]); } },
-    h('div.files-row', { id: 'files', hidden: !S.files.length }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); }))), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
+    h('div.files-row', { id: 'files', hidden: !S.files.length }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); }))), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), persona() && h('div.files-row', {}, h('span.fchip', { id: 'persona' }, icon('user', 'sm'), h('span', {}, 'Answers as ' + persona()), h('button', { 'aria-label': `Stop answering as ${persona()}`, onclick: async () => { await setChat({ persona: null }); document.querySelector('.composer textarea')?.focus(); } }, icon('close', 'xs')))), ta,
     h('div.bar', {}, h('button.round', { title: 'Attach files', 'aria-label': 'Attach files', onclick: () => { const i = h('input', { type: 'file', multiple: true, id: 'filepick', onchange: () => { upload([...i.files]); i.remove(); }, style: 'display:none' }); document.body.append(i); i.click(); } }, icon('plus')),
       S.mode === 'chat' ? [tool('web', 'globe', 'Web'), tool('desktop', 'desktop', 'Desktop')] : h('button.tool', { id: 'planfirst', class: permOf(S.chat) === 'plan' ? 'on' : '', onclick: () => setChat({ perm: permOf(S.chat) === 'plan' ? null : 'plan' }) }, 'Plan first'),
       S.mode === 'code' && h('button.tool', { id: 'night', class: S.night ? 'on' : '', 'aria-pressed': !!S.night, title: 'A long job without you: no time limit, and every permission is given before it starts', onclick: () => { S.night = !S.night; fire('render'); } }, icon('clock', 'sm'), 'Night job'),
       h('div.spacer'), h('button.round', { id: 'dictate', title: 'Dictate', 'aria-label': 'Dictate', onclick: () => fire('dictate') }, icon('mic')), h('button.round', { id: 'halt', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => post('stop', { chat: S.chat.id }) }, icon('stop')), h('button.round.fill', { id: 'send', onclick: e => go(e.ctrlKey) })));
   setTimeout(sendButton);
-  own(box, [ph, S.mode, S.night, S.files, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
+  own(box, [ph, S.mode, S.night, S.files, S.flow, persona(), S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
   return [box, h('div.under', { id: 'under' }, pickers())];
 }
 const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switches: S.switches }); fire('render'); } }, icon(ic, 'sm'), label);
@@ -176,15 +182,27 @@ function sendButton() {
   const t = document.querySelector('.composer textarea'), halt = document.getElementById('halt'); halt.hidden = !(busy && has); t.dataset.ph ??= t.placeholder; t.placeholder = busy ? 'Write the next message, or change the running answer with Ctrl+Enter' : t.dataset.ph;
   if (b.dataset.k !== ic) { b.dataset.k = ic; b.replaceChildren(icon(ic)); } if (b.title !== label) { b.title = label; b.setAttribute('aria-label', label); }
 }
+let sending = null, waits = false, loading = null;
+const parked = {}; on('chat-open', () => { const p = parked[S.chat?.id]; if (!p) return; delete parked[S.chat.id]; p(); });  // what did not go out waits in its own chat
 const go = guardErr(async now => {
+  if (waits) return;  // two quick presses of Enter are one
+  if (sending) {
+    if (!(S.text || '').trim() && !S.files.length) return;
+    const at = S.view === 'chat' && S.chat?.id; waits = true; const id = await sending.finally(() => { waits = false; });
+    if (!id || S.view !== 'chat' || S.chat?.id !== (at || id) || !(S.text || '').trim() && !S.files.length) return;  // it failed, or he is somewhere else: the words stay in the box
+  }
+  if (loading) { waits = true; const all = await loading; waits = false; if (!all) return; }  // a file that did not arrive: nothing goes out without it
   const t = (S.text || '').trim(), busy = S.live && S.view === 'chat';
   if (busy && !t && !S.files.length) return post('stop', { chat: S.chat.id });
   if (!t && !S.files.length) return fire('call');
-  const night = S.night && S.mode === 'code' && !busy ? await actions.night() : undefined; S.night = false;
   if (!S.models.length) return toast('There is no language model yet. Open Models and press Get a new model.', true);  // the words stay in the box
-  S.text = ''; const f = S.files, w = S.flow; S.flow = null; await send(t, f, w, busy && now === true, night);
+  const night = S.night && S.mode === 'code' && !busy ? await actions.night() : undefined;
+  const f = S.files, w = S.flow, n = S.night, at = S.view === 'chat' && S.chat?.id; S.text = ''; S.files = []; S.flow = null; S.night = false; fire('render');
+  sending = send(t, f, w, busy && now === true, night); const ok = await sending; sending = null;
+  const again = () => { back(t); S.files = [...f, ...S.files]; S.flow ??= w; S.night ||= n; fire('render'); };
+  if (!ok) at && (S.view !== 'chat' || S.chat?.id !== at) ? parked[at] = again : again();
 });
-export const upload = guardErr(async files => { if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); S.files.push(...await post('upload', fd)); fire('render'); });
+export const upload = files => { if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); const before = loading, one = guardErr(async () => { const got = await post('upload', fd); S.files.push(...got); fire('render'); return true; })(), all = Promise.all([before ?? true, one]).then(x => x.every(Boolean)); loading = all; all.then(() => { if (loading === all) loading = null; }); return one; };  // Enter waits until they are here
 
 // ---------- pickers under the message box ----------
 export const setChat = guardErr(async f => {

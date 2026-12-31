@@ -1,5 +1,5 @@
 // Every command by name (Ctrl+Shift+P), and the keyboard shortcuts.
-import { S, h, icon, post, on, fire, toast, guardErr } from './core.js';
+import { S, h, icon, post, on, fire, toast, guardErr, closePop } from './core.js';
 import { settings } from './pages.js';
 import { setChat, permOf, PERMS } from './thread.js';
 import { TABS, show } from './panes.js';
@@ -19,11 +19,12 @@ const all = () => [['pen', 'New chat', () => { fire('mode', 'chat'); fire('home'
 /** Letters in order are enough: "opt" finds "Open pane: Terminal". Whole words come first. */
 const score = (t, q) => { t = t.toLowerCase(); const i = t.indexOf(q); if (i >= 0) return i ? /\W/.test(t[i - 1]) ? 1 : 2 : 0; let k = 0; for (const c of t) if (c === q[k]) k++; return k === q.length ? 3 : 9; };
 export function palette() {
-  document.querySelector('.dlg')?.remove(); let at = 0, hits = []; const items = all(), list = h('div', { id: 'commands', role: 'listbox', 'aria-label': 'Commands' });
+  closePop(); const from = document.activeElement; document.querySelector('.dlg')?.remove(); let at = 0, hits = []; const items = all(), list = h('div', { id: 'commands', role: 'listbox', 'aria-label': 'Commands' });
   const run = guardErr(async c => { d.remove(); await c[2](); }), paint = () => { list.replaceChildren(...hits.map((c, i) => h('button.opt', { class: i === at ? 'on' : '', role: 'option', 'aria-selected': i === at, onclick: () => run(c) }, icon(c[0], 'sm'), h('div', {}, c[1], c[4] && h('small', {}, c[4])), c[3] && h('span.k', {}, c[3])))); if (!hits.length) list.append(h('p.empty', { style: 'padding:8px 10px' }, 'No such command.')); list.children[at]?.scrollIntoView({ block: 'nearest' }); };
   const find = () => { const q = i.value.trim().toLowerCase(); hits = q ? items.map((c, n) => [score(c[1], q), n, c]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]) : items; at = 0; paint(); };
   const i = h('input.field', { id: 'command', placeholder: 'What do you want to do?', 'aria-label': 'Command', oninput: find, onkeydown: e => { const k = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (k && hits.length) { at = (at + k + hits.length) % hits.length; paint(); e.preventDefault(); } else if (e.key === 'Enter' && hits[at]) { e.preventDefault(); run(hits[at]); } } });
   const d = h('div.dlg.top', { role: 'dialog', 'aria-label': 'Commands', onpointerdown: e => { if (e.target === d) d.remove(); } }, h('div', {}, i, list)); document.getElementById('float').append(d); find(); i.focus();
+  d.leave = () => { d.remove(); if (from?.isConnected) from.focus({ focusVisible: false }); };
 }
 on('palette', palette);
 addEventListener('keydown', e => {

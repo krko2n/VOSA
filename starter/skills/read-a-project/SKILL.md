@@ -4,7 +4,7 @@ description: Getting to know an unfamiliar code project and explaining how it is
 mode: code
 ---
 
-1. Read README, then the file that names the parts (package.json, pyproject.toml, *.csproj, go.mod, Cargo.toml), then list_files.
+1. list_files first, so that you do not guess names. Then read README and the file that names the parts (package.json, pyproject.toml, *.csproj, go.mod, Cargo.toml).
 2. Find where it starts: `main`, `index`, `app`, the scripts in package.json, the routes of a server.
 3. Follow **one** real path from there to the end, for example one request or one button, and read each file on the way. This tells more than reading folder by folder.
 4. Use search_files for names instead of reading big files whole.

@@ -9,7 +9,7 @@ mode: code
 3. **One test, one fact.** The name says the fact: `test_empty_cart_costs_nothing`. Compare whole values, not only "is not None".
 4. **Expected values come from the request or from a sum you do yourself, never from running the code and copying what it says.**
 5. Replace only what is slow or outside: network, clock, paid services. Not the code under test.
-6. **Prove that each test can fail.** Break the code on purpose in one place, see the test go red, put it back.
+6. **Prove that each test can fail.** Break the code on purpose in one place, see the test go red, put it back at once, and see it green again.
 7. Run everything and report the numbers you saw.
 
 If a test shows a real bug, do not bend the test. Tell the user and fix the code only if they asked for that.

@@ -283,5 +283,8 @@ button.upd-top:hover b { text-decoration: underline; text-decoration-color: #666
 @media (max-width: 1000px) { .jsw b { display: none; } }
 .t td.n, .t th.n { white-space: nowrap; }
 .dlg.wide > div { width: 640px; } .bring-head { display: flex; align-items: center; gap: 8px; margin-top: 18px; min-height: 32px; } .bring-head b { color: var(--hi); font-weight: 600; } .bring-head .btn { margin-left: auto; height: 30px; font-size: 13.5px; }
+.what { min-width: 0; overflow-wrap: anywhere; } .about, .hint { display: block; color: var(--text-3); font-size: 13.5px; } .hint { margin-top: 5px; } .warn, .about.warn, .dlg .bring small.warn { color: var(--orange); } .dlg p.warn { font-size: 14px; margin-top: 6px; }
+#skills .block { align-items: flex-start; } #skills .block .switch { flex: none; margin-top: 2px; } #skills p, .dlg .t2 { overflow-wrap: anywhere; } .row-acts { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; flex: none; max-width: 50%; } button.link { color: var(--y-text); text-decoration: underline; font-size: inherit; padding: 0; }
+.pop .opt.cur { background: var(--raise-2); } @media (max-width: 760px) { #skills .block { flex-wrap: wrap; } #skills .block .what { flex: 1; } #skills .row-acts { max-width: 100%; margin-left: 0; width: 100%; justify-content: flex-start; } }
 .bring input:disabled { opacity: .35; } .bring-left { margin-top: 18px; font-size: 14px; color: var(--text-2); } .bring-left summary { cursor: pointer; } .bring-left p { margin: 8px 0 0; } .bring-left b { color: var(--text); font-weight: 600; }
 .dlg.wide .acts { position: sticky; bottom: -20px; margin-bottom: -20px; padding: 14px 0 20px; background: #1C1C1C; align-items: center; }

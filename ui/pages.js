@@ -32,9 +32,10 @@ export const pages = {
         h('div', { style: 'display:flex;gap:8px;margin-top:16px' }, s.model === sel.id ? h('button.btn', { onclick: guardErr(async () => { await post('unload', {}); fire('render'); }) }, 'Unload') : h('button.btn.primary', { onclick: guardErr(async () => { toast(`Loading ${sel.name}`); await post('load', { model: sel.id, ctx: S.ctxFor?.[sel.id] }); fire('render'); }) }, 'Load now')))));
   },
   settingsNav: () => h('aside.side', {}, h('button.nav', { id: 'back', style: 'color:var(--text-2)', onclick: () => fire('view', 'home') }, h('span', { style: 'transform:rotate(180deg);display:grid' }, icon('right')), 'Back to chat'), h('div.group', {}, 'Settings'),
-    Object.entries(settings).map(([k, v]) => h('button.nav', { class: S.view === 'settings:' + k ? 'on' : '', 'data-setting': k, onclick: () => fire('view', 'settings:' + k) }, v.title)), h('div.side-foot', {}, h('span', {}, S.user), h('small', {}, S.hw.computer))),
+    Object.entries(settings).sort((a, b) => place(a[0]) - place(b[0])).map(([k, v]) => h('button.nav', { class: S.view === 'settings:' + k ? 'on' : '', 'data-setting': k, onclick: () => fire('view', 'settings:' + k) }, v.title)), h('div.side-foot', {}, h('span', {}, S.user), h('small', {}, S.hw.computer))),
   settings: k => h('div.page', {}, settings[k].draw()),
 };
+const ORDER = ['general', 'permissions', 'auto', 'memory', 'skills', 'connectors', 'search', 'voice', 'jarvis', 'sounds', 'keys', 'updates'], place = k => (ORDER.indexOf(k) + 1 || ORDER.length + 1);  // the pages arrive in any order
 const save = guardErr(async o => { await post('settings', o); });
 const VAL = [['mode', "Same as the chat's mode"], ['allow', 'Allow'], ['project', 'Allow in project'], ['ask', 'Ask'], ['auto', 'Auto'], ['block', 'Block']];
 const ROWS = [['read', 'Read files', 'in the chat or project folder'], ['edit', 'Create and edit files', 'outside the folder always asks'], ['delete', 'Delete files', ''], ['commands', 'Run commands', 'terminal, scripts'], ['install', 'Install and download', 'packages, models'], ['browser', 'Built-in browser', 'open pages, click, fill forms'], ['desktop', 'Desktop control', 'mouse and keyboard on this PC'], ['web', 'Web search', ''], ['memory', 'Memory', 'save and read notes about you'], ['google', 'Google: Gmail, Calendar, Drive', 'sending always asks'], ['discord', 'Discord', 'sending always asks'], ['spotify', 'Spotify', ''], ['github', 'GitHub', 'posting always asks'], ['generate', 'Image, video, music, 3D', '']];
@@ -62,6 +63,7 @@ export const settings = {
 };
 on('edit-project', async p => (await import('./app.js')).projectDialog(p));
 on('search', () => {
+  document.querySelector('.dlg.top')?.leave?.();
   const list = h('div', { id: 'results', style: 'margin-top:10px' }), i = h('input.field', { id: 'search', placeholder: 'Search every chat', 'aria-label': 'Search every chat', oninput: () => { clearTimeout(t); t = setTimeout(run, 180); } }); let t;
   const row = (id, title, sub, seq) => h('button.opt', { style: 'width:100%;text-align:left;padding:8px 10px;border-radius:8px', 'data-chat': id, onclick: guardErr(async () => { d.remove(); await openChat(id, seq); }) }, h('b', { style: 'font-weight:600' }, title || 'New chat'), h('small', { style: 'display:block;color:var(--text-3)' }, sub));
   const run = guardErr(async () => { const q = i.value.trim().toLowerCase(); if (!q) return list.replaceChildren(...S.chats.slice(0, 8).map(c => row(c.id, c.title, when(c.updated)))); const r = await get('search', { q }), by = S.chats.filter(c => (c.title || '').toLowerCase().includes(q)).slice(0, 5); list.replaceChildren(...by.map(c => row(c.id, c.title, when(c.updated))), ...r.map(x => row(x.chat, x.title, x.snip, x.seq))); if (!list.children.length) list.append(h('p.empty', { style: 'padding:8px 10px' }, 'No chat contains this.')); });
