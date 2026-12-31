@@ -82,13 +82,20 @@ async def test_chess_page(v):
     check(await p.locator('[data-sq="d5"] .cp.w').count() == 1, "a pawn dropped from the hand stands on d5")
     await v.shot("chess-play")
     await p.click('button:has-text("Resign")')
+    await p.click('.dlg button:has-text("Cancel")')
+    check(not await p.locator("#result").count(), "one slip of the mouse does not end a game")
+    await p.click('button:has-text("Resign")')
+    await p.click(".dlg button.red")
     await p.wait_for_selector("#result")
     # a game with a planted blunder: Black walks into the scholar's mate
     g = await v.post("chess", do="new", variant="chess", white="you", black="you")
     for m in ("e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7"):
         g = await v.post("chess", do="move", id=g["id"], move=m)
     check(g["result"] == "1-0" and g["reason"] == "checkmate", f"mate ends the game: {g['result']} {g['reason']}")
-    await p.click("#all-games")
+    await p.click("#drop-game")  # the game that was resigned
+    await p.click(".dlg button.red")
+    await p.wait_for_selector(f'[data-game="{g["id"]}"]')
+    check(await p.locator("[data-game]").count() == 1, "the deleted game is gone from the list")
     await p.click(f'[data-game="{g["id"]}"]')
     await p.wait_for_selector("#board")
     await p.click('[data-ctab="review"]')
@@ -106,7 +113,7 @@ async def test_chess_page(v):
     await p.click("[data-game] >> nth=0")
     await p.click('[data-ctab="players"]')
     await p.wait_for_selector('[data-player="you"]')
-    check("Games" in await p.locator('[data-player="you"]').inner_text() and (await v.get("chess_players"))[0]["games"] >= 2, "the profile survives a restart")
+    check("Games" in await p.locator('[data-player="you"]').inner_text() and (await v.get("chess_players"))[0]["games"] >= 1, "the profile survives a restart")
     await v.home()
     return "mouse moves, drop from hand, resign, mate, blunder Nf6 found, profile kept"
 
@@ -127,7 +134,7 @@ async def test_chess_edges(v):
     await v.stop()
     import sqlite3
     from harness import DATA
-    db = sqlite3.connect(next(DATA.glob("*.db")))
+    db = sqlite3.connect(DATA / "vosa.db")
     with db:
         db.execute("update chess set moves='e2e4', meta='[{}]' where id=?", (g["id"],))
     db.close()

@@ -14,17 +14,23 @@ class Journal:
         self.path, self.have, self.c = Path(path), {}, None  # have: path -> (time, size) of what the file holds now
 
     def _open(self):
-        c = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
-        c.execute("pragma journal_mode=wal")
-        c.execute("pragma synchronous=off")
-        c.execute("create table if not exists files(path text primary key, sign text, raw blob)")
-        c.execute("create table if not exists job(chat text, turn text, folder text, alive real)")
+        c = sqlite3.connect(self.path, timeout=1, check_same_thread=False, isolation_level=None)
+        try:
+            c.execute("pragma journal_mode=wal")
+            c.execute("pragma synchronous=off")
+            c.execute("create table if not exists files(path text primary key, sign text, raw blob)")
+            c.execute("create table if not exists job(chat text, turn text, folder text, alive real)")
+        except sqlite3.Error:
+            c.close()  # a damaged one: while it is open, Windows does not let clear() remove it, and there would never be a new one
+            raise
         return c
 
     def begin(self, chat, turn, folder, now, raw):
         """Before a command. Only what changed since the last one is written, so it takes milliseconds from the second time on."""
         try:
-            self.c = self.c or self._open()
+            if not self.c:
+                self.c = self._open()
+                self.c.execute("delete from files")  # an old one that could not be removed, because another program held it
             size, want = 0, {}
             for p, sign in sorted(now.items(), key=lambda x: x[1][1]):
                 n = len(raw.get(p, b""))

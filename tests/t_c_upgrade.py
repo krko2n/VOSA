@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from harness import OUT, ROOT, SLOT, check
+from harness import DATA, OUT, ROOT, SLOT, check
 import catalog  # noqa: E402  (harness puts the server folder on the path)
 
 CORE = "import('/ui/core.js').then(m => {})"
@@ -1197,8 +1197,11 @@ async def test_night(v):
 async def test_night_sends(v):
     """What goes out in the user's name is never done at night, also when reading web pages is allowed; a test of an own server is no sending."""
     import night
-    out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post"]
-    fine = ["git pull", 'git commit -m "push the button"', "git stash push", "gh pr list", "curl -fsSL https://a.test", "curl -X POST http://localhost:3000/api -d '{}'", "wget -T 5 https://a.test", "python push.py", "npm run build"]
+    out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post",
+           'git -C "D:\\my project" push', 'git -c user.name="A B" push', "git subtree push --prefix dist origin pages", "curl -sX POST https://a.test", 'curl "https://a.test/?a=1&b=2" -X POST', "curl -X POST http://localhost:x@a.test/",
+           "gh api repos/a/b/issues -f title=x", "gh workflow run x.yml", "scp a.txt me@host:/tmp", "rsync -av dist/ me@host:/www", "ssh me@host ls", "npm run deploy"]
+    fine = ["git pull", 'git commit -m "push the button"', "git stash push", "gh pr list", "curl -fsSL https://a.test", "curl -X POST http://localhost:3000/api -d '{}'", "wget -T 5 https://a.test", "python push.py", "npm run build",
+            """curl http://127.0.0.1:3000/links -d '{"to":"https://a.test"}'""", "gh api repos/a/b/issues", "cargo run --release", "ssh -V", "ssh-keygen -t ed25519", "rsync -a src/ D:/copy", "cp -r .ssh x"]
     wrong = [c for c in out if not night.sends(c)] + [c for c in fine if night.sends(c)]
     check(not wrong, f"judged wrongly: {wrong}")
     return f"{len(out)} kinds of sending, {len(fine)} others"
@@ -1221,7 +1224,7 @@ async def test_night_stuck(v):
     check(any(b["type"] == "note" and "stopped it and goes on" in b["text"] for b in m["blocks"]) and not any(b["type"] == "stuck" for b in m["blocks"]), f"blocks: {[(b['type'], b.get('text', '')[:80]) for b in m['blocks']]}")
     check((d / "after.txt").exists() and m["blocks"][-1]["type"] == "night", "it did not go on")
     # the PC goes off in the middle: the report says so in the morning
-    await v.post("test_script", chat=c["id"], calls=[{"name": "delete_file", "arguments": {"path": "after.txt"}}, {"name": "run_command", "arguments": {"command": "python -c \"import time; [time.sleep(9) or print(i, flush=True) for i in range(9)]\""}}])
+    await v.post("test_script", chat=c["id"], calls=[{"name": "delete_file", "arguments": {"path": "after.txt"}}, {"name": "run_command", "arguments": {"command": "python -c \"import time; open('late.txt', 'w').write('x'); [time.sleep(9) or print(i, flush=True) for i in range(9)]\""}}])
     await v.post("send", chat=c["id"], text="Once more.", night=["files", "commands"])
     for _ in range(100):
         await asyncio.sleep(0.2)
@@ -1233,6 +1236,16 @@ async def test_night_stuck(v):
     await v.start(fresh=False)
     b = next((b for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"] if b["type"] == "night"), None)
     check(b and b["state"] == "cut" and any("after.txt" in x["what"] for x in b["skipped"]), f"no report of the job that broke off: {b} after {[(b['type'], b.get('kind'), b.get('status'), b.get('text', '')[:60]) for b in B]}")
+    for _ in range(50):  # what the command had made is found a moment after the start
+        if b["files"]:
+            break
+        await asyncio.sleep(0.2)
+        b = next(b for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"] if b["type"] == "night")
+    check(b["files"] == 1, f"the report counts {b['files']} files, the review has late.txt")
+    await v.post("test_script", chat=c["id"], calls=[], say="Going on.")
+    await v.post("send", chat=c["id"], text="continue")
+    h = (await v.get(f"test_prompt?chat={c['id']}"))["history"]
+    check("can be asked again" in str(h[-1]["content"]) or "can be asked again" in str(h[-2]["content"]), f"the model still believes that nobody is there: {h[-2:]}")
     return f"a silent command was stopped after {took:.0f} s (50 minutes in real use) and the job went on; a job that broke off has its report"
 
 
@@ -1562,6 +1575,54 @@ async def test_studio(v):
 
 
 test_studio.env = {"VOSA_FAKE_VIDEO": "1"}
+
+
+async def test_film_cut_off(v):
+    """VOSA is closed while a shot of a film is being made: it opens again, and the film is as it was."""
+    import sqlite3
+    f = await v.post("films", do="new", name="Cut off")
+    f["shots"][0]["what"] = "A door opens."
+    await v.post("films", do="save", film=f)
+    await v.stop()
+    d = sqlite3.connect(DATA / "vosa.db", timeout=20)
+    data = json.loads(d.execute("select data from films where id=?", (f["id"],)).fetchone()[0])
+    data["shots"][0]["state"] = "making"
+    d.execute("update films set data=? where id=?", (json.dumps(data), f["id"]))
+    d.commit()
+    d.close()
+    await v.start(fresh=False)
+    s = (await v.get("films"))["films"][0]["shots"][0]
+    check((s["what"], s["state"]) == ("A door opens.", ""), f"the shot after the start: {s}")
+    return "VOSA opens, the words are there, nothing turns"
+
+
+async def test_call_cut_off(v):
+    """VOSA is closed in the middle of a call: what was said is in the chat, and what was asked for can go on."""
+    from types import SimpleNamespace
+
+    from call import Call
+    from db import DB
+    await v.stop()
+    db = DB(DATA / "vosa.db")
+    try:
+        silent, c = db.new_chat(), db.new_chat()
+        for x in (silent, c):
+            db.set_chat(x["id"], extra={"voice": True})
+        k = Call(SimpleNamespace(db=db, emit=lambda *a: None), db.chat(c["id"]))
+        k.talk = [{"role": "user", "content": "Write a poem for Eva."}, {"role": "assistant", "content": "It is being started."}]
+        k.save()
+        k.save()  # nothing twice
+        k.tasks = [{"task": "Write a poem for Eva.", "state": "running"}, {"task": "Find a train.", "state": "done", "result": "The 7:42."}]
+        k.save()
+    finally:
+        db.c.close()
+    await v.start(fresh=False)
+    texts = [m["text"] for m in await v.get(f"messages?chat={c['id']}")]
+    check(texts[:3] == ["Write a poem for Eva.", "It is being started.", "The 7:42."] and len(texts) == 4 and "Write a poem for Eva." in texts[3] and "continue" in texts[3], f"the call after the start: {texts}")
+    now = await v.get(f"chat?id={c['id']}")
+    check("voice" not in now["extra"] and now["title"], f"a usual chat with a name: {now}")
+    check(silent["id"] not in str(await v.get("state")), "a call without a word leaves no empty chat")
+    return "the words, a finished result and the open order are there"
 
 
 async def test_question_waits(v):

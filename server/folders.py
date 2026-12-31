@@ -37,8 +37,8 @@ def signs(paths):
     return _together(_sign, paths, 100)
 
 
-def scan(folder, skip, most):
-    """path -> (time, size) of every file in the folder. None: there are too many. Windows gives these with the names, so no file is asked by itself: that took seconds in a folder with thousands."""
+def scan(folder, skip, most, left=None):
+    """path -> (time, size) of every file in the folder. None: there are too many. left: is given every folder that is skipped. Windows gives these with the names, so no file is asked by itself: that took seconds in a folder with thousands."""
     out, todo = {}, [str(folder)]
     while todo:
         try:
@@ -47,6 +47,8 @@ def scan(folder, skip, most):
                     if e.is_dir(follow_symlinks=False):
                         if e.name not in skip and not e.is_junction():
                             todo.append(e.path)
+                        elif left:
+                            left(e)
                     elif not e.is_symlink():
                         st = e.stat()
                         out[e.path] = st.st_mtime_ns, st.st_size

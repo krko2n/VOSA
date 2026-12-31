@@ -33,7 +33,7 @@ AGAIN = 1800  # seconds without a word; after them he greets you like somebody w
 DAYS = ("Good morning.", "Good afternoon.", "Good evening.")
 HELP = ("What can I do for you?", "How can I help?", "I am listening.")
 HERE_I_AM = ("Yes?", "I am here.", "Go ahead.", "I am listening.", "How can I help?")
-AT_ONCE = {"stop", "volume", "media", "time", "date", "timers_off"}  # nobody goes on speaking after these: no pause is waited for
+AT_ONCE = {"stop", "volume", "media", "time", "date", "timers_off", "timers_left"}  # nobody goes on speaking after these: no pause is waited for
 STEPS = 14
 TOOLS = [
     fn("open", "Open a program, a folder or a website, when nothing more is to be done in it.", {"what": S("its name")}),
@@ -638,21 +638,55 @@ class Jarvis:
         self.timers(self.timers() + [{"at": time.time() + seconds, "text": label, "kind": "timer", "long": orders.length(seconds)}])
         return f"Timer for {orders.length(seconds)}{', ' + label if label else ''}. It ends at {orders.spoken_time(time.time() + seconds)}."
 
-    async def do_reminder(self, at, text):
+    async def do_reminder(self, at, text, once=False):
         self.timers(self.timers() + [{"at": at, "text": text, "kind": "reminder"}])
         days = round((time.mktime((*time.localtime(at)[:3], 12, 0, 0, 0, 0, -1)) - time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1))) / 86400)
         day = "" if not days else "tomorrow " if days == 1 else time.strftime("%A " if days < 7 else "%A %d %B ", time.localtime(at))
-        return f"I will remind you {day}at {orders.spoken_time(at)}: {text}."
+        return f"I will remind you {day}at {orders.spoken_time(at)}: {text}.{' Only this once: my reminders do not come back by themselves.' if once else ''}"
 
-    async def do_timers_off(self, seconds=0):
-        """seconds: only the timer of that length, "cancel the 10 minute timer"."""
-        L = self.timers()
-        off = [t for t in L if t.get("long") == orders.length(seconds)] if seconds else L
-        n = len(off)
+    def which(self, kind="", seconds=0):
+        """The timers, the reminders or the alarms, or all; an alarm is a reminder with that word. seconds: only the timer of that length."""
+        sort = lambda t: "timer" if t["kind"] == "timer" else "alarm" if t["text"] in ("alarm", "wake up") else "reminder"
+        return [t for t in self.timers() if (not kind or sort(t) == kind) and (not seconds or t.get("long") == orders.length(seconds))]
+
+    async def do_timers_off(self, seconds=0, kind="", name=""):
+        """seconds: only the timer of that length, "cancel the 10 minute timer". "Stop the timer" leaves the reminders alone."""
+        L, off = self.timers(), self.which(kind, seconds)
+        if name:  # "cancel the pasta timer", "cancel my 7 am alarm"
+            at = orders.clock("at " + name)[0]
+            off = [t for t in off if name in orders.plain(t["text"]) or at and time.strftime("%I:%M", time.localtime(at)) == time.strftime("%I:%M", time.localtime(t["at"]))]
+        n, word = len(off), kind or "timer"
         if seconds and not n and L:
             return f"There is no timer for {orders.length(seconds)}."
         self.timers([t for t in L if t not in off])
-        return "There was no timer." if not n else "The timer is off." if n == 1 else f"All {n} timers and reminders are off."
+        rest = L if not n else []
+        more = f" Still there: {'; '.join(self.told(t) for t in rest[:3])}." if rest else ""
+        return f"There is no {word}{' for ' + name if name else ''}.{more}" if not n else f"The {word if kind else off[0]['kind']} is off." if n == 1 else f"{'Both' if n == 2 else f'All {n}'} {kind + 's' if kind else 'timers and reminders'} are off."
+
+    def told(self, t):
+        """One timer or reminder in words."""
+        left = max(1, t["at"] - time.time())
+        if t["kind"] == "timer":
+            return f"{orders.length(left if left < 600 else round(left / 60) * 60)} left on the {'timer for ' + t['text'] if t['text'] else 'timer' if len(self.which('timer')) == 1 else t['long'].replace('minutes', 'minute').replace('hours', 'hour').replace('seconds', 'second') + ' timer'}"
+        return f"{t['text']}, {'' if left < 43200 else time.strftime('%A ' if left < 6 * 86400 else '%A %d %B ', time.localtime(t['at']))}at {orders.spoken_time(t['at'])}"
+
+    async def do_timers_left(self, kind="", seconds=0):
+        """How much time is left."""
+        L = self.which(kind, seconds) or self.which(kind)
+        if not L:
+            return f"There is no {kind or 'timer'}."
+        s = ". ".join(self.told(t) for t in L[:4]) + (f". And {len(L) - 4} more" if len(L) > 4 else "") + "."
+        return s[0].upper() + s[1:]
+
+    async def do_timer_more(self, seconds):
+        """"Add 5 minutes to the timer": the one that ends first."""
+        L = self.timers()
+        t = next((t for t in L if t["kind"] == "timer"), None)
+        if not t:
+            return "There is no timer."
+        t["at"] += seconds
+        self.timers(L)
+        return f"It ends at {orders.spoken_time(t['at'])} now."
 
     async def clock(self):
         """Waits for the next timer without looking at the time again and again."""
@@ -977,6 +1011,7 @@ class Jarvis:
                 a = json.loads(c["arguments"] or "{}")
             except ValueError:
                 a = {}
+            a = a if isinstance(a, dict) else {}
             reply, aloud = await self.tool(chat, turn, c["name"], a, said)
             turn.llm += self.used_tool(c["name"], a, reply or "Not done yet.")
             if reply:
@@ -998,11 +1033,14 @@ class Jarvis:
         if name == "search_web":
             return await self.search(turn, a.get("query") or said, said), True
         if name == "timer":
-            name, a = "timer", {"seconds": max(1, float(a.get("minutes") or 0) * 60), "label": str(a.get("label") or "")[:60]}
+            s = minutes(a.get("minutes"))
+            if not s:
+                return "How long shall the timer run?", True
+            name, a = "timer", {"seconds": s, "label": str(a.get("label") or "")[:60]}
         elif name == "reminder":
             p = orders.parse(f"remind me {a.get('when', '')} to {a.get('text', '')}") or orders.parse(f"remind me at {a.get('when', '')} to {a.get('text', '')}")
-            if not p:
-                return "When shall I remind you?", True
+            if not p or p[0] != "reminder":
+                return "I can remind you only once, at a time you tell me." if orders.EVERY.search(orders.plain(str(a.get("when") or ""))) else "When shall I remind you?", True
             name, a = p
         elif name == "close_program":
             if not str(a.get("what") or "").strip():
@@ -1352,6 +1390,16 @@ class Jarvis:
         else:
             raise ValueError("Unknown order.")
         return web.json_response({})
+
+
+def minutes(x):
+    """The seconds of what a model gives for minutes: 5, "5", "five", "5 minutes", "half an hour". 0: no length of time."""
+    try:
+        s = float(x) * 60
+    except (TypeError, ValueError):
+        t = orders.TENS.sub(lambda m: str(orders.NUM[m[1]] + orders.NUM[m[2]]), orders.plain(str(x or "")))
+        s = got[0] if (got := orders.span(t) or orders.span(t + " minutes")) else 0
+    return s if 1 <= s <= 86400 * 2 else 0
 
 
 def quoted(text, task, win):

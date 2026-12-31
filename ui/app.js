@@ -55,7 +55,7 @@ function sidebar() {
 const flips = el => { el._flip = true; return el; };  // chats that move up the list glide there
 function chatMenu(a, c) {
   pop(a, [opt('pen', 'Rename', null, { run: () => { const i = h('input.field', { value: c.title }); dialog('Rename chat', i, [{ label: 'Rename', run: () => post('chat', { id: c.id, title: i.value.trim() || c.title }) }]); } }),
-    opt('close', 'Delete', null, { run: () => dialog('Delete this chat?', h('p.t2', {}, `"${c.title}" and its notes are removed for good. Files it made stay in their folder.`), [{ label: 'Delete chat', cls: 'red', run: () => post('delete_chat', { id: c.id }) }]) })]);
+    opt('close', 'Delete', null, { run: () => dialog('Delete this chat?', h('p.t2', {}, `"${c.title}" and its notes are removed for good. Files it made stay in their folder. The copy that VOSA keeps for emergencies forgets it with the next one, about once a week.`), [{ label: 'Delete chat', cls: 'red', run: () => post('delete_chat', { id: c.id }) }]) })]);
 }
 export function projectDialog(p) {
   const n = h('input.field', { id: 'project-name', value: p?.name || '' }), f = h('input.field', { id: 'project-folder', value: p?.folder || '', placeholder: 'empty: a new folder in ' + S.output, disabled: !!p }), t = h('textarea.field', { id: 'project-text', rows: 5, value: p?.instructions || '' });
@@ -136,4 +136,4 @@ S.chats.forEach(c => { c.extra = typeof c.extra === 'string' ? JSON.parse(c.extr
 await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio', 'jarvis'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
 let tabbed = 0; addEventListener('keydown', e => { if (e.key === 'Tab') tabbed = Date.now(); }, true);
 addEventListener('focusin', e => { if (e.target.id === 'side-toggle' && Date.now() - tabbed > 400 && !e.target.matches(':active')) document.querySelector('.composer textarea')?.focus(); });  // Windows gives the first button the focus when the window comes to the front, and it stood there with a white frame
-render(); connect(); document.querySelector('.composer textarea')?.focus(); host('first');  // VOSA.exe may have a chat or page to show
+render(); connect(); document.querySelector('.composer textarea')?.focus(); host('first'); fire('unsaved');  // VOSA.exe may have a chat or page to show

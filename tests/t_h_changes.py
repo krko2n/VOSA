@@ -98,8 +98,9 @@ async def test_mind_changed(v):
     await v.until("async () => { const { S } = await import('/ui/core.js'); return S.view === 'chat' && S.chat?.id; }", None, 20)
     new = await core(v, "return S.chat.id")
     await v.post("stop", chat=new)
-    check((await v.get(f"chat?id={new}"))["extra"].get("persona") == "Pirate", "the persona picked for a new chat was forgotten")
+    got = (await v.get(f"chat?id={new}"))["extra"].get("persona")  # before it is deleted: a deleted persona leaves its chats
     await v.post("skills", do="persona", name="Pirate", text="")
+    check(got == "Pirate", "the persona picked for a new chat was forgotten")
     await v.post("stop", chat=busy_one)
     return "folder, files, words and persona as chosen last"
 

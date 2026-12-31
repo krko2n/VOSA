@@ -90,7 +90,7 @@ class Hands:
         self.pw = await async_playwright().start()
         shutil.rmtree(os.path.join(PROFILE, "Default", "Sessions"), ignore_errors=True)  # never reopen the pages of a run that was cut off
         self.ctx = await self.pw.chromium.launch_persistent_context(
-            PROFILE, channel="msedge", headless=True, chromium_sandbox=False, accept_downloads=False, viewport={"width": SHOW[0], "height": SHOW[1]},
+            PROFILE, channel=os.environ.get("VOSA_TEST") and os.environ.get("VOSA_BROWSER_CHANNEL") or "msedge", headless=True, chromium_sandbox=False, accept_downloads=False, viewport={"width": SHOW[0], "height": SHOW[1]},
             args=["--mute-audio", "--disable-background-networking", "--no-first-run", "--disable-sync", "--disable-component-update", "--disable-domain-reliability", "--disable-default-apps", "--no-pings", "--disable-features=msEdgeSidebarV2,msSmartScreenProtection,OptimizationHints,MediaRouter,msImplicitSignin,msLoadOneAuthInBackground,msIdentityCore,msEnableMATSTelemetry,msOneAuthWAM,msForceOneAuthWAM",
                   f"--proxy-server=http://127.0.0.1:{await self.gate.start()}", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"], service_workers="block")
 
