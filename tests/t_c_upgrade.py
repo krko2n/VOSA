@@ -1596,6 +1596,35 @@ async def test_film_cut_off(v):
     return "VOSA opens, the words are there, nothing turns"
 
 
+async def test_call_cut_off(v):
+    """VOSA is closed in the middle of a call: what was said is in the chat, and what was asked for can go on."""
+    from types import SimpleNamespace
+
+    from call import Call
+    from db import DB
+    await v.stop()
+    db = DB(DATA / "vosa.db")
+    try:
+        silent, c = db.new_chat(), db.new_chat()
+        for x in (silent, c):
+            db.set_chat(x["id"], extra={"voice": True})
+        k = Call(SimpleNamespace(db=db, emit=lambda *a: None), db.chat(c["id"]))
+        k.talk = [{"role": "user", "content": "Write a poem for Eva."}, {"role": "assistant", "content": "It is being started."}]
+        k.save()
+        k.save()  # nothing twice
+        k.tasks = [{"task": "Write a poem for Eva.", "state": "running"}, {"task": "Find a train.", "state": "done", "result": "The 7:42."}]
+        k.save()
+    finally:
+        db.c.close()
+    await v.start(fresh=False)
+    texts = [m["text"] for m in await v.get(f"messages?chat={c['id']}")]
+    check(texts[:3] == ["Write a poem for Eva.", "It is being started.", "The 7:42."] and len(texts) == 4 and "Write a poem for Eva." in texts[3] and "continue" in texts[3], f"the call after the start: {texts}")
+    now = await v.get(f"chat?id={c['id']}")
+    check("voice" not in now["extra"] and now["title"], f"a usual chat with a name: {now}")
+    check(silent["id"] not in str(await v.get("state")), "a call without a word leaves no empty chat")
+    return "the words, a finished result and the open order are there"
+
+
 async def test_question_waits(v):
     """A question that nobody has answered yet holds no other chat up, and what it asked about is looked at again afterwards."""
     d = folder("question-waits")

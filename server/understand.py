@@ -85,9 +85,12 @@ def install(app):
             unheard = ""
             try:
                 text = await app.voice.listen(wav, "auto", "") if wav else ""
-            except RuntimeError as e:
+            except asyncio.CancelledError:
+                await app.voice.close()  # stopped: an hour of sound would keep the graphics card busy to its end
+                raise
+            except (RuntimeError, OSError) as e:
                 if not pics:
-                    raise
+                    raise RuntimeError(str(e) or "Hearing this recording took too long.") from e
                 text, unheard = "", f"Its sound could not be heard. {e}"  # the pictures still help
             part = " Only this first hour was heard, not the rest; say so." if sec > 3599 else ""
             what = unheard or (f"Spoken words ({sec:.0f} s of sound){':' if not part else '.' + part + ' The words:'} {text}" if text else "There are no spoken words in it." if wav else "It has no sound.")
