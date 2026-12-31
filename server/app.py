@@ -414,7 +414,9 @@ class App:
         if d["do"] == "delete":
             self.db.x("delete from memory where id=?", d["id"])
         elif d["do"] == "edit":
-            self.db.x("update memory set text=? where id=?", d["text"][:400], d["id"])
+            if not d["text"].strip():
+                raise ValueError("Write a note first, or delete it.")
+            self.db.x("update memory set text=? where id=?", " ".join(d["text"].split())[:400], d["id"])
         elif d["do"] == "pin":
             self.db.x("update memory set pinned=? where id=?", int(d["pinned"]), d["id"])
         elif d["do"] == "move":
@@ -487,15 +489,25 @@ class App:
         if d.get("do") == "delete":
             self.db.x("delete from projects where id=?", d["id"])
             self.db.x("update chats set project=null where project=?", d["id"])
+            self.emit("project", {"id": d["id"]})
             return _json({})
-        if d.get("id"):
-            self.db.x("update projects set name=?, instructions=? where id=?", d["name"], d.get("instructions", ""), d["id"])
-            return _json(self.db.one("select * from projects where id=?", d["id"]))
         name = d["name"].strip()
         if not name:
             raise ValueError("Give the project a name.")
-        folder = d.get("folder") or str(OUTPUT / (slug(name) or "project"))
-        await asyncio.to_thread(label_low, folder)
+        if d.get("id"):
+            self.db.x("update projects set name=?, instructions=? where id=?", name, d.get("instructions", ""), d["id"])
+            return _json(self.db.one("select * from projects where id=?", d["id"]))
+        folder, n = (d.get("folder") or "").strip().strip('"'), 1  # Explorer copies a path in quotation marks
+        if not folder:
+            taken = {(r["folder"] or "").lower() for r in self.db.q("select folder from projects")}
+            while not folder or folder.lower() in taken:  # names in other letters all become "project"; two projects must not share their files unasked
+                folder, n = str(OUTPUT / ((slug(name) or "project") + (f"-{n}" if n > 1 else ""))), n + 1
+        try:
+            await asyncio.to_thread(label_low, folder)
+        except PermissionError:
+            raise
+        except OSError:
+            raise ValueError(f"The folder {folder} cannot be opened or made. Is the drive there, and is the name allowed in Windows?") from None
         pid = uuid.uuid4().hex[:10]
         self.db.x("insert into projects values(?,?,?,?,?)", pid, name, folder, d.get("instructions", ""), time.time())
         p = self.db.one("select * from projects where id=?", pid)

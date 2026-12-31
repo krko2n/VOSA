@@ -1,6 +1,6 @@
 // Every command by name (Ctrl+Shift+P), and the keyboard shortcuts.
 import { S, h, icon, post, on, fire, toast, guardErr } from './core.js';
-import { settings } from './pages.js';
+import { settings, sections } from './pages.js';
 import { setChat, permOf, PERMS } from './thread.js';
 import { TABS, show } from './panes.js';
 
@@ -15,7 +15,7 @@ const all = () => [['pen', 'New chat', () => { fire('mode', 'chat'); fire('home'
   ...PERMS.map(([k, t, note, ic]) => [ic, `Permissions: ${t}`, () => setChat({ perm: k }), '', note]), ...['off', 'low', 'medium', 'high'].map(x => ['sliders', `Thinking: ${x}`, () => setChat({ thinking: x })]),
   ['cpu', 'Model: Auto', () => setChat({ model: 'auto' })], ...S.models.map(m => ['cpu', `Model: ${m.name}`, () => setChat({ model: m.id }), '', m.job]),
   chat() && ['memory', 'Compact older messages', async () => { toast('Compacting'); await post('compact', { chat: S.chat.id }); toast('Older messages are now a summary'); }],
-  ['chess', 'Play chess', () => fire('view', 'chess')], ['image', 'Library', () => fire('view', 'library')], ['cpu', 'Models', () => fire('view', 'models')], ...Object.entries(settings).map(([k, s]) => ['gear', `Settings: ${s.title}`, () => fire('view', 'settings:' + k)])].filter(Boolean);
+  ['chess', 'Play chess', () => fire('view', 'chess')], ['image', 'Library', () => fire('view', 'library')], ['cpu', 'Models', () => fire('view', 'models')], ...sections().map(([k, s]) => ['gear', `Settings: ${s.title}`, () => fire('view', 'settings:' + k)])].filter(Boolean);
 /** Letters in order are enough: "opt" finds "Open pane: Terminal". Whole words come first. */
 const score = (t, q) => { t = t.toLowerCase(); const i = t.indexOf(q); if (i >= 0) return i ? /\W/.test(t[i - 1]) ? 1 : 2 : 0; let k = 0; for (const c of t) if (c === q[k]) k++; return k === q.length ? 3 : 9; };
 export function palette() {
@@ -28,6 +28,6 @@ export function palette() {
 on('palette', palette);
 addEventListener('keydown', e => {
   if (!e.ctrlKey || e.altKey) return; const key = 'Ctrl+' + (e.shiftKey ? 'Shift+' : '') + (e.key.length === 1 ? e.key.toUpperCase() : e.key), k = KEYS.find(x => x[0] === key);
-  if (key === 'Ctrl+Shift+P') { e.preventDefault(); palette(); } else if (k?.[2]) { e.preventDefault(); k[2](); }
+  if (key === 'Ctrl+Shift+P') { e.preventDefault(); palette(); } else if (k?.[2]) { e.preventDefault(); if (!document.querySelector('.dlg')) k[2](); }  // nothing changes behind an open dialog
 });
 settings.keys = { title: 'Shortcuts', draw: () => [h('h1.hl', {}, 'Shortcuts'), h('p.lead', {}, 'Every command is also in the list that Ctrl+Shift+P opens.'), h('section.s', {}, KEYS.map(([k, t]) => h('div.block', {}, t, h('span.st', {}, h('kbd', {}, k)))), h('button.btn', { style: 'margin-top:14px', onclick: palette }, 'Show all commands'))] };

@@ -12,6 +12,8 @@ def cap_chars(agent):
 def save(agent, chat, turn, text, scope):
     db = agent.db
     text = " ".join(text.split())[:400]
+    if not text:
+        raise ValueError("Write a note first.")
     same = db.one("select id from memory where lower(text)=lower(?) and scope=?", text, scope)
     if same:
         return "Already saved."
@@ -39,7 +41,7 @@ def search(agent, chat, turn, words):
     db = agent.db
     out = []
     like = [w for w in words.lower().split() if len(w) > 2]
-    for r in db.q("select m.text, c.title, c.id from memory m left join chats c on c.id=m.chat where m.scope='chat' and m.chat<>?", chat["id"]):
+    for r in db.q("select m.text, c.title, c.id from memory m left join chats c on c.id=m.chat where m.scope='chat' and m.chat is not ?", chat["id"]):
         if any(w in r["text"].lower() for w in like):
             out.append(f"From the chat \"{r['title'] or 'untitled'}\" (saved note): {r['text']}")
     for r in db.search(words, not_chat=chat["id"], limit=8):
