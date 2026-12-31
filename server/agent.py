@@ -903,16 +903,17 @@ class Agent:
             self.db.x("insert into changes values(?,?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat["id"], path, before, after,
                       time.time(), "open", turn.mid)
 
-    def _photo(self, folder):
-        """The files of the folder as they are before a command: (their signs, their bytes)."""
+    def _photo(self, folder, early=False):
+        """The files of the folder as they are before a command: (their signs, their bytes). early: only to have them in memory, so not when they do not fit there."""
         now = folders.scan(folder, SKIP_DIRS)
-        raw = folders.contents(folder, {p: s for p, s in (now or {}).items() if s[1] < 400_000})
+        small = {p: s for p, s in (now or {}).items() if s[1] < 400_000}
+        raw = {} if early and sum(s[1] for s in small.values()) > folders.ROOM else folders.contents(folder, small)
         folders.forget(folder, now or {})
         return now, raw
 
     async def _early(self, cid, folder):
         """At the start of a job in Code, while the model loads and reads: what its first command would wait for. If something goes wrong here, the command says so itself."""
-        for part in (self.sandbox.ready(), asyncio.to_thread(self._photo, folder)) if folder else (self.sandbox.ready(),):
+        for part in (self.sandbox.ready(), asyncio.to_thread(self._photo, folder, True)) if folder else (self.sandbox.ready(),):
             with contextlib.suppress(Exception):
                 await part
 
