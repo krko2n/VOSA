@@ -149,6 +149,45 @@ async def test_cues(v):
     return "finished, needs you, stuck and failed: sound and notification only when VOSA is not in front; settings kept; nothing played in tests"
 
 
+async def test_quick_hands(v):
+    """Two chats opened in a hurry, a message that cannot be sent, a second Enter, a chat deleted at work, and a window that comes to a running answer late."""
+    p, d = v.page, folder("hands")
+    a = await scripted(v, "first chat", ("list_files", {"path": "."}), folder=str(d))
+    b = await scripted(v, "second chat", ("list_files", {"path": "."}), folder=str(d))
+
+    async def late(route):
+        await asyncio.sleep(0.5)
+        await route.continue_()
+    await p.route(f"**/api/messages?chat={a}", late)
+    await p.click(f'[data-chat="{a}"]')
+    await p.click(f'[data-chat="{b}"]')
+    await asyncio.sleep(1)
+    await p.unroute(f"**/api/messages?chat={a}")
+    check(await p.inner_text(".mine") == "second chat", "the messages of another chat are shown")
+    await p.route("**/api/send", lambda r: r.abort())
+    await p.fill(".composer textarea", "words that matter")
+    await p.press(".composer textarea", "Enter")
+    await p.wait_for_selector(".toast.bad")
+    await core(v, "fire('render')")
+    check(await p.input_value(".composer textarea") == "words that matter", "a message that could not be sent is lost")
+    await p.unroute("**/api/send")
+    v.errors[:] = [e for e in v.errors if "ERR_FAILED" not in e]  # that one was made here
+    await p.fill(".composer textarea", "")
+    await p.press(".composer textarea", "Enter")
+    await p.press(".composer textarea", "Enter")
+    check(await core(v, "return S.view") == "chat", "Enter in an empty box started a call")
+    # words that came while the window did not listen: it asks for the whole text instead of leaving them out; words it has are not repeated
+    got = await core(v, """const m = S.msgs.at(-1), b = m.blocks.find(x => x.type === 'text'), whole = b.text, say = (text, at) => fire('delta', { chat: S.chat.id, message: m.id, id: b.id, text, at }), out = [];
+        b.text = whole.slice(0, 4); say(whole.slice(2, 6), 2); out.push(b.text === whole.slice(0, 6)); say('!', 500); await new Promise(r => setTimeout(r, 600)); out.push(S.msgs.at(-1).blocks.find(x => x.type === 'text').text === whole); return out""")
+    check(got == [True, True], f"late words: {got}")
+    await again(v, b, "work", ("run_command", {"command": "ping -n 8 127.0.0.1 >nul"}), wait=False)
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await v.post("delete_chat", id=b)
+    await asyncio.sleep(1)
+    check(await core(v, "return !S.chats.some(c => !c || c.id === a)", b), "a deleted chat came back")
+    return "nothing mixed up, nothing lost"
+
+
 async def test_queue(v):
     """Messages written while an answer is running wait in line and can be changed, removed or sent."""
     p, d = v.page, folder("queue")

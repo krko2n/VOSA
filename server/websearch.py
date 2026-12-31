@@ -132,8 +132,7 @@ class Search:
 
         async def on_delta(kind, piece):
             if kind == "text":
-                b["text"] += piece
-                self.agent.emit("delta", {"chat": chat["id"], "message": turn.mid, "id": b["id"], "text": piece})
+                turn.write(b, piece)
         ask = (f"Write a report that answers: {q}\n\nUse only these notes. After every fact put its source number like [2]. Say where sources disagree and what they do not answer. "
                "Start with the answer in 2 sentences, then short sections with headings. No source list at the end.\n\n" + "\n\n".join(notes))
         r = await self.app.models.chat("main", [{"role": "user", "content": ask}], None, on_delta, temperature=0.3, max_tokens=2500, chat_template_kwargs={"enable_thinking": False})

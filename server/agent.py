@@ -66,6 +66,7 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
+        self.long = {}  # block id -> how long its text is, as the window counts
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
     def add(self, **b):
@@ -74,7 +75,15 @@ class Turn:
         self.push(b)
         return b
 
+    def write(self, b, piece, **more):
+        """More words for a block. They go out with the place where they belong, so that a window that came later or lost its connection neither misses nor repeats any."""
+        at = self.long.get(b["id"]) or wide(b["text"])
+        b["text"] += piece
+        self.long[b["id"]] = at + wide(piece)
+        self.agent.emit("delta", {"chat": self.chat["id"], "message": self.mid, "id": b["id"], "text": piece, "at": at, **more})
+
     def push(self, b):
+        self.long.pop(b["id"], None)
         self.agent.emit("block", {"chat": self.chat["id"], "message": self.mid, "block": b})
         if time.time() - self.saved > 2:
             self.save()
@@ -516,7 +525,6 @@ class Agent:
                     if cur["think"] is None:
                         cur["think"] = turn.add(type="think", text="", seconds=0)
                     b = cur["think"]
-                    b["text"] += piece
                     b["seconds"] = round(time.time() - cur["t0"])
                 else:
                     if cur["b"] is None:
@@ -524,8 +532,7 @@ class Agent:
                             return
                         cur["b"] = turn.add(type="text", text="")
                     b = cur["b"]
-                    b["text"] += piece
-                self.emit("delta", {"chat": chat["id"], "message": turn.mid, "id": b["id"], "text": piece, "seconds": b.get("seconds")})
+                turn.write(b, piece, seconds=b.get("seconds"))
 
             script = self.scripts.get(chat["id"])
             if script is not None:
@@ -1106,6 +1113,11 @@ class Agent:
         self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
+
+
+def wide(s):
+    """The length of a text as JavaScript counts it: an emoji is two."""
+    return len(s) + sum(c > "\uffff" for c in s)
 
 
 def size_of(m):

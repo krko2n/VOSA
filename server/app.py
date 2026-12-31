@@ -232,7 +232,11 @@ class App:
         return _json(self.db.chat(req.query["id"]))
 
     async def get_messages(self, req):
-        return _json(self.db.messages(req.query["chat"]))
+        rows, turn = self.db.messages(req.query["chat"]), self.agent.turns.get(req.query["chat"])
+        for m in rows if turn else ():
+            if m["id"] == turn.mid:  # the answer that is being written: as it is now, not as it was last saved
+                m["blocks"], m["meta"] = turn.blocks, turn.meta
+        return _json(rows)
 
     async def get_search(self, req):
         return _json(self.db.search(req.query["q"]))
@@ -539,7 +543,10 @@ class App:
 
     async def post_delete_chat(self, req):
         cid = (await req.json())["id"]
+        t = self.agent.tasks.get(cid)
         await self.agent.stop(cid)
+        if t:  # its last words must not come after the chat is gone
+            await asyncio.wait({t}, timeout=10)
         self.db.delete_chat(cid)
         self.emit("chat_gone", {"id": cid})
         return _json({})
