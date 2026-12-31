@@ -106,8 +106,10 @@ class Films:
                 f[k] = d[k]
         if "small" in d and os.environ.get("VOSA_TEST"):
             f["small"] = bool(d["small"])
-        if f["shape"] not in SIZE or f["gen"] not in self.gens():
-            raise ValueError("This shape or this video model does not exist.")
+        if f["shape"] not in SIZE:
+            raise ValueError("This shape does not exist.")
+        if f["gen"] not in (gens := self.gens()):  # none installed yet, or that one was deleted: what was written is kept all the same
+            f["gen"] = next(iter(gens), None)
         if "shots" in d:
             old = {s["id"]: s for s in f["shots"]}
             f["shots"] = []
@@ -137,6 +139,8 @@ class Films:
         if self.busy and not self.busy[1].done():
             raise ValueError("The studio is still working on a film.")
         f = self.film(fid)
+        if f["gen"] not in self.gens():
+            raise ValueError("There is no video model on this SSD, so no shot can be made. SETUP.md says how to add ComfyUI and one.")
         todo = [s["id"] for s in f["shots"] if s["id"] in ids and (s["what"].strip() or s["prompt"].strip())]
         if not todo:
             raise ValueError("Write first what happens in the shot.")
@@ -334,6 +338,19 @@ def sound(clip, rate, seconds):
     return np.pad(a, ((0, 0), (0, want - a.shape[1]))).astype(np.float32)
 
 
+def fit(fr, w, h):
+    """One picture in the size of the film. A clip from before the shape was changed gets black edges; stretched, its people would be too thin."""
+    import numpy as np
+    k = min(w / fr.width, h / fr.height)
+    a, b = min(w, round(fr.width * k)), min(h, round(fr.height * k))
+    if w - a < 4 and h - b < 4:
+        return fr.to_ndarray(format="rgb24", width=w, height=h)
+    out = np.zeros((h, w, 3), np.uint8)
+    x, y = (w - a) // 2, (h - b) // 2
+    out[y:y + b, x:x + a] = fr.to_ndarray(format="rgb24", width=a, height=b)
+    return out
+
+
 def join(clips, to, soft):
     """One film from many clips, with hard cuts or a short soft change. Returns its length in seconds."""
     import av
@@ -383,7 +400,7 @@ def join(clips, to, soft):
         keep, last = n if i < len(clips) - 1 else 0, []
         with av.open(x) as c:
             for k, fr in enumerate(c.decode(video=0)):
-                img = fr.to_ndarray(format="rgb24", width=w, height=h)
+                img = fit(fr, w, h)
                 if k < len(held):
                     p = (k + 1) / (len(held) + 1)
                     img = (held[k] * (1 - p) + img * p).astype(np.uint8)

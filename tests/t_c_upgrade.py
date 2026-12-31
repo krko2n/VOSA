@@ -1450,6 +1450,10 @@ async def test_studio(v):
 
     def color(a):
         return [int(n) for n in a[4, 4]]
+    # a clip in another shape is not stretched
+    import studio
+    fr = studio.fit(av.VideoFrame.from_ndarray(__import__("numpy").full((320, 176, 3), 255, "uint8"), format="rgb24"), 320, 176)
+    check(fr.shape == (176, 320, 3) and fr[88, 4].max() < 5 and fr[88, 160].min() > 250, "a portrait clip in a wide film has no black edges")
     await v.home("chat")
     await p.click('[data-nav="studio"]')
     await p.wait_for_selector('[data-shot] textarea')
