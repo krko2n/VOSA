@@ -4,7 +4,7 @@ import { patch, rise } from './smooth.js';
 import { settings } from './pages.js';
 
 S.updates = null;
-const GB = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`, sum = l => l.reduce((a, f) => a + f.size, 0);
+const GB = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 5e5 ? `${Math.max(1, Math.round(n / 1e6))} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`, sum = l => l.reduce((a, f) => a + f.size, 0);
 const send = (what, more = {}) => guardErr(async () => {
   const was = S.updates;
   if (what === 'now' && !was.job) { const first = was.found.find(f => (more.ids || was.found.map(x => x.id)).includes(f.id)); if (first) { S.updates = { ...was, result: null, job: { name: first.name, text: 'Starting', part: null } }; show(); } }  // the click is answered before the server is
@@ -38,11 +38,12 @@ function details() {
 settings.updates = { title: 'Updates', draw: () => {
   const u = S.updates || { found: [], auto: true };
   const row = (t, sub, right) => h('div.upd-set', {}, h('div', {}, h('b', {}, t), h('small', {}, sub)), right);
-  return [h('h1.hl', {}, 'Updates'), h('p.lead', {}, 'Newer versions of the engine and the models. Your chats and settings stay.'), h('section.s', { style: 'display:grid;gap:10px;max-width:720px' }, row('Look for new versions once a day', 'Fetches version lists from GitHub and Hugging Face. Nothing about you or this PC is sent.', h('button.switch', { id: 'upd-auto', role: 'switch', 'aria-checked': String(!!u.auto), 'aria-label': 'Look for new versions once a day', class: u.auto ? 'on' : '', onclick: () => send('auto', { on: !S.updates.auto })() })),
+  return [h('h1.hl', {}, 'Updates'), h('p.lead', {}, 'Newer versions of the engine, the models and the global prompt. Your chats and settings stay.'), h('section.s', { style: 'display:grid;gap:10px;max-width:720px' }, row('Look for new versions once a day', 'Fetches version lists from GitHub and Hugging Face. Nothing about you or this PC is sent.', h('button.switch', { id: 'upd-auto', role: 'switch', 'aria-checked': String(!!u.auto), 'aria-label': 'Look for new versions once a day', class: u.auto ? 'on' : '', onclick: () => send('auto', { on: !S.updates.auto })() })),
     row('Suggest new models too', 'At most one at a time: new, much used, and it has to fit this PC.', h('button.switch', { id: 'upd-new', role: 'switch', 'aria-checked': String(!!u.new), 'aria-label': 'Suggest new models too', class: u.new ? 'on' : '', onclick: () => send('new', { on: !S.updates.new })() })),
     row(u.found.length ? `${u.found.length} new` : 'Everything is up to date', u.last ? `Last look: ${when(u.last)}` : 'Not looked yet', h('div', { style: 'display:flex;gap:8px' }, u.found.length ? h('button.btn', { 'data-update': 'details', onclick: details }, 'Show') : null,
       h('button.btn', { id: 'upd-look', onclick: guardErr(async e => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Looking'; const r = await post('updates', { do: 'look' }); S.updates = r; show(); fire('render'); if (r.wrong.length) toast('Not every list could be fetched. Is there a connection?', true); }) }, 'Look now'))),
-    u.old ? row('Go back', `An update replaces the version before. The engine of before (build ${u.old}) stays for one day, in case the new one is worse, and is then deleted by itself.`, h('button.btn', { 'data-update': 'back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'back' }); show(); fire('render'); toast('The old engine is back'); }) }, 'Go back')) : null)];
+    u.old ? row('Go back', `An update replaces the version before. The engine of before (build ${u.old}) stays for one day, in case the new one is worse, and is then deleted by itself.`, h('button.btn', { 'data-update': 'back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'back' }); show(); fire('render'); toast('The old engine is back'); }) }, 'Go back')) : null,
+    u.prompt?.back ? row('Go back to the global prompt of before', `Version ${u.prompt.version} of the rules every chat starts with came with an update. The version before it takes its place again.`, h('button.btn', { 'data-update': 'prompt_back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'prompt_back' }); show(); fire('render'); toast('The global prompt of before is back'); }) }, 'Go back')) : null)];
 } };
 on('updates', d => { S.updates = d; show(); });
 get('updates').then(d => { S.updates = d; show(); }).catch(() => {});

@@ -1,6 +1,7 @@
-"""Newer versions of what VOSA is made of: the engine that runs the models, and the models. Looked up once a day, installed with one click, taken back when a test fails.
+"""Newer versions of what VOSA is made of: the engine that runs the models, the models, and the global prompt (prompt.py). Looked up once a day, installed with one click, taken back when a test fails.
 Only version lists are fetched; nothing about this PC or its user is sent."""
 import asyncio
+import base64
 import calendar
 import hashlib
 import json
@@ -21,6 +22,7 @@ import catalog
 import getmodel
 import hw as hwmod
 import idle
+import prompt
 from paths import BIN, DATA, MODELS_LLM, ROOT
 
 GITHUB = os.environ.get("VOSA_GITHUB") or "https://api.github.com"
@@ -35,6 +37,7 @@ KEEP = DAY  # how long the replaced engine stays
 RIPE = 0 if FAKE else 3 * DAY  # a build that is a few days old has met other people's PCs first
 ORIGINS = Path(os.environ.get("VOSA_ORIGINS") or Path(__file__).with_name("origins.json"))
 UA = {"User-Agent": "update-check"}
+RULES = os.environ.get("VOSA_PROMPT_REPO") or "krko2n/VOSA"  # where a newer global prompt is looked for: only this file, on the main branch
 
 
 def build_of(folder):
@@ -75,7 +78,7 @@ class Updates:
         s, now = self.s, time.time()
         found = [{k: f[k] for k in ("id", "kind", "name", "from", "to", "size", "text")} for f in s["found"]]
         return {"found": found, "card": [f["id"] for f in found if s["hidden"].get(f["id"] + f["to"], 0) < now], "auto": s["auto"], "new": s["new"], "last": s["last"], "plan": s["plan"], "job": self.job,
-                "result": s["result"], "old": self.old(), "build": self.build}
+                "result": s["result"], "old": self.old(), "build": self.build, "prompt": {"version": prompt.version(), "back": prompt.can_go_back()}}
 
     def old(self):
         f = BINS / ".old" / "version.json"
@@ -90,7 +93,7 @@ class Updates:
             self.build = await asyncio.to_thread(build_of, "llama-cuda13")
         found, wrong = [], []
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40), headers=UA) as http:
-            for part in (self.engine, self.models, *([self.fresh] if self.s["new"] else [])):
+            for part in (self.engine, self.models, self.rules, *([self.fresh] if self.s["new"] else [])):
                 try:
                     found += await part(http)
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, OSError) as e:
@@ -149,6 +152,21 @@ class Updates:
                 out.append({"id": mid, "kind": "model", "name": m["name"], "from": "your version", "to": files[0]["sha256"][:8], "size": sum(f["size"] for f in files), "files": files,
                             "text": "Its maker has published a corrected file. The old file is replaced once the new one has answered a question."})
         return out
+
+    async def rules(self, http):
+        """A global prompt with a higher version number. It is small, so its text comes with the look and is checked here; nothing is downloaded later."""
+        async with http.get(f"{GITHUB}/repos/{RULES}/contents/server/global-prompt.md") as r:
+            if r.status != 200:
+                return []  # no such file: nothing newer
+            d = await r.json(content_type=None)
+        text = base64.b64decode(d["content"]).decode("utf8").replace("\r\n", "\n")
+        head, parts = prompt.check(text)
+        if head["version"] <= prompt.version():
+            return []
+        now = {line for s in prompt.LIMIT for line in prompt.sent(*prompt.load(), s)}
+        new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in now]
+        return [{"id": "prompt", "kind": "prompt", "name": "Global prompt", "from": f"version {prompt.version()}", "to": f"version {head['version']}", "size": len(text.encode()), "files": [], "body": text,
+                 "text": "The rules every chat starts with. " + ("New or changed: " + " ".join(new)[:600] if new else "Some rules are taken out; none is new.") + " You can go back in Settings."}]
 
     async def fresh(self, http):
         """At most one model that is new, much used, known to the engine that is installed, and fits this PC. From one careful maker of GGUF files."""
@@ -209,11 +227,11 @@ class Updates:
                 self.job["name"] = u["name"]
                 try:
                     self.step("Connecting")
-                    folder = await self.fetch(u)
+                    folder = None if u["kind"] == "prompt" else await self.fetch(u)
                     if self.app.agent.gpu.locked():
                         self.step("Waiting until the answer is finished")
                     async with self.app.agent.alone():  # waits until no answer is running, and holds new ones back
-                        await {"engine": self.put_engine, "model": self.put_model, "new": self.put_new}[u["kind"]](u, folder)
+                        await {"engine": self.put_engine, "model": self.put_model, "new": self.put_new, "prompt": self.put_prompt}[u["kind"]](u, folder)
                     done.append(u)
                 except asyncio.CancelledError:
                     raise
@@ -224,7 +242,7 @@ class Updates:
             self.job = None
             ids = {u["id"] for u in done}
             self.put(plan=None, found=[f for f in self.s["found"] if f["id"] not in ids],
-                     result={"time": time.time(), "done": [f"{u['name']}, {u['to']}" if u["kind"] == "engine" else u["name"] for u in done], "bad": bad} if done or bad else None)
+                     result={"time": time.time(), "done": [f"{u['name']}, {u['to']}" if u["kind"] in ("engine", "prompt") else u["name"] for u in done], "bad": bad} if done or bad else None)
         for u in done:
             for x in STORE.glob(u["id"] + "-*"):
                 shutil.rmtree(x, ignore_errors=True)
@@ -388,6 +406,9 @@ class Updates:
             keep.unlink(missing_ok=True)
         self.db.set("updates", {**self.s, "hashes": {**self.s["hashes"], **{f"{u['id']}/{f['name']}": f["sha256"] for f in u["files"]}}})
 
+    async def put_prompt(self, u, _):
+        await asyncio.to_thread(prompt.install, u["body"])  # checked once more there; the next message of every chat reads the new rules
+
     async def put_new(self, u, d):
         to = getmodel.TARGET / u["folder"]
         if to.exists():
@@ -477,6 +498,13 @@ class Updates:
                 await asyncio.to_thread(self.swap_back)
                 self.build = build
             self.put(found=[f for f in self.s["found"] if f["id"] != "engine"])
+        elif do == "prompt_back":
+            if not prompt.can_go_back() or self.task and not self.task.done():
+                raise ValueError("There is no older global prompt to go back to.")
+            was = prompt.version()
+            async with self.app.agent.alone():
+                await asyncio.to_thread(prompt.back)
+            self.put(found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
         return web.json_response(self.shown())
 
 
