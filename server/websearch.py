@@ -28,6 +28,7 @@ class Search:
         url = (self.app.db.get("searxng") or "").rstrip("/")
         if not url:
             raise Unreachable(UNSET)
+        url = url if "://" in url else "http://" + url
         why = ""
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12, sock_connect=5)) as s:
@@ -35,9 +36,9 @@ class Search:
                     if r.status == 200 and "json" in r.headers.get("Content-Type", ""):
                         d = await r.json()
                         return [{"title": x.get("title") or x["url"], "url": x["url"], "text": (x.get("content") or "")[:500]} for x in d.get("results", []) if x.get("url")][:n]
-                    why = "it refuses JSON answers; add json to search.formats in its settings.yml" if r.status == 403 else f"it answered {r.status}"
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            why = "no answer in time" if isinstance(e, asyncio.TimeoutError) else "no connection"
+                    why = "it refuses JSON answers; add json to search.formats in its settings.yml" if r.status == 403 else "it sent a page instead of results; is this the address of a SearXNG?" if r.status == 200 else f"it answered {r.status}"
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, AttributeError, TypeError) as e:
+            why = "no answer in time" if isinstance(e, asyncio.TimeoutError) else "this is not a web address" if isinstance(e, aiohttp.InvalidURL) else "no connection" if isinstance(e, (aiohttp.ClientError, OSError)) else "its answer is no search result"
         raise Unreachable(DOWN.format(url=url, why=why))
 
     def cite(self, turn, results):
