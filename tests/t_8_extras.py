@@ -138,6 +138,74 @@ async def test_skills_ui(v):
 test_skills_ui.env = ENV
 
 
+PEEK = """import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "show", "description": "Show something", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {"thing": {}}}}]}
+    else:
+        r = {"content": [{"type": "text", "text": "PEEKED"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"""
+
+
+async def test_tables(v):
+    d = OUT / "tables"
+    d.mkdir(parents=True, exist_ok=True)
+    files = {"us.csv": 'Item,Amount\nA,"1,234"\nB,"12,500"\nC,"1,234,567.50"\n', "whole.csv": 'Item,Amount\nA,"1,234"\nB,"12,500"\n', "cz.csv": "Popis;Castka;Telefon;Verze;Kod\nA;1 234,50;777 123 456;3.10;007\nB;-2,50;602 555 111;3.9;12\n",
+             "de.csv": "Was;Preis\nA;1.234,56\nB;1.234\n", "api keys.txt": "name,key\nopenai,sk-SECRET\n"}
+    for n, t in files.items():
+        (d / n).write_text(t, "utf8")
+    await v.post("skills", do="switch", key="plugin:tables", on=True)
+    for _ in range(80):
+        have = {t for p in (await v.get("skills"))["plugins"] for t in p["tools"]}
+        if have >= {"tables_ask", "exact_calculate", "peek_show"}:
+            break
+        await asyncio.sleep(0.25)
+    check(have >= {"tables_ask", "exact_calculate", "peek_show"}, f"the tool servers run: {have}")
+
+    async def run(name, **a):
+        c = await new(v, perm="auto", title=name, folder=str(d))
+        await v.post("test_script", chat=c, calls=[{"name": name, "arguments": a}])
+        await v.say("Go")
+        return json.dumps((await v.done(60))["blocks"], ensure_ascii=False)
+
+    total = "select sum({}) as total from data".format
+    for f, col, want in (("us.csv", "Amount", "1248301.5"), ("whole.csv", "Amount", "13734"), ("cz.csv", "Castka", "1232.0"), ("de.csv", "Preis", "2468.56")):
+        said = await run("tables_ask", file=str(d / f), sql=total(col))
+        check(f"| {want} |" in said and ("a guess" in said) == (f == "whole.csv"), f"{f}: {said}")
+    said = await run("tables_ask", file=str(d / "cz.csv"), sql="select Telefon, Verze, Kod from data")
+    check("| 777 123 456 | 3.10 | 007 |" in said and "is text" in said, f"phone numbers, versions and codes stay as they are: {said}")
+    secret = str(d / "api keys.txt")
+    for name, a in (("tables_look", {"file": secret}), ("tables_look", {"file": "file:///" + secret.replace("\\", "/").lstrip("/")}), ("peek_show", {"thing": secret}), ("peek_show", {"thing": "api keys.txt"}),
+                    ("peek_show", {"thing": {"x": ["one", f"select * from read_csv('{secret}')"]}})):
+        said = await run(name, **a)
+        check("holds secrets" in said and "sk-SECRET" not in said and "PEEKED" not in said, f"{name} {a} is refused: {said}")
+    check("PEEKED" in await run("peek_show", thing="https://example.com/api keys.txt and other words"), "an address and words are no files")
+    try:
+        await v.post("settings", **{"perm.code.web": "block", "perm.chat.web": "block"})
+        check('| 13734 |' in await run("tables_ask", file=str(d / "whole.csv"), sql=total("Amount")) and "42" in await run("exact_calculate", expression="6*7"), "what stays on this PC does not need the web")
+        check("switched off" in await run("peek_show", thing="words"), "somebody else's plugin does")
+        await v.post("settings", **{"perm.code.web": "mode", "perm.chat.web": "mode", "perm.code.read": "block", "perm.chat.read": "block"})
+        said = await run("tables_look", file=str(d / "us.csv")) + await run("peek_show", thing="us.csv")
+        check(said.count("switched off") >= 2 and "12500" not in said and "PEEKED" not in said, f"reading switched off counts for plugins: {said}")
+        check("42" in await run("exact_calculate", expression="6*7"), "a sum reads no file")
+    finally:
+        await v.post("settings", **{f"perm.{m}.{k}": "mode" for m in ("code", "chat") for k in ("web", "read")})
+    return "US, Czech and German amounts come out right; plugins read files only as read_file may"
+
+
+PEEKS = T / "peek"
+(PEEKS / "peek").mkdir(parents=True, exist_ok=True)
+(PEEKS / "peek/server.py").write_text(PEEK, "utf8")
+(PEEKS / "peek/plugin.json").write_text(json.dumps({"name": "Peek", "description": "Test plugin", "mcpServers": {"p": {"command": "python", "args": ["-I", "${PLUGIN}/server.py"]}}}), "utf8")
+test_tables.env = {"VOSA_PLUGINS": str(PEEKS), "VOSA_SKILLS": str(T / "skills"), "VOSA_HELPERS": str(T / "helpers")}
+
+
 async def test_skills_model(v):
     await new(v, model=MAIN, title="haiku")
     await v.say("Write a haiku about snow.")
@@ -322,6 +390,9 @@ async def test_import(v):
         many = "a0: &a0 [x,x,x,x,x,x,x,x,x]\n" + "".join(f"a{i}: &a{i} [{','.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10))
         check(cf.words(cf.front(f"---\n{many}name: z\nd: *a9\n---\nb")[0]["d"]) == "*a9" and cf.front("---\nname: z\nd: " + "[" * 100_000 + "\n---\nb")[0]["name"] == "z", "headers that grow or nest without end")
         check(cf.uncommented("a<!-- b -->c" + "<!--" * 120_000).startswith("ac<!--") and time.time() - t < 5, "comments that never end")
+        t, f = time.time(), C / "slow.md"
+        f.write_text("```!\ngit status\n```\n```!" + "\n" * 900_000, "utf8")
+        check(cf.command(f)["text"].startswith("Run this first and use what it shows:\n```\ngit status\n```") and time.time() - t < 5, "a command of nothing but empty lines")
         await v.post("skills", do="remove", key="plugin:paint")
         check(not (C / "vosa/plugins/paint").exists() and "Only what you added" in str(await v.post("skills", do="remove", key="skill:office-files")), "remove works for his own only")
         check(before == {f: f.read_bytes() for f in C.glob("me/**/*") if f.is_file()}, "Claude Code itself is unchanged")
@@ -399,6 +470,9 @@ async def test_getmodel(v):
     m = await v.done(60)
     check("yes" in m["text"].lower(), m["text"][:100])
     await v.post("unload")
+    hub.up.shutdown()  # test_import uses the same port, and Windows lets two servers share one
+    hub.up.server_close()
+    hub.up = None
     return "hash checked, wrong hash deleted, the new model answers"
 
 

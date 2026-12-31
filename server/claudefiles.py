@@ -135,7 +135,7 @@ def command(f, root=None):
     h, body = parsed(f)
     name = ":".join(Path(f).relative_to(root).with_suffix("").parts) if root else Path(f).stem
     body = re.sub(r"!`([^`\n]+)`", r"(run `\1` first and use what it shows)", body)
-    body = re.sub(r"```!\s*\n(.*?)```", r"Run this first and use what it shows:\n```\n\1```", body, flags=re.S)
+    body = re.sub(r"```![ \t]*\n(.*?)```", r"Run this first and use what it shows:\n```\n\1```", body, flags=re.S)
     return {"name": name, "about": words(h.get("description")), "text": body.strip()}
 
 

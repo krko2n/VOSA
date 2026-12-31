@@ -3,6 +3,7 @@ A newer version that the update check brought (updates.py) lies in the data fold
 Switched off with VOSA_CRAFT_OFF=global, to measure what it is worth (tools/bench-code.py). VOSA_PROMPT_TRY=sources,parallel sends ideas that still wait, to measure each one before it is accepted."""
 import os
 import re
+import shutil
 import threading
 from pathlib import Path
 
@@ -93,8 +94,8 @@ def check(text):
         n = tokens("\n".join(sent(head, parts, s, True)))
         if n > LIMIT[s]:
             raise ValueError(f"'{s}' is {n} tokens with every idea, more than {LIMIT[s]}")
-    if not names:
-        raise ValueError("the global prompt has no rules")
+    if "always" not in names:
+        raise ValueError("the global prompt has no rules for every chat")
     return head, parts
 
 
@@ -138,16 +139,18 @@ def install(text):
     with _lock:
         if head["version"] <= version():
             raise ValueError(f"version {head['version']} of the global prompt is not newer than version {version()}")
-        new = LOCAL.with_name(LOCAL.name + ".new")
+        new, keep, was = LOCAL.with_name(LOCAL.name + ".new"), OLD.with_name(OLD.name + ".new"), can_go_back()
         try:
             new.write_text(text, "utf8", newline="\n")
-            if can_go_back():
-                LOCAL.replace(OLD)
-            else:
-                OLD.unlink(missing_ok=True)
+            if was:  # a copy, not a move: when the last step fails, the version in use is still in its place
+                shutil.copyfile(LOCAL, keep)
+                keep.replace(OLD)
             new.replace(LOCAL)
+            if not was:
+                OLD.unlink(missing_ok=True)
         finally:
             new.unlink(missing_ok=True)
+            keep.unlink(missing_ok=True)
             _read.clear()
 
 

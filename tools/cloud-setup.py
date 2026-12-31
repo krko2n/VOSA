@@ -1,5 +1,6 @@
 """Fills bin/ on an empty Windows PC with what VOSA's tests need, for .github/workflows/windows.yml. Everything comes from its maker; the only language model is a tiny one.
-Runs with any Python; needs the program gh and GH_TOKEN."""
+Runs with any Python; needs the program gh and GH_TOKEN.
+cloud-setup.py voice: also hearing and speaking, 1 GB more."""
 import json
 import os
 import shutil
@@ -27,13 +28,20 @@ def release(repo, pattern, tag=None):
     return sorted(d.iterdir())[0]
 
 
-def llama():
-    """The newest llama.cpp whose Windows files are there: a release appears before its files do."""
-    out = subprocess.run(["gh", "api", "repos/ggml-org/llama.cpp/releases?per_page=30"], check=True, capture_output=True, text=True, encoding="utf8").stdout
+def newest(repo, end):
+    """The newest file with this end of its name: some releases have none for Windows, or not yet."""
+    out = subprocess.run(["gh", "api", f"repos/{repo}/releases?per_page=30"], check=True, capture_output=True, text=True, encoding="utf8").stdout
     for r in json.loads(out):
-        if a := next((a["name"] for a in r["assets"] if a["name"].endswith("-bin-win-cpu-x64.zip")), None):
-            return release("ggml-org/llama.cpp", a, r["tag_name"])
-    raise SystemExit("no llama.cpp for Windows in the last 30 releases")
+        if a := next((a["name"] for a in r["assets"] if a["name"].endswith(end)), None):
+            return release(repo, a, r["tag_name"])
+    raise SystemExit(f"{repo}: no {end} in the last 30 releases")
+
+
+def fetch(url, to):
+    print(">", url, flush=True)
+    to.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url, timeout=300) as a, open(to, "wb") as b:
+        shutil.copyfileobj(a, b, 2**20)
 
 
 def unzip(f, to):
@@ -48,6 +56,24 @@ def first():
     run(PY, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary=:all:", "-r", R / "requirements.txt")
 
 
+def voice():
+    """Hearing, speaking and the ear for his name: what Jarvis needs."""
+    from voice import VOICES
+    hub = "https://huggingface.co"
+    d = DL / "whisper"
+    unzip(newest("ggml-org/whisper.cpp", "whisper-bin-x64.zip"), d)
+    shutil.copytree(next(d.rglob("whisper-server.exe")).parent, BIN / "whisper", dirs_exist_ok=True)
+    fetch(f"{hub}/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", BIN / "whisper/ggml-large-v3-turbo-q5_0.bin")
+    k = f"{hub}/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main"
+    fetch(f"{k}/onnx/model.onnx", BIN / "kokoro/model.onnx")
+    for v in VOICES:
+        fetch(f"{k}/voices/{v}.bin", BIN / f"kokoro/{v}.bin")
+    for end in ("", ".json"):
+        fetch(f"{hub}/rhasspy/piper-voices/resolve/main/cs/cs_CZ/jirka/medium/cs_CZ-jirka-medium.onnx{end}", BIN / f"piper/cs_CZ-jirka-medium.onnx{end}")
+    (BIN / "wake").mkdir(exist_ok=True)
+    shutil.copy(newest("livekit/livekit-wakeword", "hey_jarvis.onnx"), BIN / "wake/hey_jarvis.onnx")
+
+
 def main():
     wv = DL / "webview2.nupkg"
     run(PY, R / "tools/fetch_nuget.py", "Microsoft.Web.WebView2", wv)
@@ -60,18 +86,18 @@ def main():
     (BIN / "chess").mkdir(exist_ok=True)
     shutil.copy(release("fairy-stockfish/Fairy-Stockfish", "fairy-stockfish-largeboard_x86-64.exe", "fairy_sf_14"), BIN / "chess/fairy-stockfish.exe")
     (BIN / "llama-cpu").mkdir(exist_ok=True)
-    unzip(llama(), BIN / "llama-cpu")
+    unzip(newest("ggml-org/llama.cpp", "-bin-win-cpu-x64.zip"), BIN / "llama-cpu")
     tiny = R / "cache/testmodels/Qwen3-0.6B-Q8_0.gguf"  # the test of the updates cuts its fixture from this one
-    tiny.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen("https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf", timeout=300) as a, open(tiny, "wb") as b:
-        shutil.copyfileobj(a, b, 2**20)
+    fetch("https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf", tiny)
     sys.path.insert(0, str(R / "server"))
     import catalog
-    for i in ("qwen4-small", "gemma-4-e4b"):  # the tests expect the everyday and the quick model: here both are this tiny one, which answers badly but is real
+    for i in ("qwen4-35b", "gemma-4-e4b", "coder-next"):  # the tests expect the everyday, the quick and the coding model: here all are this tiny one, which answers badly but is real
         f = R.parent / "Models/LLM" / catalog.KNOWN[i][1]
         f.parent.mkdir(parents=True, exist_ok=True)
         f.unlink(missing_ok=True)
         os.link(tiny, f)
+    if "voice" in sys.argv:
+        voice()
     (R.parent / "Output").mkdir(exist_ok=True)
     run(PY, "-I", R / "tools/build-window.py")
 
@@ -80,5 +106,5 @@ if __name__ == "__main__":
     os.chdir(R)
     if Path(sys.executable).resolve() != PY.resolve():  # VOSA's own Python first: the rest needs its packages
         first()
-        sys.exit(subprocess.run([str(PY), "-X", "utf8", str(Path(__file__).resolve())]).returncode)
+        sys.exit(subprocess.run([str(PY), "-X", "utf8", str(Path(__file__).resolve()), *sys.argv[1:]]).returncode)
     main()
