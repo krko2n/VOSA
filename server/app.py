@@ -257,12 +257,15 @@ class App:
                       "used": used // 4, "cap": mem.cap_chars(self.agent) // 4})
 
     async def get_changes(self, req):
+        return _json(await asyncio.to_thread(self.changed, req.query["chat"]))  # long files take a moment to compare, and the window asks after every change
+
+    def changed(self, chat):
         out = []
-        for c in self.db.q("select * from changes where chat=? and status='open' order by created", req.query["chat"]):
+        for c in self.db.q("select * from changes where chat=? and status='open' order by created", chat):
             add, rem = diffs.counts(c["before"], c["after"])
             out.append({"id": c["id"], "path": c["path"], "add": add, "rem": rem, "new": c["before"] is None, "gone": c["after"] is None,
                         "hunks": diffs.hunks(c["before"], c["after"])})
-        return _json(out)
+        return out
 
     async def get_tree(self, req):
         chat = self.db.chat(req.query["chat"])

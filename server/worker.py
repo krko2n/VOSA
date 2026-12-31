@@ -1,12 +1,14 @@
 """The hands of the agents. Runs at Low integrity (through lowrun.py), so Windows refuses its writes to C:, to the
 registry and to every SSD folder that VOSA did not open for it. Speaks JSON lines on stdin and stdout.
 With --once it does a single request and ends (used for one allowed action outside the sandbox)."""
+import codecs
 import json
 import os
 import shutil
 import subprocess
 import sys
 import threading
+import time
 
 OUT = threading.Lock()
 RUNNING = {}
@@ -79,6 +81,43 @@ class Fence:
         return i.peak > 0.93 * self.most
 
 
+class Show:
+    """Sends the output on while the command runs: the first piece at once, then what came together, at most 25 times a second. A command that prints a lot no longer keeps the window busy with thousands of small messages."""
+
+    def __init__(self, i):
+        self.i, self.parts, self.size, self.lock, self.some, self.over, self.last = i, [], 0, threading.Lock(), threading.Event(), False, 0
+        threading.Thread(target=self.later, daemon=True).start()
+
+    def add(self, t):
+        with self.lock:
+            self.parts.append(t)
+            self.size += len(t)
+            if self.size > 200_000 or time.monotonic() - self.last > 0.04:
+                self.flush()
+            else:
+                self.some.set()
+
+    def flush(self):
+        if self.parts:
+            send({"id": self.i, "stream": "".join(self.parts)})
+            self.parts, self.size, self.last = [], 0, time.monotonic()
+
+    def later(self):
+        while not self.over:
+            self.some.wait()
+            time.sleep(0.04)
+            with self.lock:
+                if not self.over:
+                    self.some.clear()
+                self.flush()
+
+    def end(self):
+        with self.lock:
+            self.flush()
+            self.over = True
+            self.some.set()
+
+
 def command(r):
     args = (["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
              "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + r["cmd"]] if r.get("shell") == "powershell"
@@ -100,16 +139,19 @@ def command(r):
             kill_tree(p.pid)
         timer = threading.Timer(r["timeout"], stop)
         timer.start()
-    fd = p.stdout.fileno()
+    show = Show(r["id"])
+    fd, text = p.stdout.fileno(), codecs.getincrementaldecoder("utf8")("replace")  # a letter of 2 bytes may stand half in one piece and half in the next
     while True:
-        b = os.read(fd, 4096)
+        b = os.read(fd, 65536)
+        t = text.decode(b, not b)
+        if t:
+            if size < CAP:
+                out.append(t[:CAP - size])
+            size += len(t)
+            show.add(t)
         if not b:
             break
-        t = b.decode("utf8", "replace")
-        if size < CAP:
-            out.append(t)
-        size += len(t)
-        send({"id": r["id"], "stream": t})
+    show.end()
     code = p.wait()
     if timer:
         timer.cancel()
