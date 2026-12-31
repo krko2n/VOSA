@@ -10,6 +10,7 @@ import { knob } from './jswitch.js';
 document.getElementById('sprite').innerHTML = (await (await fetch('/ui/sprite.svg')).text()).replaceAll(' id="', ' id="i-');  // icon names must not clash with element ids
 Object.assign(S, await get('state')); S.mem = S.memory;
 const L = S.layout = { side: 284, sideOpen: true, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults(), max: null, ...S.layout };
+if (!(L.right?.chat > 0 && L.right.code > 0 && L.bottom > 0 && L.side > 0 && ['chat', 'code'].every(m => Array.isArray(L.tabs?.[m]?.top) && Array.isArray(L.tabs[m].bottom)))) Object.assign(L, { side: 284, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults() });  // damaged sizes must not leave an empty window
 if (!L.big) { L.big = true; L.side = Math.max(284, L.side); L.right.chat = Math.max(330, L.right.chat); }  // the text is one step bigger since 30 Dec 2026
 let saveT; export const saveLayout = () => { clearTimeout(saveT); saveT = setTimeout(() => post('settings', { layout: { big: true, side: L.side, sideOpen: L.sideOpen, right: L.right, bottom: L.bottom, tabs: L.tabs } }), 250); };
 const host = m => window.chrome?.webview ? window.chrome.webview.postMessage(m) : m.startsWith('open ') && window.open(m.slice(5), '_blank', 'noopener');

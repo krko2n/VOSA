@@ -218,7 +218,7 @@ class App:
 
     # ---------- reading ----------
     async def get_state(self, req):
-        return _json({"hw": self.hw, "memory": await asyncio.to_thread(hwmod.memory, self.hw), "models": list(self.models.models.values()),
+        return _json({"hw": self.hw, "memory": await asyncio.to_thread(hwmod.memory, self.hw), "models": list(self.models.models.values()), "damaged": catalog.damaged,
                       "slots": self.models.status(), "busy": self.agent.gpu.locked(), "chats": self.db.q("select * from chats order by updated desc limit 400"),
                       "projects": self.db.q("select * from projects order by name"), "switches": self.agent.switches(),
                       "output": str(OUTPUT), "root": str(ROOT), "layout": self.db.get("layout") or {}, "speeds": self.db.get(f"speeds.{self.hw['computer']}") or {}, "visual": self.db.get("visual") or "rich",
@@ -238,7 +238,7 @@ class App:
         return _json(self.db.search(req.query["q"]))
 
     async def get_settings(self, req):
-        return _json({r["key"]: json.loads(r["value"]) for r in self.db.q("select * from settings")})
+        return _json(self.db.settings())
 
     async def get_memory(self, req):
         used = sum(len(r["text"]) + 3 for r in self.db.q("select text from memory where scope='global'"))
