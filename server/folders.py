@@ -138,8 +138,9 @@ def search(path, needle, skip, root):
                     text = _text(root, p, sign, data)
                     if needle not in text.lower():
                         continue
-                    for i, line in enumerate(text.splitlines(), 1):
-                        if needle in line.lower():
+                    for i, line in enumerate(readers.lines(text), 1):
+                        if (at := line.lower().find(needle)) >= 0:
+                            line = line[at - 60:] if at > 140 else line  # of a very long line the piece that was looked for
                             out.append(f"{os.path.relpath(p, path)}:{i}: {line.strip()[:200]}")
                 except Exception:
                     continue

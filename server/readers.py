@@ -34,6 +34,12 @@ def ends(old, text):
     return "\n".join(a[:head] + [x + most for x in b[head:len(b) - tail]] + a[len(a) - tail:] + [last])
 
 
+def lines(text):
+    """The lines as an editor and a compiler count them. splitlines() also cuts at a form feed or U+2028: the numbers were wrong from there on, and the letter was missing in what the model read."""
+    out = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return out[:-1] if out[-1] == "" else out
+
+
 def alike(raw, text):
     """The bytes for a new text of a file that was raw before: the same encoding and the same line ends. A letter that the old encoding does not have makes it UTF-8."""
     if raw is None:

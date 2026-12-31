@@ -2,12 +2,14 @@
 registry and to every SSD folder that VOSA did not open for it. Speaks JSON lines on stdin and stdout.
 With --once it does a single request and ends (used for one allowed action outside the sandbox)."""
 import codecs
+import contextlib
 import json
 import os
 import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -15,6 +17,17 @@ from collections import deque
 OUT = threading.Lock()
 RUNNING = {}
 CAP, SHOW = 200_000, 2_000_000  # letters that are kept of an output, and that are shown while it comes
+
+
+def oem(e):
+    """Bytes that are no UTF-8 are mostly the old letters of the Windows console: ipconfig, net or tasklist in bash on a Czech PC."""
+    try:
+        return e.object[e.start:e.end].decode("oem", "replace"), e.end
+    except LookupError:
+        return "\ufffd", e.end
+
+
+codecs.register_error("oem", oem)
 
 
 def send(o):
@@ -113,7 +126,12 @@ class Fence:
 
 def command(r):
     doubled = r["cmd"].replace("\\", "\\\\").replace('"', '\\"')  # bash halves every double backslash of its own command line: grep and sed looked for something else, files came out changed, and what ran was not what the rules had read
-    args = (["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+    script = None
+    if r.get("shell") == "bash" and len(doubled) > 30_000:  # Windows takes 32,767 letters for a whole call: a long file written with cat <<EOF did not arrive
+        script = os.path.join(tempfile.gettempdir(), f"vosa-{os.getpid()}-{r['id']}.sh")
+        with open(script, "w", encoding="utf8", newline="") as f:
+            f.write(r["cmd"])
+    args = ([r["bash"], "-c", '. "$0"', script.replace("\\", "/")] if script else ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
              "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + r["cmd"]] if r.get("shell") == "powershell"
             else f'"{r["bash"]}" -c "{doubled}"' if r.get("shell") == "bash"
             else 'cmd.exe /d /s /c "chcp 65001>nul & ' + r["cmd"] + '"')
@@ -130,7 +148,7 @@ def command(r):
         fence.end()
     RUNNING[r["id"]] = end
     out, late, size, timed, came = [], deque(), 0, [], queue.Queue(64)
-    words, held, told, gone, left = codecs.getincrementaldecoder("utf8")("replace"), 0, 0, None, []  # a letter of two bytes can be cut by the end of a piece
+    words, held, told, gone, left = codecs.getincrementaldecoder("utf8")("oem"), 0, 0, None, []  # a letter of two bytes can be cut by the end of a piece
     timer = None
     if r.get("timeout"):
         def stop():
@@ -194,6 +212,9 @@ def command(r):
     code, full = p.wait(), fence.full()
     if timer:
         timer.cancel()
+    if script:
+        with contextlib.suppress(OSError):  # a program it left running may still read it
+            os.remove(script)
     if not left:
         RUNNING.pop(r["id"], None)
         fence.close()
