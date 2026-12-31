@@ -76,6 +76,8 @@ class App:
 
     # ---------- events ----------
     def emit(self, kind, data):
+        if kind == "chat" and data is None:  # deleted in the meantime
+            return
         msg = json.dumps({"type": kind, "data": data})
         try:
             asyncio.get_running_loop()
@@ -312,10 +314,19 @@ class App:
             x["name"], x["here"] = names.get(k) or {"hearing": "Whisper turbo", "speaking": "Kokoro and Piper"}.get(k), speeds.get(k)
         return _json(f)
 
+    def there(self, cid):
+        """The chat, or a clear word when it was deleted, for example in another window."""
+        c = self.db.chat(cid)
+        if not c:
+            raise ValueError("This chat is not there any more.")
+        return c
+
     # ---------- changing ----------
     async def post_chat(self, req):
         d = await req.json()
         allowed = {"title", "mode", "project", "folder", "model", "perm", "thinking", "ctx"}
+        if d.get("id"):
+            self.there(d["id"])
         if "persona" in d and d.get("id"):
             c = self.db.chat(d["id"])
             self.db.set_chat(d["id"], extra={**c["extra"], "persona": d["persona"]})
@@ -345,6 +356,7 @@ class App:
 
     async def post_send(self, req):
         d = await req.json()
+        self.there(d["chat"])
         for a in d.get("files") or []:
             self.visible(a["path"])
         text = d["text"].strip()
@@ -381,6 +393,7 @@ class App:
 
     async def post_branch(self, req):
         d = await req.json()
+        self.there(d["chat"])
         c = self.db.branch(d["chat"], int(d["seq"]))
         self.emit("chat", c)
         return _json(c)
@@ -388,7 +401,7 @@ class App:
     async def post_worktree(self, req):
         """A second working copy of a git project on its own branch, so that a session does not disturb the other files."""
         d = await req.json()
-        c = self.db.chat(d["chat"]) if d.get("chat") else None
+        c = self.there(d["chat"]) if d.get("chat") else None
         src = Path(c["folder"] if c else d["folder"])
         if not (src / ".git").exists():
             raise ValueError("This folder is not a git project.")
@@ -432,6 +445,8 @@ class App:
         """Keep or reject a file, or one hunk of it."""
         d = await req.json()
         c = self.db.one("select * from changes where id=?", d["id"])
+        if not c:
+            raise ValueError("This change is not there any more. Reload the review.")
         if d["do"] == "keep":
             self.db.x("update changes set status='kept' where id=?", c["id"])
         else:
@@ -465,7 +480,7 @@ class App:
     async def post_terminal(self, req):
         """A command the user types himself in the terminal pane. It runs in the sandbox like the agent's."""
         d = await req.json()
-        chat = self.db.chat(d["chat"])
+        chat = self.there(d["chat"])
         folder = await self.agent.folder(chat)
         self.emit("terminal", {"chat": chat["id"], "cmd": d["cmd"], "cwd": folder})
         r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}),
@@ -507,10 +522,11 @@ class App:
         return _json(p)
 
     async def post_compact(self, req):
-        return _json({"used": await self.agent.compact((await req.json())["chat"])})
+        return _json({"used": await self.agent.compact(self.there((await req.json())["chat"])["id"])})
 
     async def post_context(self, req):
         d = await req.json()
+        self.there(d["chat"])
         top = await asyncio.to_thread(self.models.limits, d["model"])
         self.db.set_chat(d["chat"], ctx=max(4096, min(int(d["ctx"]), top["max"])))
         c = self.db.chat(d["chat"])
@@ -543,7 +559,7 @@ class App:
 
     async def post_delete_chat(self, req):
         cid = (await req.json())["id"]
-        await self.agent.stop(cid)
+        await self.agent.leave(cid)
         self.db.delete_chat(cid)
         self.emit("chat_gone", {"id": cid})
         return _json({})

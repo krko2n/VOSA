@@ -63,7 +63,7 @@ class Rewind:
 
     async def post(self, req):
         d = await req.json()
-        chat = self.db.chat(d["chat"])
+        chat = self.app.there(d["chat"])
         if chat["id"] in self.app.agent.tasks:
             raise ValueError("This chat is still working. Stop it first.")
         if d["do"] == "undo":

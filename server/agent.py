@@ -281,6 +281,18 @@ class Agent:
         if t:
             t.cancel()
 
+    async def leave(self, chat_id):
+        """Before a chat is deleted: its answer has really ended, and the servers it started end too, because nobody could end them later."""
+        await self.stop(chat_id)
+        if t := self.tasks.get(chat_id):
+            await asyncio.wait({t}, timeout=10)
+        if t := self.ends.pop(chat_id, None):
+            t.cancel()
+        self.turns.pop(chat_id, None)
+        self.tasks.pop(chat_id, None)
+        for wid in self.background.pop(chat_id, []):
+            await self.sandbox.call("stop", target=wid)
+
     def steer(self, chat_id, text):
         """A new message for the answer that is running: the model stops writing, reads it and goes on. A tool that runs is finished first."""
         turn = self.turns.get(chat_id)

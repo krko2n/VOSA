@@ -124,7 +124,7 @@ class DB:
         return out
 
     def search(self, words, not_chat=None, limit=20):
-        terms = " ".join('"%s"*' % w.replace('"', "") for w in words.split() if w.strip('"'))
+        terms = " ".join('"%s"*' % w.replace('"', "") for w in words.replace("\0", " ").split() if w.strip('"'))
         if not terms:
             return []
         sql = ("select f.msg, f.chat, snippet(fts,0,'','',' ... ',24) as snip, m.role, m.seq, m.created, c.title "

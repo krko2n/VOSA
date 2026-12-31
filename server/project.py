@@ -98,7 +98,7 @@ class Project:
     async def commit(self, req):
         """The user's own commit of the files this chat changed. Other changes in the folder stay out of it."""
         d = await req.json()
-        chat, message = self.db.chat(d["chat"]), (d.get("message") or "").strip()
+        chat, message = self.app.there(d["chat"]), (d.get("message") or "").strip()
         rows = [c for c in self.db.q("select id, path from changes where chat=? and status='open'", d["chat"]) if guard.inside(guard.norm(c["path"]), chat["folder"])]
         if not message:
             raise ValueError("Write what this commit is about.")
