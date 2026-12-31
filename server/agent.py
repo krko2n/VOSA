@@ -204,7 +204,7 @@ class Agent:
         if verdict == "block":
             turn.add(type="step", icon="shield", text=f"Blocked: {why}", detail=mono or body, status="blocked")
             return False, f"Blocked by the safety guard: {why} Do not try another way around it.", False
-        key = ("protected", d["protected"]) if d["protected"] else (action["module"], d["kind"], d.get("class"), d["outside"])
+        key = ("protected", d["protected"]) if d["protected"] else (action["module"], d["kind"], d.get("class"), d["outside"], d.get("secret"), d.get("share"))
         have = self.grants.setdefault(chat["id"], set())
         if key in have and not once:
             return True, "", c_drive
@@ -855,7 +855,7 @@ class Agent:
             dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
             for f in files:
                 p = os.path.join(d, f)
-                if guard.SECRET_FILE.search(f) or os.path.getsize(p) > 2_000_000:
+                if guard.secret(f) or os.path.getsize(p) > 2_000_000:
                     continue
                 try:
                     text = readers.as_text(p)
@@ -873,6 +873,8 @@ class Agent:
     async def _change(self, chat, turn, name, a, label):
         folder = await self.folder(chat)
         path = guard.norm(a["path"], folder)
+        if guard.far(path, folder):
+            return f"{a['path']} is on another computer. Files there are only changed when their folder is the working folder of this chat."
         before = None
         if path.is_file():
             try:

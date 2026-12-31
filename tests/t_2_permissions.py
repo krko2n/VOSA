@@ -136,3 +136,42 @@ async def test_permissions(v):
             check((d / "new.txt").exists() == (want == "a"), f"{value} in {kind}: wrong result on disk")
     await v.post("settings", **{"perm.chat.edit": "mode", "perm.code.edit": "mode"})
     return f"{n} combinations"
+
+
+async def test_guard_words(v):
+    """What the rules make of commands and paths: ways around them are seen, words that only stand in a text are not taken for commands."""
+    import guard
+    box = str(OUT / "words")
+    os.makedirs(box, exist_ok=True)
+    said = lambda mode, cmd: guard.decide(mode, guard.describe({"kind": "command", "module": "commands", "command": cmd if guard.shell_for(cmd) == "cmd" else guard.for_bash(cmd)}, box))[0]
+    must = {
+        ("yolo", "ask"): ['"reg" add HKCU\\Software\\X', "r^eg add HKCU\\x & dir", 'cmd //c "schtasks /create"', 'bash -c "schtasks /create"', "FOO=1 schtasks /create", "env schtasks /create", "timeout 5 schtasks /create", "if exist x schtasks /create",
+                          'powershell -NoProfile -Command "schtasks /create"', 'grep "a" f; schtasks /create', 'git commit -m "$(schtasks /create)"', "shutdown /s"],
+        ("auto", "block"): ['"rm" -rf src', "r''m -rf src", "rm src -rf", 'rm "-rf" src', "find . '-delete'", 'echo "schtasks /create" | cmd', 'grep \\" x; rm -rf src; echo \\"', "grep x f # '\nrm -rf src #'", 'grep "$(rm -rf src)" f', 'grep "a" f && rm -rf src', "findstr \"a\\\" & rd /s /q src & echo \"", "git stash clear",
+                            "git switch --discard-changes main", "git branch -D main", "git push origin +main", "git push origin :main", "del /q *", "cat .e*", "cat .env.local", "cp a.txt sub/../../x", "copy a E:b", "copy a \\\\pc\\share\\x", "cp a //pc/share/x", "find . -fprint0 x"],
+        ("plan", "block"): ["sort -o a.txt b.txt", "sort -uo a b", "sort --output=a b", "sort --compress-program=./x a", "git branch new", "git branch -m a b", "git tag v1", 'rg "--pre=./evil" x', 'git diff "--output=x"', "find . -exec rm {} +", "date -s 10:00", "xargs rm", "type \\\\pc\\share\\x"],
+        ("auto", "ask"): ["type \\\\pc\\share\\x", "ls //pc/share/x"],
+        ("plan", "allow"): ['grep -rn "eval(" src', 'grep -rn "rm -rf" .', "grep -rn 'a|b' src", 'cd src && rg "shutdown" | head -5', "git branch -a", "git branch --show-current", "git stash list", "git tag", "find . -name '*.py' | xargs grep x", "cat .env.example", "cat credentials.py",
+                            "jq . a.json", "date", "git log --oneline main..next"],
+        ("auto", "allow"): ['git commit -m "Handle shutdown; format code"', 'git add -A && git commit -m "Update a & b"', "python -m pytest -q 2>&1 | tail -20", "git diff HEAD~2..HEAD"],
+        ("auto", "check"): ["rm -f a.tmp", "del /q a.tmp", "git tag -d v1"]}
+    n = 0
+    for (mode, want), cmds in must.items():
+        for cmd in cmds:
+            n += 1
+            check(said(mode, cmd) == want, f"{cmd!r} in {mode}: {said(mode, cmd)} instead of {want}, {guard.classify_command(cmd)}")
+    file = lambda mode, kind, path: guard.decide(mode, guard.describe({"kind": kind, "module": "files", "paths": [path]}, box))[0]
+    for path, want in {"a.py": "allow", ".env": "ask", ".ENV": "ask", ".env.": "ask", ".env::$DATA": "ask", "sub\\..\\.env": "ask", ".env.production": "ask", ".env.example": "allow", "credentials.json": "ask", "test_credentials.py": "allow", "\\\\pc\\share\\a.txt": "ask", "//pc/share/a.txt": "ask",
+                       "\\\\?\\UNC\\pc\\share\\a": "ask", "\\\\?\\" + box + "\\a.py": "allow"}.items():
+        n += 1
+        check(file("accept", "read", path) == want, f"read {path}: {file('accept', 'read', path)} instead of {want}")
+    for path, want in {"a.py": "allow", "..\\x": "ask", "a\\..\\..\\x": "ask", box.upper() + "\\A.PY": "allow", box + "2\\a": "ask", "\\x": "ask", "\\\\?\\C:\\Windows\\x": "ask", "C:/Windows/x": "ask", "\\\\?\\" + box + "\\..\\x": "ask"}.items():
+        n += 1
+        check(file("accept", "edit", path) == want, f"change {path}: {file('accept', 'edit', path)} instead of {want}")
+    for path in ("\\\\.\\PhysicalDrive0", "\\\\.\\pipe\\x"):
+        try:
+            guard.norm(path, box)
+            check(False, f"{path} is a device")
+        except ValueError:
+            n += 1
+    return f"{n} commands and paths judged"

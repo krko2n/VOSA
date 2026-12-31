@@ -55,6 +55,8 @@ class Night:
             return False, d["why"] or "This touches something protected."
         if d.get("secret"):
             return False, "This file holds secrets."
+        if d.get("share"):
+            return False, "This is on another computer."
         if value == "block":
             return False, "This is switched off in Settings, Permissions."
         if kind == "send":
