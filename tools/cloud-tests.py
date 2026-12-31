@@ -7,12 +7,14 @@ import sys
 from pathlib import Path
 
 R = Path(__file__).resolve().parent.parent
+# Left out, because this PC lacks what they need: auto, auto-learns (Auto takes the quick model on a weak PC), dev-tools (compilers), scene (Blender), uninvited, studio (ComfyUI),
+# endless-loop, self-check (Git Bash does not start with low rights in a service of GitHub), edges (WebView2 shows nothing on a hidden desktop there).
 PARTS = {
-    "basics": "window panes sandbox edge-window first-start modes-auto modes-manual modes-accept modes-plan modes-yolo protected permissions auto history preview review parts-ui",
+    "basics": "window panes sandbox edge-window first-start modes-auto modes-manual modes-accept modes-plan modes-yolo protected permissions history preview review parts-ui",
     "features": "chess-page chess-variants-1 browser-guard search-down canvas skills-ui import worktree connectors unlock desktop-guard updates getmodel generate-image zz-offline",
-    "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room endless-loop uninvited thinks-aloud bash writes-in-circles dev-tools quick-settings craft self-check "
-            "scene grow auto-learns model-info studio question-waits design",
-    "jarvis": "jarvis-soul jarvis-orb jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words edges hints drawn-in-pieces command-memory thoughts-stay found-again night-stuck make-room",
+    "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room thinks-aloud bash writes-in-circles quick-settings craft "
+            "grow model-info question-waits design",
+    "jarvis": "jarvis-soul jarvis-orb jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears dictation voices call hints drawn-in-pieces command-memory thoughts-stay found-again night-stuck make-room",
     "engine": "hw models agent questions output projects memory code subagents plan-model preload progress steer recovery stuck circles compare-small dashboard search-model",
 }
 

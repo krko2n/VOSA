@@ -35,7 +35,7 @@ jobs:
       - name: Programs into bin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/cloud-setup.py
+        run: python tools/cloud-setup.py ${{ matrix.part == 'jarvis' && 'voice' || '' }}
       - name: A screen like the one of a PC
         shell: powershell
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
