@@ -216,7 +216,7 @@ class Agent:
         if verdict == "block":
             turn.add(type="step", icon="shield", text=f"Blocked: {why}", detail=mono or body, status="blocked")
             return False, f"Blocked by the safety guard: {why} Do not try another way around it.", False
-        key = ("protected", d["protected"]) if d["protected"] else (action["module"], d["kind"], d.get("class"), d["outside"], d.get("secret"), d.get("share"))
+        key = ("protected", d["protected"], bool(d.get("secret"))) if d["protected"] else (action["module"], d["kind"], d.get("class"), d["outside"], d.get("secret"), d.get("share"))
         have = self.grants.setdefault(chat["id"], set())
         if key in have and not once:
             return True, "", c_drive
