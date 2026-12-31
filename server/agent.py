@@ -1020,16 +1020,21 @@ class Agent:
                     "or with background if it is a server.")
         return f"exit code {r['code']}{f' (stopped after {max(limit, quiet or 0) // 60:.0f} minutes)' if r['timeout'] else ''}\n{out}{craft.eaten(cmd) if 'bash' in sh else ''}{turn.work.ran(cmd, r['code'])}"
 
-    async def _subagent(self, chat, turn, a):
+    async def _subagent(self, chat, turn, a, how=None, can=None):
+        """how and can: the instructions and the tools of a helper of the user's own (skills.py)."""
         roles = {"reviewer": "You review work and report real problems with file and line. Do not change files.",
                  "researcher": "You look things up in the files and report facts with their place.",
                  "tester": "You write and run tests and report the results.", "coder": "You make one change and check it."}
+        if how:
+            roles[a["role"]] = how
         sub = {"role": a["role"], "report": ""}
         b = turn.add(type="step", icon="user", text=f"{a['role'].capitalize()} started: {a['task'][:120]}", sub=a["role"], status="running")
         msgs = [{"role": "system", "content": f"{roles[a['role']]}\nWorking folder: {await self.folder(chat)}\nEnd with a report of at most 8 lines."},
                 {"role": "user", "content": a["task"]}]
         allowed = toolset.for_chat(chat["mode"], self.switches(), depth=1)
-        if a["role"] in ("reviewer", "researcher"):
+        if can is not None:
+            allowed = [t for t in allowed if t["function"]["name"] in can]
+        elif not how and a["role"] in ("reviewer", "researcher"):
             allowed = [t for t in allowed if t["function"]["name"] in ("list_files", "read_file", "search_files")]
         await self.loop(chat, turn, msgs, allowed, self.models.slots["main"].ctx, sub)
         first = (sub["report"].strip().splitlines() or ["no report"])[0]

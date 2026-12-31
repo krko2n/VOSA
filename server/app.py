@@ -34,7 +34,7 @@ import tools as toolset
 PORT = int(os.environ.get("VOSA_PORT") or 11700)
 TOKEN = os.environ.pop("VOSA_TOKEN", "") or secrets.token_urlsafe(32)
 DRAFT = {"id": "", "mode": "chat", "folder": None, "perm": None, "project": None, "extra": {}}  # what a new chat looks like
-FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates", "jarvis")  # each has install(app) and adds its own routes, tools and prompt lines
+FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "importer", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates", "jarvis")  # each has install(app) and adds its own routes, tools and prompt lines
 IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".opus"}
 VIDEO = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
