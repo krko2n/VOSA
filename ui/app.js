@@ -39,14 +39,14 @@ function sidebar() {
   const entry = c => h('button.entry', { class: cur === c.id ? 'on' : '', 'data-chat': c.id, onclick: guardErr(() => openChat(c.id)), oncontextmenu: e => { e.preventDefault(); chatMenu(e.currentTarget, c); } }, h('span', {}, c.title || 'New chat'),
     c.state === 'working' ? h('span.when', { title: 'Working', 'aria-label': 'Working' }, h('span.spin')) : h('span.when', { class: c.state === 'needs you' ? 'need' : '' }, c.state !== 'done' ? c.state : code ? 'done' : when(c.updated)));
   if (S.view.startsWith('settings')) return pages.settingsNav();
-  const inProj = c => S.projects.some(p => p.id === c.project);
+  const inProj = c => S.projects.some(p => p.id === c.project), own = list.filter(c => code || !inProj(c)); S.many ??= 80;
   return h('aside.side', { 'aria-label': 'Sidebar' }, grip('r', d => { L.side = Math.max(200, Math.min(440, L.side + d)); }, 'side'),
     h('button.nav', { id: 'new', class: S.view === 'home' ? 'on' : '', onclick: () => home() }, icon('pen'), code ? 'New session' : 'New chat'),
     NAV[S.mode].filter(([v]) => pages[v]).map(([v, t, i, k]) => h('button.nav', { class: S.view === v ? 'on' : '', 'data-nav': v, onclick: () => v === 'search' ? fire('search') : go(v) }, icon(i), t, k && h('span.k', {}, k))),
     flips(h('div.lists', {},
       !code && [h('div.group', {}, 'Projects', h('button', { id: 'new-project', title: 'New project', 'aria-label': 'New project', onclick: () => projectDialog() }, icon('plus', 'xs'))),
         S.projects.map(p => h('button.entry', { class: S.view === 'project:' + p.id ? 'on' : '', 'data-project': p.id, onclick: () => go('project:' + p.id) }, h('span', {}, p.name)))],
-      list.length ? h('div.group', {}, code ? 'Sessions' : 'Recent') : null, list.filter(c => code || !inProj(c)).slice(0, 80).map(entry),
+      list.length ? h('div.group', {}, code ? 'Sessions' : 'Recent') : null, own.slice(0, S.many).map(entry), own.length > S.many && h('button.entry', { id: 'older', onclick: () => { S.many += 200; side(); } }, h('span', { style: 'color:var(--text-3)' }, 'Show older')),
       code && S.view === 'chat' && S.switches.files !== false && S.tree?.files.length ? [h('div.group', {}, 'Files'), pages.tree()] : null)),
     card(), h('div.side-foot', {}, h('span', {}, S.user), h('small', {}, S.hw.computer), h('button.iconbtn', { id: 'settings', style: 'margin-left:auto', title: 'Settings', 'aria-label': 'Settings', onclick: () => go('settings:permissions') }, icon('gear'))));
 }

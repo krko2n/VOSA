@@ -1,5 +1,5 @@
 // Full pages: search, library, models, projects and settings.
-import { actions, S, h, icon, get, post, on, fire, toast, guardErr, dialog, when, K, pop, opt } from './core.js';
+import { actions, S, h, icon, get, post, on, fire, toast, guardErr, dialog, when, K, pop, opt, arrows } from './core.js';
 import { openChat, PERMS, ctxSlider, composer } from './thread.js';
 
 const load = (el, f) => { guardErr(async () => { const x = await f(); el.replaceChildren(...[x].flat(9).filter(Boolean)); })(); return el; };
@@ -62,8 +62,9 @@ export const settings = {
 };
 on('edit-project', async p => (await import('./app.js')).projectDialog(p));
 on('search', () => {
-  const list = h('div', { id: 'results', style: 'margin-top:10px' }), i = h('input.field', { id: 'search', placeholder: 'Search every chat', 'aria-label': 'Search every chat', oninput: () => { clearTimeout(t); t = setTimeout(run, 180); } }); let t;
+  const open = document.getElementById('search'); if (open) return open.focus();
+  const list = h('div', { id: 'results', style: 'margin-top:10px' }), i = h('input.field', { id: 'search', placeholder: 'Search every chat', 'aria-label': 'Search every chat', oninput: () => { clearTimeout(t); t = setTimeout(run, 180); }, onkeydown: async e => { if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); clearTimeout(t); await run(); list.querySelector('.opt')?.click(); } }); let t;
   const row = (id, title, sub, seq) => h('button.opt', { style: 'width:100%;text-align:left;padding:8px 10px;border-radius:8px', 'data-chat': id, onclick: guardErr(async () => { d.remove(); await openChat(id, seq); }) }, h('b', { style: 'font-weight:600' }, title || 'New chat'), h('small', { style: 'display:block;color:var(--text-3)' }, sub));
-  const run = guardErr(async () => { const q = i.value.trim().toLowerCase(); if (!q) return list.replaceChildren(...S.chats.slice(0, 8).map(c => row(c.id, c.title, when(c.updated)))); const r = await get('search', { q }), by = S.chats.filter(c => (c.title || '').toLowerCase().includes(q)).slice(0, 5); list.replaceChildren(...by.map(c => row(c.id, c.title, when(c.updated))), ...r.map(x => row(x.chat, x.title, x.snip, x.seq))); if (!list.children.length) list.append(h('p.empty', { style: 'padding:8px 10px' }, 'No chat contains this.')); });
-  const d = dialog('Search', [i, list], []); d.querySelector('.acts').remove(); run(); d.addEventListener('pointerdown', e => { if (e.target === d) d.remove(); });
+  const run = guardErr(async () => { const q = i.value.trim().toLowerCase(); if (!q) return list.replaceChildren(...S.chats.slice(0, 8).map(c => row(c.id, c.title, when(c.updated)))); const r = await get('search', { q }); if (i.value.trim().toLowerCase() !== q) return; const by = S.chats.filter(c => (c.title || '').toLowerCase().includes(q)).slice(0, 5); list.replaceChildren(...by.map(c => row(c.id, c.title, when(c.updated))), ...r.map(x => row(x.chat, x.title, x.snip, x.seq))); if (!list.children.length) list.append(h('p.empty', { style: 'padding:8px 10px' }, 'No chat contains this.')); });
+  const d = dialog('Search', [i, list], []); d.querySelector('.acts').remove(); arrows(d); run(); d.addEventListener('pointerdown', e => { if (e.target === d) d.remove(); });
 });

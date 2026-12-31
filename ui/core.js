@@ -85,10 +85,12 @@ document.addEventListener('pointerover', e => {
 for (const t of ['pointerdown', 'keydown', 'wheel', 'blur']) addEventListener(t, noHint, { capture: true, passive: true });
 document.addEventListener('pointerleave', noHint);
 
+/** The arrow keys walk through a menu or a list of results. */
+export const arrows = el => { el.addEventListener('keydown', e => { const k = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (!k || e.defaultPrevented || e.target.type === 'range') return; const l = [...el.querySelectorAll('.opt, input')].filter(x => !x.disabled && x.offsetParent !== null), i = l.indexOf(document.activeElement); if (!l.length) return; e.preventDefault(); l[(i + k + l.length) % l.length].focus(); }); return el; };
 // Pop-up menu next to a button. Closes on Escape, on a click elsewhere and on a choice.
 export function pop(anchor, content, width) {
   closePop();
-  const p = h('div.pop', { role: 'menu', style: width ? `width:${width}px` : '' }, content);
+  const p = arrows(h('div.pop', { role: 'menu', style: width ? `width:${width}px` : '' }, content));
   document.getElementById('float').append(p);
   const a = anchor.getBoundingClientRect(), b = p.getBoundingClientRect();
   p.style.left = Math.max(8, Math.min(a.left, innerWidth - b.width - 8)) + 'px';
@@ -108,7 +110,7 @@ export function opt(ic, label, small, props = {}) {
 }
 export function dialog(title, body, acts) {
   let busy = false; const run = guardErr(async a => { if (busy) return; busy = true; try { if (await a.run() !== false) d.remove(); } finally { busy = false; } });  // a double click does it once
-  const d = h('div.dlg', { role: 'dialog', 'aria-label': title, onkeydown: e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !/checkbox|radio|range/.test(e.target.type) && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); run(acts.at(-1)); } } }, h('div', {}, h('h3', {}, title), body,
+  const d = h('div.dlg', { role: 'dialog', 'aria-label': title, onkeydown: e => { if (e.key === 'Enter' && acts.length && e.target.tagName === 'INPUT' && !/checkbox|radio|range/.test(e.target.type) && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); run(acts.at(-1)); } } }, h('div', {}, h('h3', {}, title), body,
     h('div.acts', {}, h('button.btn', { onclick: () => d.remove() }, 'Cancel'), acts.map(a => h('button.btn', { class: a.cls || 'primary', onclick: () => run(a) }, a.label)))));
   document.getElementById('float').append(d);
   d.querySelector('input,textarea,button')?.focus();
