@@ -7,8 +7,9 @@ import { pages } from './pages.js';
 import { card } from './updates.js';
 import { knob } from './jswitch.js';
 
-document.getElementById('sprite').innerHTML = (await (await fetch('/ui/sprite.svg')).text()).replaceAll(' id="', ' id="i-');  // icon names must not clash with element ids
-Object.assign(S, await get('state')); S.mem = S.memory;
+const [sprite, state] = await Promise.all([fetch('/ui/sprite.svg').then(r => r.text()), get('state')]);
+document.getElementById('sprite').innerHTML = sprite.replaceAll(' id="', ' id="i-');  // icon names must not clash with element ids
+Object.assign(S, state); S.mem = S.memory;
 const L = S.layout = { side: 284, sideOpen: true, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults(), max: null, ...S.layout };
 if (!L.big) { L.big = true; L.side = Math.max(284, L.side); L.right.chat = Math.max(330, L.right.chat); }  // the text is one step bigger since 30 Dec 2026
 let saveT; export const saveLayout = () => { clearTimeout(saveT); saveT = setTimeout(() => post('settings', { layout: { big: true, side: L.side, sideOpen: L.sideOpen, right: L.right, bottom: L.bottom, tabs: L.tabs } }), 250); };
@@ -95,7 +96,7 @@ let shown = {}, turnNo = 0;
 export function render() {
   const v = S.view, key = v.split(':')[0], chat = v === 'home' || v === 'chat', soft = chat || key === 'chess' && document.querySelector('.main > .chess'), win = document.getElementById('win'), same = shown.view === v && shown.chat === S.chat?.id;
   S.jump = !same; const main = h('main.main', { id: 'main' }, v === 'home' ? homeView() : v === 'chat' ? thread() : pages[key](v.split(':')[1])); S.jump = true;
-  const right = chat && panes(L, { drag, saveLayout, render }), aside = L.sideOpen ? sidebar() : h('aside', { id: 'aside' }); aside.id = 'aside'; if (right) right.id = 'right';
+  const right = chat && panes(L, { drag, saveLayout, render, size }), aside = L.sideOpen ? sidebar() : h('aside', { id: 'aside' }); aside.id = 'aside'; if (right) right.id = 'right';
   if (!win.querySelector('.cols')) win.replaceChildren(titlebar(), h('div.cols', {}, aside, main, right || null));
   else {
     const cols = win.querySelector('.cols'), old = document.getElementById('main'), was = document.getElementById('right'), my = ++turnNo;

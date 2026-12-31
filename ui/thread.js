@@ -13,11 +13,20 @@ export const permOf = c => c?.perm || S.perm[c?.mode || S.mode];
 export async function openChat(id, seq) {
   S.view = 'chat'; S.chat = S.chats.find(c => c.id === id) || await get('chat', { id }); S.mode = S.chat.mode;
   if (typeof S.chat.extra === 'string') S.chat.extra = JSON.parse(S.chat.extra || '{}');
-  const [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]); S.msgs = msgs; S.chat.state = now.state;
+  const [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]); S.msgs = known(msgs); S.chat.state = now.state;
   S.live = ['working', 'needs you'].includes(now.state) ? msgs.findLast(m => m.role === 'assistant')?.id ?? null : null;  // it may be at work already
-  fire('render'); fire('chat-open');
+  fire('render'); fire('chat-open'); await null;  // a chat opens at its end; the jump comes after that
   const el = seq && document.querySelector(`[data-seq="${seq}"]`);
   if (el) { el.scrollIntoView({ block: 'center' }); el.animate([{ background: '#2E2E2E' }, { background: 'transparent' }], 1600); }
+}
+// What did not change since the last look keeps its objects, and with them its place on the screen (see drawn).
+const known = all => { const old = new Map(S.msgs.map(m => [m.id, m])); return all.map(m => { const o = old.get(m.id); return o && JSON.stringify(o) === JSON.stringify(m) ? o : m; }); };
+const PLAIN = new Set(['text', 'think', 'step', 'plan', 'note', 'error', 'saved', 'file', 'mention']);  // drawn from their own words only
+/** A message for the whole picture. One that stands there already as it is gets a stand-in, so a toggle or a new message in a chat of 300 messages does not draw all of them again. */
+function drawn(m, there) {
+  const make = () => m.role === 'user' ? mine(m) : turn(m); if (S.live === m.id || !m.blocks.every(b => PLAIN.has(b.type))) return make();
+  const sig = JSON.stringify(m), old = there?.get(m.id); if (old && old._sig?.[0] === m && old._sig[1] === sig) { const s = document.createElement(old.nodeName); s.dataset.id = m.id; s._same = true; return s; }
+  const el = make(); el._sig = [m, sig]; return el;
 }
 const mine = m => h('div.mine', { 'data-seq': m.seq, 'data-id': m.id }, m.text, m.blocks.some(b => b.type === 'file' || b.type === 'mention') ? h('div.files-row', { style: 'padding:8px 0 0' }, m.blocks.filter(b => b.type === 'file' || b.type === 'mention').map(fchip)) : null,
   h('button.back', { title: 'Go back to before this message', 'aria-label': 'Go back to before this message', onclick: () => goBack(m) }, icon('refresh', 'sm')));
@@ -45,7 +54,8 @@ function turn(m) {
 const act = (ic, label, run) => h('button', { title: label, 'aria-label': label, onclick: run }, icon(ic, 'sm'));
 
 export function thread() {
-  const col = h('div.column.thread', { id: 'thread' }, S.msgs.map(m => m.role === 'user' ? mine(m) : turn(m)));
+  const there = S.jump === false ? new Map([...document.getElementById('thread')?.children || []].map(e => [e.dataset.id, e])) : null;
+  const col = h('div.column.thread', { id: 'thread' }, S.msgs.map(m => drawn(m, there)));
   const sc = h('div.scroll', { id: 'scroll' }, col);
   if (S.jump !== false) queueMicrotask(() => { const s = document.getElementById('scroll'); if (s) s.scrollTop = s.scrollHeight; });
   // a picture or video has its height only after loading: whoever is at the end stays at the end, whoever reads further up is left alone
@@ -79,7 +89,7 @@ function touch(m, id) {
   requestAnimationFrame(() => {
     const ids = soft[m.id]; delete soft[m.id]; if (raf[m.id]) return;
     const el = document.querySelector(`.turn[data-id="${m.id}"]`), sc = document.getElementById('scroll'), now = S.msgs.find(x => x.id === m.id); if (!el || !now) return;
-    const end = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80, how = S.live === m.id ? enter : null;
+    const end = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80, how = S.live === m.id ? enter : null; el._sig = null;
     for (const i of ids) {
       const b = now.blocks.find(x => x.id === i), old = b && el.querySelector(`[data-b="${CSS.escape(i)}"]`); if (!old) return redraw(m.id);
       withSources(now.meta?.sources, () => b.type === 'text' ? growText(old, b, how) : patch(old, block(b, { message: now }), how));
@@ -87,17 +97,26 @@ function touch(m, id) {
     if (end) sc.scrollTop = sc.scrollHeight;
   });
 }
+/** A new block at the end of a running answer goes in alone: the 400 steps before it are not drawn again. False when the whole turn has to be drawn. */
+function added(m, b) {
+  const el = S.live === m.id && !raf[m.id] && document.querySelector(`.turn[data-id="${m.id}"]`), foot = el && el.lastElementChild, sc = document.getElementById('scroll');
+  if (!foot || foot.id !== 'pulse') return false;
+  const last = m.blocks.at(-2), step = b.type === 'step', was = foot.previousElementSibling; if (!last || !was || (was.matches('.steps') ? was.lastElementChild : was)?.dataset.b !== last.id) return false;  // the one before is not there yet
+  const end = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80, e = withSources(m.meta?.sources, () => block(b, { message: m })); el._sig = null;
+  if (step && was.matches('.steps')) { was.append(e); enter(e); } else { const x = step ? h('div.steps', {}, e) : e; foot.before(x); enter(x); }
+  if (end) sc.scrollTop = sc.scrollHeight; return true;
+}
 const LIGHT = new Set(['text', 'think', 'step', 'plan']);
-on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
+on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) { m.blocks.push(d.block); if (LIGHT.has(d.block.type) && added(m, d.block)) return; } else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
 on('blocks', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
 on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
 const ended = new Set();  // a short turn can end before its send call returns
 on('turn', async d => {
   if (d.state === 'end') ended.add(d.message);
   if (d.chat !== S.chat?.id) return;
-  if (d.state === 'start') { S.live = d.message; if (!S.msgs.some(x => x.id === d.message)) { const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = all; fire('render'); toEnd(); } } }
+  if (d.state === 'start') { S.live = d.message; if (!S.msgs.some(x => x.id === d.message)) { const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = known(all); fire('render'); toEnd(); } } }
   if (d.state === 'model') { const m = S.msgs.find(x => x.id === d.message); if (m) { m.meta = d.meta; redraw(m.id); } }
-  if (d.state === 'end') { if (S.live === d.message) S.live = null; const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = all; redraw(d.message); fire('chat-open'); } }
+  if (d.state === 'end') { if (S.live === d.message) S.live = null; const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = known(all); redraw(d.message); fire('chat-open'); } }
   sendButton();
 });
 on('say', text => send(text));
@@ -110,7 +129,7 @@ export const send = guardErr(async (text, files = [], flow = null, now = false, 
   }
   const r = await post('send', { chat: S.chat.id, text, files, flow, now, night });
   if (!r.message) { S.files = []; fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
-  S.live = ended.has(r.message) ? null : r.message; S.msgs = await get('messages', { chat: S.chat.id }); S.files = []; if (ended.has(r.message)) S.live = null;
+  S.live = ended.has(r.message) ? null : r.message; S.msgs = known(await get('messages', { chat: S.chat.id })); S.files = []; if (ended.has(r.message)) S.live = null;
   fire('render'); toEnd(); document.querySelector('.composer textarea')?.focus();
 });
 export const flow = (name, label, ic, more) => { S.flow = { flow: name, label, icon: ic, ...more }; fire('render'); document.querySelector('.composer textarea')?.focus(); };

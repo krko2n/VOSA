@@ -75,7 +75,7 @@ const file = c => h('div.dfile', { 'data-file': c.path }, h('header', {}, h('spa
   h('button.btn', { 'data-do': 'reject', onclick: review(c.id, 'reject') }, c.new ? 'Remove file' : c.gone ? 'Restore file' : 'Reject all'), h('button.btn', { 'data-do': 'keep', onclick: review(c.id, 'keep') }, 'Keep')),
   c.hunks.map(k => h('div.hunk', { 'data-hunk': k.id }, h('header', {}, 'Line ' + k.at, h('span.spacer'), !c.new && !c.gone && h('button.btn.ghost', { 'data-do': 'reject-hunk', onclick: review(c.id, 'reject', k.id) }, 'Reject this part')),
     k.lines.map(l => [h('div.dl', { class: l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : '', 'data-line': l[0] + (l[2] || l[1]), onclick: () => { if (getSelection().toString()) return; S.saying = c.path + ':' + l[0] + (l[2] || l[1]); refresh('changes')(); } }, h('i', {}, l[1] || ''), h('i', {}, l[2] || ''), h('b', {}, l[0] === ' ' ? '' : l[0]), h('span', {}, l[3])), under(c, l)]))));
-on('files', () => { const p = document.querySelector('.ptab[data-tab="changes"]'); if (p) env.render(); });
+on('files', () => { const p = document.querySelector('.ptab[data-tab="changes"]'), old = document.getElementById('right'); if (!p || !old) return; const r = panes(env.L, env); r.id = 'right'; patch(old, r); env.size(); });  // only the panes show them
 
 // ---------- terminal ----------
 bodies.terminal = () => {
