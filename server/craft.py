@@ -8,6 +8,8 @@ import re
 import subprocess
 import time
 import tomllib
+from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -109,11 +111,39 @@ def swap(text, old, new):
             by, sign = len(next(iter(pairs))[1]) - len(next(iter(pairs))[0]), next((b[:1] for _, b in pairs if b), " ")
             fit = [(sign * by + x if by >= 0 else x[min(-by, len(lead(x))):]) if x.strip() else x for x in w.strip("\n").split("\n")]
             return back("\n".join(lines[:i] + fit + lines[i + len(want):])), ""
-    like = lambda i: difflib.SequenceMatcher(None, "\n".join(lines[i:i + len(want)]), o, autojunk=False)
-    few = sorted(range(max(1, len(lines) - len(want) + 1)), key=lambda i: -like(i).quick_ratio())[:6] if len(lines) < 4000 else [0]  # the exact comparison is slow
-    best = max(few, key=lambda i: like(i).ratio())
+    best = _closest(lines, len(want), o)
     a, b = max(0, best - 1), min(len(lines), best + min(len(want), 25) + 1)
     return None, f"old_text is not in the file. The closest place, lines {a + 1} to {b}, is exactly:\n" + "\n".join(lines[a:b]) + "\nCopy from there."
+
+
+def _closest(lines, size, old):
+    """The line where the most similar place of this many lines begins. The cheap look counts letters, moving down line by line; the exact comparison is slow, so only the best six get it, and only while they can still win."""
+    if len(lines) > 20_000:
+        return 0
+    want, have, both, room, rank = Counter(old), Counter(), 0, -1, []
+    letters = [Counter(x + "\n") for x in lines]
+    for i in range(len(lines)):
+        for c, n in letters[i].items():  # both: how many letters the place and old_text have in common
+            h, w = have[c], want[c]
+            have[c] = h + n
+            both += min(h + n, w) - h if h < w else 0
+        room += len(lines[i]) + 1
+        if i >= size:
+            for c, n in letters[i - size].items():
+                h, w = have[c], want[c]
+                have[c] = h - n
+                both -= min(h, w) - min(h - n, w)
+            room -= len(lines[i - size]) + 1
+        if i >= size - 1 or i == len(lines) - 1:
+            end = have["\n"] <= want["\n"]  # the last line of a place has no line end
+            rank.append((-2 * (both - end) / ((room + len(old)) or 1), max(0, i - size + 1)))
+    best, top = 0, -1
+    for quick, i in sorted(rank)[:6]:
+        if -quick > top:
+            r = difflib.SequenceMatcher(None, "\n".join(lines[i:i + size]), old, autojunk=False).ratio()
+            if r > top:
+                best, top = i, r
+    return best
 
 
 def shown(before, after, cap=1500):
@@ -193,8 +223,9 @@ READS = {
 NAMES = ["check", "--isolated", "--no-cache", "--select", "F821,F823", "--output-format", "concise", "--stdin-filename", "x.py", "-"]
 
 
+@lru_cache(maxsize=8)
 def names(text):
-    """Names in a Python file that exist nowhere: a forgotten import or a misspelt variable, which otherwise show only when that line runs."""
+    """Names in a Python file that exist nowhere: a forgotten import or a misspelt variable, which otherwise show only when that line runs. Kept, because the text after an edit is the text before the next one."""
     return [(int(m[1]), m[2]) for m in re.finditer(r"(?m)^x\.py:(\d+):\d+: F82\d (.+)$", _read("bin/ruff.exe", *NAMES, text=text))] if text else []
 
 
@@ -208,8 +239,9 @@ def syntax(path, text, before=None):
         if ext == ".py":
             ast.parse(text)
             if on("names"):
-                old = {w for _, w in names(before)}
-                new = [f"line {n}: {w}" for n, w in names(text) if w not in old]
+                new = names(text)
+                old = {w for _, w in names(before)} if new else ()  # nothing to report needs no look at the text before: one program start less for nearly every edit
+                new = [f"line {n}: {w}" for n, w in new if w not in old]
                 if new:
                     return "\nNote: " + "; ".join(new[:4]) + ". Add what is missing (an import, a definition), or put the name right."
         elif ext == ".json" and not (p.name.startswith(("tsconfig", "jsconfig")) or p.parent.name == ".vscode"):  # these may hold comments
