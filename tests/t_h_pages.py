@@ -1,7 +1,9 @@
 """The pages around the chat, used in a hurry: double clicks, empty fields, notes, projects and settings with odd values."""
 import asyncio
 import base64
+import contextlib
 import json
+import os
 import sqlite3
 import time
 
@@ -164,6 +166,64 @@ async def test_damaged_settings(v):
 
 
 test_damaged_settings.fresh = True
+
+
+async def test_damaged_chats(v):
+    """The file with the chats breaks, first in one text while VOSA is open, then in the middle and at its end: VOSA opens, says so and saves what can be read."""
+    ids = []
+    for i in range(3):
+        ids.append((await v.post("chat", title=f"kept {i}"))["id"])
+        await v.post("test_script", chat=ids[-1], calls=[], say="word " * 3000)
+        await v.post("send", chat=ids[-1], text=f"Hello {i}")
+        for _ in range(100):
+            if (await v.get(f"chat?id={ids[-1]}"))["state"] == "done":
+                break
+            await asyncio.sleep(0.1)
+
+    async def rescue(harm):
+        await v.stop()
+        await asyncio.to_thread(harm)
+        opening = asyncio.create_task(v.start(fresh=False))
+        t0 = time.time()
+        while time.time() - t0 < 40:
+            with contextlib.suppress(Exception):
+                if await v.page.locator('[data-way="saved"]').count():
+                    break
+            await asyncio.sleep(0.3)
+        said = await v.page.inner_text("body")
+        await v.shot("damaged-chats")
+        await v.page.click('[data-way="saved"]')
+        await opening
+        return said
+
+    def bad_text():
+        d = sqlite3.connect(DATA / "vosa.db")
+        d.execute("update messages set text=cast(x'A5A5FF' as text) where chat=? and role='user'", (ids[0],))
+        d.commit()
+        d.close()
+    await v.stop()
+    await asyncio.to_thread(bad_text)
+    await v.start(fresh=False)
+    r = await v.get(f"messages?chat={ids[0]}")
+    check("damaged" in str(r) and (DATA / "damaged-seen").exists(), f"a chat that cannot be read says why: {str(r)[:200]}")
+    said = await rescue(lambda: None)
+    check("is damaged" in said and "3 chats" in said and "Begin with no chats" in said, f"the window says {said[:400]}")
+    check([len(await v.get(f"messages?chat={i}")) for i in ids] == [2, 2, 2] and not (DATA / "damaged-seen").exists(), "every chat opens again")
+
+    def cut():
+        d = sqlite3.connect(DATA / "vosa.db")
+        d.execute("pragma wal_checkpoint(truncate)")
+        d.close()
+        p = DATA / "vosa.db"
+        os.truncate(p, p.stat().st_size * 3 // 4 // 4096 * 4096)
+    said = await rescue(cut)
+    n = await v.get("chats")
+    check(isinstance(n, list) and len(n) >= 1 and len(list(DATA.glob("damaged-*/vosa.db"))) == 2, f"both damaged files are kept, and the chats that could be read are there: {n}")
+    await v.home()
+    return "a damaged text and a file without its end: VOSA opens with what can be read and keeps the damaged file"
+
+
+test_damaged_chats.fresh = True
 
 
 async def test_by_keyboard(v):

@@ -18,6 +18,7 @@ import me
 import night
 import prompt
 import readers
+import rescue
 import tools as toolset
 from models import LoadError, ModelGone, TooLong
 from paths import BASH, OUTPUT
@@ -94,7 +95,7 @@ class Turn:
         text = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text")
         try:
             self.agent.db.save_message(self.mid, text, self.blocks, self.llm, self.meta)
-        except sqlite3.OperationalError as e:  # the SSD is full, or a backup program holds the file: the answer goes on, and its end is saved in any case
+        except sqlite3.DatabaseError as e:  # the SSD is full, or a backup program holds the file: the answer goes on, and its end is saved in any case
             if last:
                 raise
             print("save:", e, flush=True)
@@ -356,14 +357,14 @@ class Agent:
             turn.stopped = True
         except Exception as e:
             state = "failed"
-            turn.add(type="error", text=no_room(e) if isinstance(e, sqlite3.OperationalError) else str(e) or type(e).__name__)
+            turn.add(type="error", text=no_room(e) if isinstance(e, sqlite3.DatabaseError) else str(e) or type(e).__name__)
         finally:
             if turn.holds:  # stopped while a question was open: then somebody else may have the model
                 turn.holds = False
                 self.gpu.release()
             if turn.night:
                 turn.night.close(state)
-            with contextlib.suppress(sqlite3.OperationalError):
+            with contextlib.suppress(sqlite3.DatabaseError):
                 if chat := self.db.chat(chat_id):
                     await self.name_chat(chat, ask=False)  # stopped or failed before it had a name: its first words are better than ten chats called "New chat"
             self.pulse.close(chat_id)
@@ -373,7 +374,7 @@ class Agent:
                 self.emit("blocks", {"chat": chat_id, "message": mid, "blocks": turn.blocks})
             try:
                 self._end(chat_id, turn, state)
-            except sqlite3.OperationalError as e:  # the chat must not stay at work for ever because its last line could not be written
+            except sqlite3.DatabaseError as e:  # the chat must not stay at work for ever because its last line could not be written
                 print("end:", e, flush=True)
                 turn.add(type="error", text=f"This answer is not saved yet: {no_room(e)} VOSA tries again every few seconds.")
                 self.ends[chat_id] = asyncio.create_task(self._end_later(chat_id, turn, state))
@@ -398,7 +399,7 @@ class Agent:
             turn.blocks = [b for b in turn.blocks if b is not note]
             try:
                 self._end(chat_id, turn, state)
-            except sqlite3.OperationalError:
+            except sqlite3.DatabaseError:
                 turn.blocks.append(note)
             else:
                 return self.ends.pop(chat_id, None)
@@ -1315,6 +1316,9 @@ class Agent:
 
 def no_room(e):
     """What an error of the database means for the user."""
+    if rescue.broken(e):
+        rescue.met(e)
+        return "The file with your chats is damaged. Close VOSA and open it again: it then shows what can be saved."
     return "The SSD is full. Make some room." if "full" in str(e) else "Another program holds VOSA's database, for example a backup or a virus scan." if "locked" in str(e) else f"The database reports: {e}."
 
 

@@ -25,6 +25,7 @@ import hw as hwmod
 import me
 import memory as mem
 import readers
+import rescue
 import router
 from agent import Agent, at_rest, no_room, slug
 from db import DB
@@ -129,7 +130,7 @@ class App:
             raise
         except (KeyError, ValueError, RuntimeError, LoadError, OSError) as e:
             return web.json_response({"error": str(e) or type(e).__name__}, status=400)
-        except sqlite3.OperationalError as e:
+        except sqlite3.DatabaseError as e:
             print("database:", e, file=sys.stderr, flush=True)
             return web.json_response({"error": no_room(e)}, status=503)
         except Exception as e:  # a bug: say what it was instead of a bare "500"
@@ -704,6 +705,7 @@ async def _file(p):
 def main():
     # Children inherit this: when one crashes, Windows sends no crash report with a piece of its memory to Microsoft
     ctypes.windll.kernel32.SetErrorMode(0x8003)
+    rescue.open_up(PORT, TOKEN, "--ready" in sys.argv)  # a damaged or busy file with the chats: the window says so and offers ways on
     app = App()
     # VOSA.exe waits for this line; aiohttp calls it only when the port is really open
     ready = (lambda *_: print(f"READY {PORT}", flush=True)) if "--ready" in sys.argv else None
