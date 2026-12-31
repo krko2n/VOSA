@@ -166,7 +166,17 @@ class Updates:
         now = {line for s in prompt.LIMIT for line in prompt.sent(*prompt.load(), s)}
         new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in now]
         return [{"id": "prompt", "kind": "prompt", "name": "Global prompt", "from": f"version {prompt.version()}", "to": f"version {head['version']}", "size": len(text.encode()), "files": [], "body": text,
-                 "text": "The rules every chat starts with. " + ("New or changed: " + " ".join(new)[:600] if new else "Some rules are taken out; none is new.") + " You can go back in Settings."}]
+                 "text": "The rules every chat starts with. " + (self.told(new) if new else "Some rules are taken out; none is new.") + " You can go back in Settings."}]
+
+    @staticmethod
+    def told(new, room=600):
+        """The new rules in whole sentences, as many as fit."""
+        fit = []
+        for line in new:
+            if sum(len(x) + 1 for x in fit) + len(line) > room and fit:
+                break
+            fit.append(line[:room])
+        return "New or changed: " + " ".join(fit) + (f" And {len(new) - len(fit)} more." if len(new) > len(fit) else "")
 
     async def fresh(self, http):
         """At most one model that is new, much used, known to the engine that is installed, and fits this PC. From one careful maker of GGUF files."""
@@ -470,7 +480,7 @@ class Updates:
 
     async def post(self, req):
         d = await req.json()
-        do, ids = d["do"], d.get("ids") or [f["id"] for f in self.s["found"]]
+        do, ids = d["do"], d.get("ids") or self.shown()["card"]  # without a choice: what the card offers, not what he put off or took back
         if do == "look":
             wrong = await self.look()
             return web.json_response({**self.shown(), "wrong": wrong})
@@ -499,7 +509,9 @@ class Updates:
                 self.build = build
             self.put(found=[f for f in self.s["found"] if f["id"] != "engine"])
         elif do == "prompt_back":
-            if not prompt.can_go_back() or self.task and not self.task.done():
+            if self.task and not self.task.done():
+                raise ValueError("An update is running. Go back when it is done.")
+            if not prompt.can_go_back():
                 raise ValueError("There is no older global prompt to go back to.")
             was = prompt.version()
             async with self.app.agent.alone():
