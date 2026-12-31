@@ -40,7 +40,7 @@ PORT = int(os.environ.get("VOSA_PORT") or 11700)
 TOKEN = os.environ.pop("VOSA_TOKEN", "") or secrets.token_urlsafe(32)
 DRAFT = {"id": "", "mode": "chat", "folder": None, "perm": None, "project": None, "extra": {}}  # what a new chat looks like
 FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "importer", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates", "jarvis")  # each has install(app) and adds its own routes, tools and prompt lines
-SHOWN, SHOWN_LINES = 400_000, 1500  # letters of a file in the window, lines of one file in the review
+SHOWN, SHOWN_LINES, SHOWN_FILES = 400_000, 1500, 100  # letters of a file in the window, lines of one file in the review, files whose lines are sent (MOST in panes.js)
 IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".opus"}
 VIDEO = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
@@ -78,7 +78,11 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
-        letter.follow(self.db)
+        try:
+            self.agent.moved = letter.follow(self.db)
+        except Exception as e:  # never a reason not to open; the next start tries it again
+            print("letter:", type(e).__name__, e, flush=True)
+        rescue.remember(self.db.c)
         self.interrupted()
 
     def interrupted(self):
@@ -168,7 +172,7 @@ class App:
                      "limits", "library", "media", "about"):
             a.add_get(f"/api/{name}", getattr(self, "get_" + name))
         for name in ("chat", "send", "stop", "answer", "branch", "worktree", "settings", "memory", "review", "upload", "project", "compact", "load",
-                     "unload", "feedback", "reveal", "delete_chat", "context", "edit_file", "terminal", "terminal_stop"):
+                     "unload", "feedback", "reveal", "delete_chat", "context", "edit_file", "terminal", "terminal_stop", "draft"):
             a.add_post(f"/api/{name}", getattr(self, "post_" + name))
         if os.environ.get("VOSA_TEST"):  # this door does not exist outside the self-tests
             a.add_post("/api/test_script", self.post_test_script)
@@ -184,8 +188,9 @@ class App:
             if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
-        self.recovery = asyncio.create_task(asyncio.to_thread(self.agent.recover))
+        self.agent.recovery = asyncio.create_task(asyncio.to_thread(self.agent.recover))
         self.copying = asyncio.create_task(rescue.weekly(lambda: not self.agent.tasks and not self.agent.gpu.locked()))
+
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
 
@@ -249,7 +254,7 @@ class App:
                       "projects": self.db.q("select * from projects order by name"), "switches": self.agent.switches(),
                       "output": str(OUTPUT), "root": str(ROOT), "layout": self.db.get("layout") or {}, "speeds": self.db.get(f"speeds.{self.hw['computer']}") or {}, "visual": self.db.get("visual") or "rich",
                       "perm": {m: self.agent.start_mode(m) for m in ("chat", "code")},
-                      "locked": not self.vault.open, "auto": {m: router.usual(self.agent, m) for m in ("chat", "code")}, "ctx": self.agent.default_ctx(router.usual(self.agent, "chat")) if self.models.models else 32768, "test": bool(os.environ.get("VOSA_TEST")), "cueSet": self.db.get("cues") or {}, "notes": self.db.one("select count(*) n from memory")["n"], "user": me.name})
+                      "locked": not self.vault.open, "auto": {m: router.usual(self.agent, m) for m in ("chat", "code")}, "ctx": self.agent.default_ctx(router.usual(self.agent, "chat")) if self.models.models else 32768, "test": bool(os.environ.get("VOSA_TEST")), "cueSet": self.db.get("cues") or {}, "drafts": self.db.get("drafts") or [], "notes": self.db.one("select count(*) n from memory")["n"], "user": me.name})
 
     async def get_chats(self, req):
         return _json(self.db.q("select * from chats order by updated desc limit 400"))
@@ -278,16 +283,27 @@ class App:
                       "used": used // 4, "cap": mem.cap_chars(self.agent) // 4})
 
     async def get_changes(self, req):
-        out = []
-        for c in self.db.q("select * from changes where chat=? and status='open' order by created", req.query["chat"]):
-            (add, rem), parts = await asyncio.to_thread(lambda c=c: (diffs.counts(c["before"], c["after"]), diffs.hunks(c["before"], c["after"])))
-            left = SHOWN_LINES
+        return _json(await asyncio.to_thread(self._changes, req.query["chat"]))
+
+    def _changes(self, chat):
+        out, room = [], 10 * SHOWN_LINES
+        rows = self.db.q("select * from changes where chat=? and status='open' order by created", chat)
+        if len(rows) > SHOWN_FILES:  # an unpacked archive: what was there before and is different now comes first
+            rows.sort(key=lambda c: c["before"] is None)
+        for i, c in enumerate(rows):
+            if c["before"] is None or c["after"] is None:
+                add, rem = len((c["after"] or "").splitlines()), len((c["before"] or "").splitlines())
+            else:
+                add, rem = diffs.counts(c["before"], c["after"])
+            parts = diffs.hunks(c["before"], c["after"]) if i < SHOWN_FILES else []
+            left = min(SHOWN_LINES, max(room, 5))
             for k in parts:  # thousands of lines at once would freeze the window; nobody reads them there
                 k["more"], k["lines"] = max(0, len(k["lines"]) - left), k["lines"][:left]
                 left -= len(k["lines"])
+                room -= len(k["lines"])
             out.append({"id": c["id"], "rev": _rev(c["after"]), "path": c["path"], "add": add, "rem": rem, "new": c["before"] is None, "gone": c["after"] is None,
                         "hunks": parts})
-        return _json(out)
+        return out
 
     async def get_tree(self, req):
         chat = self.db.chat(req.query["chat"])
@@ -302,7 +318,7 @@ class App:
         head = git / "HEAD"
         branch = head.read_text().strip().split("refs/heads/")[-1] if head.is_file() else None
         marks = {c["path"]: "new" if c["before"] is None else "M" for c in self.db.q("select path,before from changes where chat=? and status='open'", chat["id"])}
-        return _json({"folder": chat["folder"], "running": len(self.agent.background.get(chat["id"], [])), "branch": branch, "marks": marks, "files": [] if files == "(empty)" else files.split("\n")})
+        return _json({"folder": chat["folder"], "running": len(self.agent.background.get(chat["id"], [])), "beside": chat["id"] in self.agent.beside, "branch": branch, "marks": marks, "files": [] if files == "(empty)" else files.split("\n")})
 
     def visible(self, path):
         """Files the window may show: the SSD's Output and data, project folders and folders of chats."""
@@ -369,6 +385,8 @@ class App:
             raise ValueError("Unknown permission mode.")
         if f.get("model") and f["model"] != "auto" and f["model"] not in self.models.models:
             raise ValueError("That model is not on this SSD.")
+        if f.get("project") and not self.db.one("select 1 from projects where id=?", f["project"]):
+            raise ValueError("This project is not there any more.")
         if f.get("project") and "folder" not in f:  # none on purpose: a new folder of its own
             f["folder"] = (self.db.one("select folder from projects where id=?", f["project"]) or {}).get("folder")
         if f.get("folder"):
@@ -381,8 +399,8 @@ class App:
             if f:
                 self.db.set_chat(d["id"], **f)
             c = self.db.chat(d["id"])
-            if "perm" in f and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to it from its next step on
-                turn.chat["perm"] = f["perm"]
+            if ("perm" in f or "mode" in f) and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to what the window shows from its next step on; Chat and Code start in different modes
+                turn.chat["perm"] = self.agent.mode_for(c)
         else:
             c = self.db.new_chat(**f)
             if d.get("persona"):
@@ -461,12 +479,14 @@ class App:
 
     async def post_settings(self, req):
         d = await req.json()
+        if "switch" in d:  # only the ones that were clicked: another window may have changed others
+            d["switches"] = {**(self.db.get("switches") or {}), **d.pop("switch")}
         for k, v in d.items():
             if k.startswith("perm.") and v not in (guard.MODES if k.count(".") == 1 else guard.VALUES):
                 raise ValueError("Unknown permission mode.")
             self.db.set(k, v)
         me.load(self.db)
-        self.emit("settings", d)
+        self.emit("settings", {**d, "switches": self.agent.switches()} if "switches" in d else d)
         return _json({})
 
     async def post_memory(self, req):
@@ -488,12 +508,20 @@ class App:
         elif d["do"] == "add":
             mem.save(self.agent, {"id": d.get("chat")}, None, d["text"], "global")
         mem.shrink(self.agent)
+        mem.count(self.agent)
         return _json({})
 
     async def post_review(self, req):
         """Keep or reject a file, or one hunk of it. One after the other: a double click is one wish."""
         d = await req.json()
         async with self.reviewing:
+            if d["do"] == "keep" and "ids" in d:  # Keep all: what the window showed, not what came in the meantime; one by one, the window would draw the rest anew after each
+                for i in range(0, len(d["ids"]), 500):
+                    part = d["ids"][i:i + 500]
+                    self.db.x(f"update changes set status='kept' where chat=? and status='open' and id in ({','.join('?' * len(part))})", d["chat"], *part)
+                self.db.record("review", do="keep", n=len(d["ids"]))
+                self.emit("changes", {"chat": d["chat"]})
+                return _json({})
             return await self._review(d)
 
     async def _review(self, d):
@@ -559,6 +587,13 @@ class App:
         self.db.x("delete from changes where path=? and status='open' and before=after", str(p))  # put back by hand: nothing is left to review
         return _json({})
 
+    async def post_draft(self, req):
+        """What stands in the file pane and is not saved yet, so that closing VOSA does not lose it. Without a text it is gone."""
+        d = await req.json()
+        rest = [x for x in self.db.get("drafts") or [] if isinstance(x, dict) and x.get("path") != d["path"]]
+        self.db.set("drafts", rest + ([{k: d[k] for k in ("path", "text", "was")}] if "text" in d else []))
+        return _json({})
+
     async def post_terminal(self, req):
         """A command the user types himself in the terminal pane. It runs in the sandbox like the agent's."""
         d = await req.json()
@@ -610,6 +645,7 @@ class App:
             raise ValueError("Give the project a name.")
         if d.get("id"):
             self.db.x("update projects set name=?, instructions=? where id=?", name, d.get("instructions", ""), d["id"])
+            self.emit("project", {"id": d["id"]})
             return _json(self.db.one("select * from projects where id=?", d["id"]))
         folder, n = _folder(d["folder"]) if (d.get("folder") or "").strip() else "", 1
         if not folder:

@@ -51,7 +51,7 @@ class Awake:
 class Night:
     def __init__(self, agent, chat, turn, allow):
         self.agent, self.chat, self.turn = agent, chat, turn
-        self.allow = {x for x in allow if x in OFFER}
+        self.allow, self.mode = {x for x in allow if x in OFFER}, agent.mode_for(chat)
         self.skipped, self.decided, self.restarts, self.t0 = [], [], 0, time.time()
         self.awake, agent.models.patience = Awake(), LOADING
         turn.add(type="note", text="Night job. No time limit, and the PC stays awake. Allowed: " + (", ".join(NEED[x] for x in OFFER if x in self.allow) or "only reading") +
@@ -102,6 +102,8 @@ class Night:
         """The same three values as Agent.permit, without ever asking."""
         mode, value = self.agent.mode_for(self.chat), self.agent.db.get(f"perm.{self.chat['mode']}.{guard.row(d)}")
         ok, why = self.may(action, d, value)
+        if ok and mode != self.mode and mode in ("plan", "manual") and not (d["kind"] in ("read", "look") or d.get("class") == "read"):  # somebody came back and took the reins
+            ok, why = False, f"The chat was switched to {mode.capitalize()} while the night job ran."
         if ok and mode == "auto" and guard.decide_for(mode, value, d)[0] == "check":  # Auto's own safety check still has its say
             verdict, why = await self.agent.safety_check(self.chat, action, d)
             ok = verdict == "allow"

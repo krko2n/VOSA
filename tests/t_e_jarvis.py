@@ -273,6 +273,7 @@ async def test_jarvis_orders(v):
     await do("Cancel the reminder")
     await said(v, "is off")
     # a question for the model, spoken sentence by sentence
+    await wait(lambda: _idle(v), "the sentence before is spoken, else it is counted too")
     await now(v, script=[{"text": "Canberra. It lies between Sydney and Melbourne."}], clear=True)
     await do("What is the capital of Australia?")
     await said(v, "Melbourne")
@@ -741,14 +742,14 @@ async def test_jarvis_words(v):
     for s, h, text in (("remind me at 5, 45 p.m., that I need to feed the cat. I always forget otherwise.", (17, 45), "feed the cat"), ("hey remind me at 1.15 p.m. to feed the cat.", (13, 15), "feed the cat"), ("Remind me to call Dr. Novak at 5 pm", (17, 0), "call Dr. Novak")):
         name, a = o.parse(s)
         check(name == "reminder" and time.localtime(a["at"])[3:5] == h and a["text"] == text, f"{s} -> {a}")
-    now = time.mktime((2026, 12, 31, 15, 30, 0, 0, 0, -1))  # a Thursday
+    day = time.mktime((2026, 12, 31, 15, 30, 0, 0, 0, -1))  # a Thursday
     for s, want in (("Set a timer for 1 hour and 30 minutes.", 5400), ("set a timer for half an hour", 1800), ("Set a timer for thirty five minutes", 2100), ("Nastav \u010dasova\u010d na hodinu a p\u016fl", 5400), ("Nastav \u010dasova\u010d na t\u0159icet p\u011bt minut", 2100)):
         got = o.parse(s)
         check(got and got[0] == "timer" and got[1]["seconds"] == want, f"{s} -> {got}")
     check(o.parse("Cancel the 10 minute timer") == ("timers_off", {"seconds": 600}) and not o.parse("How much time is left on my 5 minute timer?"), "words about a timer start no new one")
     for s, when, text in (("Remind me on Monday at 8 to buy milk", "Mon 08:00", "buy milk"), ("Remind me at 8 in the morning to call Eva", "Fri 08:00", "call Eva"), ("Remind me in an hour and a half to stretch", "Thu 17:00", "stretch"), ("Remind me at seven thirty to leave", "Thu 19:30", "leave"),
                           ("Set an alarm for 12 am", "Fri 00:00", "alarm"), ("P\u0159ipome\u0148 mi v p\u016fl sedm\u00e9 zavolat m\u00e1m\u011b", "Thu 18:30", "zavolat m\u00e1m\u011b"), ("Nastav bud\u00edk na 7 hodin r\u00e1no", "Fri 07:00", "alarm")):
-        got = o.parse(s, now)
+        got = o.parse(s, day)
         check(got and got[0] == "reminder" and time.strftime("%a %H:%M", time.localtime(got[1]["at"])) == when and got[1]["text"] == text, f"{s} -> {got}")
     for s, want in (("n\u00e1h it s nothing, forget it. They called him by mistake.", True), ("never mind, what is the capital of Peru?", False), ("never mind the music, set a timer for five minutes", False), ("don't forget it", False)):
         check(o.nothing(s) == want, f"nothing: {s}")

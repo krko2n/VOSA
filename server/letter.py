@@ -7,25 +7,25 @@ from functools import lru_cache
 from paths import ROOT
 
 COLUMNS = (("chats", "folder"), ("projects", "folder"), ("project_files", "path"), ("changes", "path"), ("snaps", "path"), ("undos", "path"), ("byhand", "path"), ("library", "path"))
-INSIDE = (("messages", "blocks"), ("messages", "meta"), ("waiting", "files"), ("films", "data"))  # lists and forms with paths in them
-WORDS = {"text", "detail", "body", "mono", "title", "transcript"}  # what somebody wrote stays as it was written
+INSIDE = (("messages", "blocks"), ("messages", "meta"), ("waiting", "files"), ("waiting", "flow"), ("undos", "rows"), ("films", "data"), ("settings", "value"))  # lists and forms with paths in them
+WORDS = {"text", "detail", "body", "mono", "title", "transcript", "was", "before", "after"}  # what somebody wrote stays as it was written
 
 
-def deep(folder):
+def deep(p):
     """How much of a path is there on the disk."""
-    while folder and not os.path.isdir(folder):
-        up = os.path.dirname(folder)
-        folder = up if up != folder else ""
-    return len(folder)
+    while p and not os.path.exists(p):
+        up = os.path.dirname(p)
+        p = up if up != p else ""
+    return len(p)
 
 
 def mover(old, new):
     @lru_cache(maxsize=None)
-    def here(folder):  # a folder on another disk of the PC that is still there keeps its letter
-        return deep(new + folder) >= deep(old + folder)
+    def here(p):  # what is still there on another disk of the PC keeps its letter
+        return deep(new + p) >= deep(old + p)
 
     def path(p):
-        return new + p[2:] if isinstance(p, str) and p[:2].upper() == old and p[2:3] in ("\\", "/") and here(os.path.dirname(p[2:])) else p
+        return new + p[2:] if isinstance(p, str) and p[:2].upper() == old and p[2:3] in ("\\", "/") and here(p[2:]) else p
 
     def walk(x, key=""):
         if isinstance(x, dict):
@@ -35,7 +35,7 @@ def mover(old, new):
 
 
 def follow(db, new=ROOT.drive.upper()):
-    """Called at every start, when all tables are there. Returns whether something had to move."""
+    """Called at every start, when all tables are there. Returns what turns an old path into a new one when something had to move."""
     old = db.get("drive")
     if old == new or not new.endswith(":"):
         return False
@@ -56,6 +56,6 @@ def follow(db, new=ROOT.drive.upper()):
                         db.c.execute(f"update {t} set {c}=? where rowid=?", (y, i))
             db.c.execute("insert or replace into settings values('drive',?)", (json.dumps(new),))
         print(f"The SSD was {old} and is {new} now.", flush=True)
-    else:
-        db.set("drive", new)
-    return bool(old)
+        return path
+    db.set("drive", new)
+    return False

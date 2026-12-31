@@ -99,7 +99,7 @@ class Project:
         """The user's own commit of the files this chat changed. Other changes in the folder stay out of it."""
         d = await req.json()
         chat, message = self.app.there(d["chat"]), (d.get("message") or "").strip()
-        rows = [c for c in self.db.q("select id, path from changes where chat=? and status='open'", d["chat"]) if guard.inside(guard.norm(c["path"]), chat["folder"])]
+        rows = [c for c in self.db.q("select id, path, after from changes where chat=? and status='open'", d["chat"]) if guard.inside(guard.norm(c["path"]), chat["folder"])]
         if not message:
             raise ValueError("Write what this commit is about.")
         if not rows:
@@ -149,7 +149,7 @@ class Project:
             for f in (msg, lst):
                 await self.app.sandbox.call("delete", path=str(f))
         for c in rows:
-            self.db.x("update changes set status='kept' where id=?", c["id"])
+            self.db.x("update changes set status='kept' where id=? and after is ?", c["id"], c.get("after"))  # changed again while git worked: that stays in the review
         self.app.emit("changes", {"chat": chat["id"]})
         return web.json_response({"commit": h.split()[-1] if h else "", "files": len(rows), "left": len(left)})
 

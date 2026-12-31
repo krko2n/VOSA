@@ -154,7 +154,9 @@ class Learn:
 
     async def run(self, n):
         rows = [(json.loads(r["x"]), r["model"], r["rules"], r["outcome"]) for r in self.db.q("select * from tasks where outcome is not null and why in ('everyday','code','hard code') order by t")]
-        self.db.set("learn.model", {**await asyncio.to_thread(train, rows, self.start), "n": n, "t": time.time()})
+        got = await asyncio.to_thread(train, rows, self.start)
+        if self.rated():  # else everything was cleared meanwhile
+            self.db.set("learn.model", {**got, "n": n, "t": time.time()})
 
     def state(self):
         m, by = self.db.get("learn.model") or {}, self.db.q("select model, count(*) n, count(outcome) rated, avg(outcome) good, avg(speed) speed from tasks group by model order by n desc")

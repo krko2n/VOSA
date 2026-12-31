@@ -22,10 +22,11 @@ from paths import DATA
 DB, COPY, MARK = DATA / "vosa.db", DATA / "copy.db", DATA / "damaged-seen"  # MARK: damage was met while VOSA was running
 OLD = DATA / "before-update.db"  # the name of the copy until January 2027; the next copy takes its place
 WEEK, ROOM = 7 * 86400, 2 * 2**30  # how old the copy gets; bytes that stay free on the SSD
+MAP = DATA / "tables.json"  # where each table begins in vosa.db. The file holds this list itself, but partly near its end, and without it nothing at all can be read
 ONE = threading.Lock()  # one copy at a time: the weekly one and the one before an update
 QUICK = 200 * 2**20  # a file up to this size is read through at every start, which takes well under a second
 JSON = {"messages": {"blocks": "[]", "llm": "[]", "meta": "{}"}, "chats": {"extra": "{}"}}
-KEYS = {"messages": {"id": str, "chat": str, "seq": int, "role": str}, "chats": {"id": str}}
+KEYS = {"messages": {"id": str, "chat": str, "seq": int, "role": str}, "chats": {"id": str}, "settings": {"key": str, "value": str}, "memory": {"id": str, "scope": str, "text": str}}
 
 
 def broken(e):
@@ -86,6 +87,65 @@ def read_all(c):
         names = [f'"{x[1]}"' for x in c.execute(f'pragma table_info("{t}")') if x[2].lower() != "blob"]
         for _ in c.execute(f'select {",".join(names)} from "{t}"'):
             pass
+
+
+def tables(c):
+    """What MAP holds: the size of a page and, for each table, its name, how it is made, its columns, the one that is only the number of the row, and its first page."""
+    out = []
+    for name, sql, root in c.execute("select name, sql, rootpage from sqlite_master where type='table' and rootpage>0 and name not like 'fts%' and name not like 'sqlite%' order by name").fetchall():
+        info = c.execute(f'pragma table_info("{name}")').fetchall()
+        out.append([name, sql, [x[1] for x in info], next((x[1] for x in info if x[5] and x[2].lower() == "integer" and sum(y[5] > 0 for y in info) == 1), None), root])
+    return {"page": c.execute("pragma page_size").fetchone()[0], "tables": out}
+
+
+def remember(c):
+    """At every start, when all tables are there."""
+    try:
+        new = json.dumps(tables(c), indent=1)
+        if not MAP.exists() or MAP.read_text("utf8", "replace") != new:
+            tmp = MAP.with_suffix(".new")
+            tmp.write_text(new, "utf8")
+            tmp.replace(MAP)
+    except (sqlite3.DatabaseError, OSError) as e:  # never a reason not to open
+        print("tables:", e, flush=True)
+
+
+def known():
+    """The list of tables from MAP, else from a copy: SQLite copies page by page, so the places are the same, else the places in every file that VOSA made new."""
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        m = json.loads(MAP.read_text("utf8"))
+        return m["page"], [(str(n), str(q), list(c), k, int(p)) for n, q, c, k, p in m["tables"]]
+    for p in (COPY, OLD):
+        if count(p):
+            c = opened(p, "immutable=1")
+            try:
+                m = tables(c)
+                return m["page"], m["tables"]
+            finally:
+                c.close()
+    c = sqlite3.connect(":memory:")
+    c.executescript(SCHEMA)
+    m = tables(c)
+    return m["page"], [t for t in m["tables"] if t[0] in KEYS]
+
+
+def by_place(f, page, name, columns, number, root):
+    """Open a damaged file for one table alone: its first page, with the list of all tables, is replaced by one that knows only this table."""
+    tmp = f.with_name("page.db")
+    tmp.unlink(missing_ok=True)
+    c = sqlite3.connect(tmp, isolation_level=None)
+    try:
+        c.execute(f"pragma page_size={page}")
+        c.execute(f'create table "{name}"({",".join(chr(34) + x + chr(34) + " integer primary key" * (x == number) for x in columns)})')
+        c.execute("pragma writable_schema=1")
+        c.execute("update sqlite_master set rootpage=?", (root,))
+    finally:
+        c.close()
+    first = bytearray(tmp.read_bytes()[:page])
+    first[28:32] = (f.stat().st_size // page).to_bytes(4)  # how many pages the file has
+    with open(f, "r+b") as out:
+        out.write(first)
+    return sqlite3.connect(f)
 
 
 def due():
@@ -233,30 +293,57 @@ def save(work):
         size = int.from_bytes(head[16:18]) * int.from_bytes(head[28:32])
         if head[:6] == b"SQLite" and f.seek(0, 2) < size < 2**38:
             f.truncate(size)
-    a, b = sqlite3.connect(work / DB.name), sqlite3.connect(work / "saved.db")
-    try:
+    b, done = sqlite3.connect(work / "saved.db"), False
+
+    def bring(a, name, sql, names):
         a.text_factory = lambda x: x.decode("utf8", "replace")
+        with contextlib.suppress(sqlite3.OperationalError):  # the tables of SCHEMA are there already
+            b.execute(sql)
+        try:
+            into = f'insert or ignore into "{name}"({",".join(names)}) values({",".join("?" * len(names))})'
+            for r in rows(a, name):
+                if r := whole(name, names, r):
+                    b.execute(into, r)
+        except (sqlite3.DatabaseError, UnicodeDecodeError) as e:
+            print("rescue:", name, e, flush=True)
+            room(e)
+    try:
         b.executescript(SCHEMA)
-        for name, sql in a.execute("select name, sql from sqlite_master where type='table' and name not like 'fts%' and name not like 'sqlite%'").fetchall():
-            with contextlib.suppress(sqlite3.OperationalError):  # the tables of SCHEMA are there already
-                b.execute(sql)
-            try:
-                names = [x[1] for x in a.execute(f'pragma table_info("{name}")')]
-                into = f'insert or ignore into "{name}"({",".join(names)}) values({",".join("?" * len(names))})'
-                for r in rows(a, name):
-                    if r := whole(name, names, r):
-                        b.execute(into, r)
-            except (sqlite3.DatabaseError, UnicodeDecodeError) as e:
-                print("rescue:", name, e, flush=True)
-                room(e)
+        a = sqlite3.connect(work / DB.name)
+        try:
+            for name, sql in a.execute("select name, sql from sqlite_master where type='table' and name not like 'fts%' and name not like 'sqlite%'").fetchall():
+                bring(a, name, sql, [x[1] for x in a.execute(f'pragma table_info("{name}")')])
+                done = True
+        except (sqlite3.DatabaseError, UnicodeDecodeError) as e:  # not even its list of tables
+            print("rescue:", e, flush=True)
+            room(e)
+        finally:
+            a.close()
+        if not done:
+            m = known()
+            for p in work.glob("vosa.db-*"):
+                p.unlink()
+            page = m[0]
+            with open(work / DB.name, "r+b") as f:  # whole pages only
+                f.truncate(max(1, -(-f.seek(0, 2) // page)) * page)
+            for name, sql, names, number, root in m[1]:
+                a = None
+                try:
+                    a = by_place(work / DB.name, page, name, names, number, root)
+                    bring(a, name, sql, names)
+                except (sqlite3.DatabaseError, UnicodeDecodeError) as e:
+                    print("rescue:", name, e, flush=True)
+                    room(e)
+                finally:
+                    if a:
+                        a.close()
         orphans(b)
         b.execute("insert into fts(text, msg, chat) select text, id, chat from messages")
         b.commit()
-    except (sqlite3.DatabaseError, UnicodeDecodeError) as e:  # not even its list of tables
+    except sqlite3.DatabaseError as e:
         print("rescue:", e, flush=True)
         room(e)
     finally:
-        a.close()
         b.close()
     got = count(work / "saved.db")
     return got if got and got[0] else None

@@ -211,6 +211,29 @@ async def test_killed_in_a_command(v):
     return "the change of the killed command went back; Stop ended a command outside the sandbox"
 
 
+async def test_damaged_journal(v):
+    """A damaged list of files from before a command is thrown away, and the next command has a new one; of two spellings of one name the oldest bytes count."""
+    import db
+    import journal
+    import rewind
+    from types import SimpleNamespace as N
+    d = folder("journal")
+    (d / "j.db").write_bytes(b"SQLite format 3\0" + b"\7" * 9000)
+    j = journal.Journal(d / "j.db")
+    check(j.left() is None, "it read something out of a damaged file")
+    j.clear()
+    j.begin("c", "m", d, {"a": (1, 2)}, {"a": b"xy"})
+    j.c.close()
+    check(journal.Journal(d / "j.db").left()[5] == {"a": b"xy"}, "there is no new one after a damaged one")
+    x = db.DB(str(d / "t.db"))
+    r, c = rewind.Rewind(N(db=x)), x.new_chat()["id"]
+    for name, b in (("readme.md", b"first"), ("README.md", b"second")):
+        r.snap(c, x.add_message(c, "assistant"), str(d / name), b)
+    check([b[0] for b in r.back(c, 1).values()] == [b"first"], "a file whose name got capitals goes back to the wrong bytes")
+    x.c.close()
+    return "a new list after a damaged one; one file, whatever letters its name has"
+
+
 async def test_other_letter(v):
     """The SSD has another drive letter on the next PC: chats, reviews and going back find the files again; other disks keep their letters."""
     import json
@@ -218,7 +241,7 @@ async def test_other_letter(v):
     import letter
     d = folder("letter")
     x, here = db.DB(str(d / "t.db")), str(d)
-    for t in ("snaps(path, k)", "undos(path)", "byhand(path)", "waiting(files)", "films(data)"):
+    for t in ("snaps(path, k)", "undos(path, rows)", "byhand(path)", "waiting(files, flow)", "films(data)"):
         x.c.execute("create table " + t)
     new, old = here[:2].upper(), "Q:"
     away = old + here[2:]
@@ -226,10 +249,132 @@ async def test_other_letter(v):
     elsewhere = x.new_chat(folder="R:\\x")
     x.add_message(c["id"], "user", "", [{"type": "file", "path": away + "\\p.png", "text": "see " + away}])
     x.x("insert into snaps values(?,1)", away + "\\sub\\gone.txt")
+    x.x("insert into undos values(?,?)", away + "\\u.txt", json.dumps([{"path": away + "\\u.txt", "before": away}]))
+    x.set("drafts", [{"path": away + "\\d.txt", "text": away, "was": ""}])
     x.set("drive", old)
     check(letter.follow(x, new) and not letter.follow(x, new), "it did not see the new letter, or saw it twice")
     b = x.messages(c["id"])[0]["blocks"][0]
     check(x.chat(c["id"])["folder"].lower() == here.lower() and x.chat(elsewhere["id"])["folder"] == "R:\\x" and b["path"][:2] == new and b["text"] == "see " + away, f"{x.chat(c['id'])['folder']} {b}")
     check(x.one("select path from snaps")["path"] == new + away[2:] + "\\sub\\gone.txt" and json.loads(x.one("select value from settings where key='drive'")["value"]) == new, "the files for going back stayed behind")
+    u, w = json.loads(x.one("select rows from undos")["rows"])[0], x.get("drafts")[0]
+    check([u["path"][:2], u["before"][:2], w["path"][:2], w["text"][:2]] == [new, old, new, old], f"Undo or the text that is not saved stayed behind: {u} {w}")
+    top = here[:3] + Path(here).parts[1]  # a folder at the top of another disk, which the next PC has too
+    check(letter.mover(new, "Q:")[0](top) == top and letter.mover("Q:", new)[0]("Q:" + top[2:]) == top, "a folder that is still there got another letter")
     x.c.close()
     return "chat, picture and old files were found under the new letter"
+
+
+async def test_links_and_names(v):
+    """Deleting a link never touches what it leads to, also inside a deleted folder; a file may be called $path.tsx."""
+    import _winapi
+    d, t = folder("links"), folder("links-target")
+    (t / "keep.txt").write_text("k")
+    (d / "f").mkdir()
+    (d / "f/own.txt").write_text("own")
+    for x in ("j", "f/j"):
+        _winapi.CreateJunction(str(t), str(d / x))
+    cid = await scripted(v, "go", ("write_file", {"path": "$path.tsx", "content": "a"}), ("edit_file", {"path": "$path.tsx", "old_text": "a", "new_text": "b"}), ("delete_file", {"path": "f"}), folder=str(d))
+    await v.post("chat", id=cid, perm="accept")
+    await again(v, cid, "the link", ("delete_file", {"path": "j"}), wait=False)
+    q = await v.ask_red(30)
+    check("only a link" in await v.page.locator(f'[data-q="{q}"]').inner_text(), "nothing says that it is a link")
+    await v.answer(q, "once")
+    await v.done(30)
+    check(sorted(os.listdir(d)) == ["$path.tsx"] and (d / "$path.tsx").read_text() == "b", f"in the folder: {os.listdir(d)}")
+    check((t / "keep.txt").read_text() == "k", "what the link led to was deleted")
+    check(sorted(Path(f["path"]).name for f in (await v.get(f"rewind?chat={cid}&seq=1"))["files"]) == ["$path.tsx", "own.txt"], "files behind the link count as deleted")
+    return "the links are gone, the files behind them are there"
+
+
+async def test_back_again(v):
+    """Going back a second time keeps the Undo; after Undo the chat can go back further; a file held by another program stops nothing; text saved during a command is named."""
+    import ctypes
+    d = folder("again")
+    (d / "a.txt").write_text("0\n")
+    (d / "held.txt").write_text("0\n")
+    w = lambda n, t: ("write_file", {"path": n, "content": t})
+    cid = await scripted(v, "one", w("a.txt", "1\n"), folder=str(d))
+    await again(v, cid, "two", w("a.txt", "2\n"), w("z.txt", "z\n"))
+    back = lambda do, seq=3: v.post("rewind", chat=cid, seq=seq, do=do)
+    await back("files")
+    await back("files")
+    check((await v.get(f"rewind?chat={cid}"))["files"] == 2, "going back again to the same place took the Undo away")
+    await v.post("rewind", chat=cid, do="undo")
+    await back("files", 1)
+    await back("files")
+    check((d / "a.txt").read_text() == "1\n", "after going back too far, going to a later message does not bring the files of that moment")
+    await v.post("rewind", chat=cid, do="undo")
+    await again(v, cid, "again", w("a.txt", "2\n"), w("z.txt", "z\n"))
+    await back("both", 5)
+    await v.post("rewind", chat=cid, do="undo")
+    check((d / "a.txt").read_text() == "2\n" and (d / "z.txt").exists(), "Undo did not bring the files")
+    await back("files", 1)
+    check((d / "a.txt").read_text() == "0\n" and not (d / "z.txt").exists(), "a file of the answer that is gone could not go back")
+    await v.home("code")
+    await v.page.click(f'[data-chat="{cid}"]')
+    (d / "slow.py").write_text("import time\nprint('x', flush=True)\ntime.sleep(4)\n")
+    n = (await v.get(f"messages?chat={cid}"))[-1]["seq"] + 1
+    await again(v, cid, "three", w("held.txt", "1\n"), ("run_command", {"command": "python slow.py"}), wait=False)
+    for _ in range(80):
+        if "x" in str((await v.get(f"messages?chat={cid}"))[-1]["blocks"]) and (d / "held.txt").read_text() == "1\n":
+            break
+        await asyncio.sleep(.25)
+    await asyncio.sleep(1.5)
+    await asyncio.to_thread(v._http, "POST", "edit_file", {"path": str(d / "a.txt"), "text": "mine\n", "was": "0\n"})
+    await v.done(30)
+    k = ctypes.WinDLL("kernel32")
+    k.CreateFileW.restype, k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    h = k.CreateFileW(str(d / "held.txt"), 0xC0000000, 0, None, 3, 0, None)
+    try:
+        f = {Path(x["path"]).name: (x["do"], x["hand"]) for x in (await v.get(f"rewind?chat={cid}&seq={n}"))["files"]}
+        r = await back("files", n)
+    finally:
+        k.CloseHandle(h)
+    check(f == {"a.txt": ("restore", True), "held.txt": ("held", False)}, f"going back says {f}")
+    check([Path(p).name for p in r["failed"]] == ["held.txt"] and (d / "a.txt").read_text() == "0\n", f"one held file stopped the others: {r}")
+    return "Undo stayed, the chat went back further, the held file was named"
+
+
+async def test_unsaved_text(v):
+    """Text typed in the file pane and not saved is there again after VOSA was closed."""
+    d = folder("unsaved")
+    (d / "a.txt").write_text("old\n")
+    cid = await scripted(v, "hello", folder=str(d))
+    openit = lambda: v.page.click('#tree button:has-text("a.txt")')
+    await openit()
+    await v.page.fill("#canvas", "typed \u0159\n")
+    await asyncio.sleep(1)
+    await v.restart()
+    await v.home("code")
+    await v.page.click(f'[data-chat="{cid}"]')
+    await v.page.wait_for_selector("#tree")
+    check("not saved" in await v.page.locator("#tree").inner_text(), "nothing says that a text is not saved")
+    await openit()
+    await v.page.wait_for_selector("#canvas")
+    check(await v.page.input_value("#canvas") == "typed \u0159\n" and (d / "a.txt").read_text() == "old\n", "the typed text is gone")
+    await v.page.click('button:text-is("Save")')
+    for _ in range(40):
+        if not (await v.get("state"))["drafts"]:
+            break
+        await asyncio.sleep(.25)
+    check((d / "a.txt").read_text("utf8") == "typed \u0159\n" and not (await v.get("state"))["drafts"], "after Save it still counts as not saved")
+    return "the text was there after a restart, and Save ended it"
+
+
+async def test_many_files(v):
+    """A command that unpacks a lot must not freeze the window: 100 files are drawn, Keep all keeps all. What changes in dist is said once."""
+    d = folder("many")
+    (d / "dist").mkdir()
+    (d / "mk.py").write_text("import os\nos.makedirs('new')\nfor i in range(400):\n    open(f'new/{i}.txt', 'w').write('x\\n')\nopen('dist/a.js', 'w').write('1')\nopen('mk.py', 'a').write('#')\n")
+    cid = await scripted(v, "go", ("run_command", {"command": "python mk.py"}), ("run_command", {"command": "echo 2> dist/b.js"}), folder=str(d))
+    notes = [b["text"] for b in (await v.get(f"messages?chat={cid}"))[-1]["blocks"] if b["type"] == "note"]
+    check(len(notes) == 1 and "`dist`" in notes[0], f"about dist it says {notes}")
+    rows = await v.get(f"changes?chat={cid}")
+    check(len(rows) == 401 and rows[0]["path"].endswith("mk.py") and sum(bool(r["hunks"]) for r in rows) == 100, "not what was there before comes first, or too many lines are sent")
+    await v.page.click('.ptab[data-tab="changes"] button')
+    await v.page.wait_for_selector("#more-files")
+    check(await v.page.locator(".dfile").count() == 100, "the window draws all of them")
+    await v.page.click('button:has-text("Keep all")')
+    await v.until("() => !document.querySelector('.dfile')", None, 15)
+    check(not await v.get(f"changes?chat={cid}"), "Keep all left some")
+    return "401 changed files, 100 drawn, all kept at once"

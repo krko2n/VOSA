@@ -251,15 +251,37 @@ async def test_damaged_chats(v):
 
     def cut():
         d = sqlite3.connect(DATA / "vosa.db")
-        d.execute("pragma wal_checkpoint(truncate)")
+        page = d.execute("pragma page_size").fetchone()[0]
+
+        def last():  # the page with the end of the list of tables
+            d.commit()
+            d.execute("pragma wal_checkpoint(truncate)")
+            head = (DATA / "vosa.db").read_bytes()[:112]
+            return int.from_bytes(head[108:112]) if head[100] == 5 else 0
+        was = now = last()
+        for i in range(60):  # an update that adds tables writes it at the end of the file; when that is missing, the file answers nothing at all
+            d.execute(f"create table later{i}(id text, {', '.join(f'column_number_{k} text' for k in range(20))})")
+            if (now := last()) != was:
+                break
         d.close()
-        p = DATA / "vosa.db"
-        os.truncate(p, p.stat().st_size * 3 // 4 // 4096 * 4096)
+        assert now != was
+        os.truncate(DATA / "vosa.db", (now - 1) * page)
     said = await rescue(cut)
     n = await v.get("chats")
     check(isinstance(n, list) and len(n) >= 1 and len(list(DATA.glob("damaged-*/vosa.db"))) == 2, f"both damaged files are kept, and the chats that could be read are there: {n}")
+    left = len(n)
+
+    def no_list():  # the list of tables is partly near the end of an old file, and nothing can be asked without it
+        d = sqlite3.connect(DATA / "vosa.db")
+        d.execute("pragma wal_checkpoint(truncate)")
+        d.close()
+        with open(DATA / "vosa.db", "r+b") as f:
+            f.write(b"\xa5" * 4096)
+    said = await rescue(no_list)
+    n = await v.get("chats")
+    check(len(n) == left and f"{left} chat" in said and all([await v.get(f"messages?chat={c['id']}") for c in n]), f"without the list of tables {len(n)} of {left} chats came back: {said[:400]}")
     await v.home()
-    return "a damaged text and a file without its end: VOSA opens with what can be read and keeps the damaged file"
+    return "a damaged text, a file without its end and one without its list of tables: VOSA opens with what can be read and keeps the damaged file"
 
 
 test_damaged_chats.fresh = True
@@ -300,7 +322,7 @@ async def test_copy_of_chats(v):
 
     def head():
         with open(DATA / "vosa.db", "r+b") as f:
-            f.write(b"\xa5" * 4096)
+            f.write(b"\xa5" * (DATA / "vosa.db").stat().st_size)
         for x in DATA.glob("vosa.db-*"):
             x.unlink()
     said, n = await choose(head, "copy")
