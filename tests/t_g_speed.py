@@ -11,7 +11,7 @@ async def test_drawn_in_pieces(v):
     r = await v.page.evaluate("""async () => {
       const { grow, markdown } = await import('/ui/blocks.js'), { h } = await import('/ui/core.js');
       const bits = ['word ', 'two words ', '\\n', '\\n\\n', '\\n\\n', '# Title\\n', '- item\\n', '  - deep\\n', '1. one\\n', '```js\\n', '```\\n', '```\\n', '  ```py\\n', '| a | b |\\n', '|---|---|\\n', '| 1 | 2 |\\n', '> quote\\n', '---\\n',
-        '**bold** ', '`code` ', '[x](https://a.b/c) ', '[1] ', '   \\n', '\\r\\n', '[[part: chart | x]]\\n', '[[part: qu', '    more\\n', '#', '-', '|'];
+        '**bold** ', '`code` ', '[x](https://a.b/c) ', '[1] ', '   \\n', '\\r\\n', '[[part: chart | x]]\\n', '[[part: qu', '    more\\n', '#', '-', '|', '   ```js\\n', '   ```\\n', '~~~\\n', '> - q\\n', '  \\n', '***'];
       let seed = 7, steps = 0; const R = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n, look = e => { const d = e.cloneNode(true); d.normalize(); return d.innerHTML; };
       for (let t = 0; t < 400; t++) {
         let s = ''; for (let i = 5 + R(35); i--;) s += bits[R(bits.length)];
@@ -25,6 +25,24 @@ async def test_drawn_in_pieces(v):
     }""")
     check("bad" not in r, f"drawn in another way: {r}")
     return f"{r['steps']} steps the same"
+
+
+async def test_markdown(v):
+    """What models write all the time is drawn as it is meant: a code box and a second paragraph inside a list, poems and addresses line by line, signs inside tables."""
+    want = {
+        "1. Do:\n   ```bash\n   a\n     b\n   ```\n2. Then": "<ol><li>Do:<pre>a\n  b</pre></li><li>Then</li></ol>",
+        "- a\n\n  more\n\n- b": "<ul><li>a<p>more</p></li><li>b</li></ul>",
+        "Roses,  \nviolets.\nEnd": "<p>Roses,<br>violets.<br>End</p>",
+        "| A | B |\n|---|---|\n| `x \\| y` | 1<br>2 |": "<table><tr><th>A</th><th>B</th></tr><tr><td><code>x | y</code></td><td>1<br>2</td></tr></table>",
+        "````md\n```js\nx\n```\n````": "<pre>```js\nx\n```</pre>",
+        "3 * 4 * 5 and __init__ and D:\\_a_\\b": "<p>3 * 4 * 5 and __init__ and D:\\_a_\\b</p>",
+        "##### Small": "<h4>Small</h4>",
+        "[w](https://a.b/P_(d)) <script>x</script>": '<p><a href="https://a.b/P_(d)">w</a> &lt;script&gt;x&lt;/script&gt;</p>'}
+    got = await v.page.evaluate("""async l => { const { markdown } = await import('/ui/blocks.js'), { h } = await import('/ui/core.js');
+      return l.map(s => { const e = h('div', {}, markdown(s)); e.querySelectorAll('.codebox').forEach(c => c.replaceWith(c.querySelector('pre'))); e.querySelectorAll('*').forEach(x => [...x.attributes].forEach(a => a.name !== 'href' && a.name !== 'start' && x.removeAttribute(a.name))); return e.innerHTML.replaceAll(' start="1"', ''); }); }""", list(want))
+    for (src, w), g in zip(want.items(), got):
+        check(g == w, f"{src!r} was drawn as {g!r}")
+    return f"{len(want)} texts drawn as meant"
 
 
 async def test_command_memory(v):

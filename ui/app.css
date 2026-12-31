@@ -43,6 +43,7 @@ a { color: var(--text); text-decoration: underline; text-decoration-color: #666;
 .answer h3, .answer h4 { font: 600 17px/1.4 var(--disp); color: var(--hi); margin-top: 18px; }
 .answer ul, .answer ol { padding-left: 22px; }
 .answer li + li { margin-top: 4px; }
+.answer li > :is(p, ul, ol, .codebox, table, blockquote), .answer blockquote > * + * { margin-top: 6px; }
 .answer code, .step code, .ask code { font: 14px var(--mono); background: var(--raise); border-radius: 5px; padding: 1px 5px; color: var(--text); }
 .answer blockquote { color: var(--text-2); padding-left: 14px; margin-left: 2px; border: 0; font-style: italic; }
 .answer hr { border: 0; border-top: 1px solid var(--line); }
