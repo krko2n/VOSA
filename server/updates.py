@@ -100,6 +100,9 @@ class Updates:
                     wrong.append(f"{part.__name__}: {type(e).__name__}")
         if len([w for w in wrong if not w.startswith("rules:")]) < 2:  # the prompt is one small file: when only it could not be read, what the others found still counts
             self.put(found=[f for f in found if not self.stale(f)], last=time.time())  # an install may have finished while the lists were fetched
+            p = self.s["plan"]
+            if p and not any(f["id"] in p["ids"] for f in self.s["found"]):  # what was planned is not offered any more
+                self.put(plan=None)
         return wrong
 
     @staticmethod
