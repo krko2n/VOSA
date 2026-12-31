@@ -1,7 +1,7 @@
 ---
 version: 1
 date: 2026-12-31
-pending: sources, parallel, delegate, recheck
+pending: sources, parallel, recheck
 ---
 The global prompt: rules that every chat starts with, after the base rules in agent.py. How it is kept current, and where each rule comes from: docs/GLOBAL-PROMPT.md.
 A line that starts with [id] is one idea. Ideas named under "pending" above are not sent to the models until their name is taken out of that list.
