@@ -14,18 +14,27 @@ PATIENCE = 24           # so many times longer until something counts as stuck; 
 CRASHES, RESTARTS = 5, 3
 OFFER = ("files", "commands", "delete", "install", "web")
 NEED = {"files": "changing files", "commands": "running commands", "delete": "deleting files", "install": "installing packages", "web": "using the internet"}
-LOCAL = re.compile(r"^(https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)|file:|about:|$)", re.I)
+LOCAL = re.compile(r"^(https?://(127\.0\.0\.1|localhost|\[::1\])(:\d*)?([/?#]|$)|file:|about:|$)", re.I)  # "localhost:x@elsewhere.com" is elsewhere
 # commands that put something out into the world under the user's name; "read web pages" does not cover them
-PUBLISH = re.compile(r"\bgit(\.exe)?\s+(-\S+\s+(\S+\s+)?)*push\b|\b(npm|pnpm|yarn|bun|cargo|poetry|uv|flit)(\.cmd|\.exe)?\s+(run\s+)?publish\b|\btwine\s+upload\b|\b(docker|dotnet\s+nuget|nuget|gem)\s+push\b|"
-                     r"\bgh(\.exe)?\s+(pr|issue|release|repo|gist)\s+(create|comment|merge|edit|close|reopen|review|delete|upload|rename|archive)\b|\b(vercel|netlify|wrangler|firebase|surge)\s.*(\bdeploy|\bpublish|--prod)\b|\bSend-MailMessage\b", re.I)
-POSTS = re.compile(r"(?i:\bcurl(\.exe)?)\b[^&|]*\s(-X\s*[\"']?(POST|PUT|PATCH|DELETE)|--request[ =][\"']?(POST|PUT|PATCH|DELETE)|-[a-zA-Z]*[dFT]\b|--data|--form|--json|--upload-file)|\bwget\b[^&|]*\s--(post-|method[= ](POST|PUT|PATCH|DELETE))|"
-                   r"(?i:\b(iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b.*-Method\s+[\"']?(Post|Put|Patch|Delete))")
+ARG = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""  # one word of a command line: -C "D:\my project", -c user.name="A B"
+PUBLISH = re.compile(rf"\bgit(\.exe)?\s+((-[cC]|--(git-dir|work-tree|namespace))\s+{ARG}\s+|-{ARG}\s+)*(subtree\s+)?(push|send-email)\b|"
+                     r"\b(npm|pnpm|yarn|bun|cargo|poetry|uv|flit)(\.cmd|\.exe)?\s+(run\s+)?(publish|deploy|release)\b|\btwine\s+upload\b|\b(docker|dotnet\s+nuget|nuget|gem|hg)\s+push\b|\bsvn\s+(commit|ci)\b|"
+                     r"\bgh(\.exe)?\s+((pr|issue|release|repo|gist|workflow|run|secret|variable|label)\s+(create|comment|merge|edit|close|reopen|review|ready|delete|upload|rename|archive|run|rerun|cancel|enable|disable|set)\b|"
+                     r"api\b.*\s(-X\s*[\"']?(POST|PUT|PATCH|DELETE)|--method[ =][\"']?(POST|PUT|PATCH|DELETE)|-[fF]\b|--(raw-)?field\b|--input\b))|"
+                     r"\b(vercel|netlify|wrangler|firebase|surge|gcloud|az|fly|flyctl|mvn)\s.*(\bdeploy|\bpublish|--prod)\b|\bgh-pages\s+-|\baws\s+s3\s+(cp|sync|mv|rm)\b|\bSend-MailMessage\b|"
+                     # a command on another computer, and files that go there
+                     r"(?<![\w./\\-])(ssh|sftp|ftp|plink)(\.exe)?\s+(?!-V\b|-Q\b)\S|\b(scp|pscp|rsync)(\.exe)?\s.*\s[\"']?[\w.@-]{2,}:[^\s\"']*[\"']?\s*($|[&|;\n])", re.I)
+QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^&|"'])*"""  # up to the end of this command; & and | inside quotes belong to it
+POSTS = re.compile(rf"(?i:\bcurl(\.exe)?)\b{QUOTED}\s(-[a-zA-Z]*X\s*[\"']?(POST|PUT|PATCH|DELETE)|--request[ =][\"']?(POST|PUT|PATCH|DELETE)|-[a-zA-Z]*[dFT]\b|-[dF][\w@]|--data|--form|--json|--upload-file)|\bwget\b{QUOTED}\s--(post-|method[= ](POST|PUT|PATCH|DELETE))|"
+                   r"(?i:\b(iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b.*-Method[\s:]+[\"']?(Post|Put|Patch|Delete))")
+CARGO = re.compile(r"""(?:\s-[dFH]|\s--(?:data(?:-\w+)?|json|form(?:-string)?|header))[\s=]*(?:"(?:\\.|[^"\\])*"|'[^']*')""")  # what is sent, not where to
 
 
 def sends(cmd):
-    """Whether a command sends something out. A test of an own server on this PC does not."""
-    to = re.findall(r"https?://[^\s\"']+", cmd)
-    return bool(PUBLISH.search(cmd)) or bool(POSTS.search(cmd)) and (any(not LOCAL.match(x) for x in to) or not to and not re.search(r"\blocalhost\b|\b127\.0\.0\.1\b", cmd))
+    """Whether a command sends something out. A test of an own server on this PC does not, also when an address stands in what it is sent."""
+    bare = CARGO.sub(" ", cmd)
+    to = re.findall(r"https?://[^\s\"']+", bare)
+    return bool(PUBLISH.search(cmd)) or bool(POSTS.search(cmd)) and (any(not LOCAL.match(x) for x in to) or not to and not re.search(r"\blocalhost\b|\b127\.0\.0\.1\b", bare))
 
 
 class Awake:

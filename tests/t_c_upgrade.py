@@ -1197,8 +1197,11 @@ async def test_night(v):
 async def test_night_sends(v):
     """What goes out in the user's name is never done at night, also when reading web pages is allowed; a test of an own server is no sending."""
     import night
-    out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post"]
-    fine = ["git pull", 'git commit -m "push the button"', "git stash push", "gh pr list", "curl -fsSL https://a.test", "curl -X POST http://localhost:3000/api -d '{}'", "wget -T 5 https://a.test", "python push.py", "npm run build"]
+    out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post",
+           'git -C "D:\\my project" push', 'git -c user.name="A B" push', "git subtree push --prefix dist origin pages", "curl -sX POST https://a.test", 'curl "https://a.test/?a=1&b=2" -X POST', "curl -X POST http://localhost:x@a.test/",
+           "gh api repos/a/b/issues -f title=x", "gh workflow run x.yml", "scp a.txt me@host:/tmp", "rsync -av dist/ me@host:/www", "ssh me@host ls", "npm run deploy"]
+    fine = ["git pull", 'git commit -m "push the button"', "git stash push", "gh pr list", "curl -fsSL https://a.test", "curl -X POST http://localhost:3000/api -d '{}'", "wget -T 5 https://a.test", "python push.py", "npm run build",
+            """curl http://127.0.0.1:3000/links -d '{"to":"https://a.test"}'""", "gh api repos/a/b/issues", "cargo run --release", "ssh -V", "ssh-keygen -t ed25519", "rsync -a src/ D:/copy", "cp -r .ssh x"]
     wrong = [c for c in out if not night.sends(c)] + [c for c in fine if night.sends(c)]
     check(not wrong, f"judged wrongly: {wrong}")
     return f"{len(out)} kinds of sending, {len(fine)} others"
