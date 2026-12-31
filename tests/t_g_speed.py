@@ -216,6 +216,38 @@ async def test_read_state(v):
         m.wipe(["cat is \"Otter\""])
         await m.store()
         check(not e.files(), "a deleted fact is still on the SSD")
+        # the fact is there again: chats with it are saved again; made longer, it is no secret either
+        m.wipe([], ["my cat is \"Otter\" and five"])
+        await m.store()
+        check(len(e.files()) == 1, "a fact that was added again still keeps its chats from being saved")
+        # going back in the chat: what was taken back is on the SSD no more, also when it is just written, and the shorter chat is saved again
+        m.void("bbb")
+        await m.store()
+        check(not e.files(), f"after going back the old state is still there: {e.files()}")
+        await e.ask("bbb", "shorter")
+        e.slow = 0.6
+        job = asyncio.create_task(m.store())
+        await asyncio.sleep(0.2)
+        m.void("bbb")
+        await job
+        e.slow = 0
+        check(not e.files(), "a chat that went back while it was written is on the SSD as it was before")
+        await e.ask("bbb", "shorter")
+        await m.store()
+        check(len(e.files()) == 1, "after going back nothing is saved any more")
+        # Windows does not let go of the file: it goes later
+        real, cut = type(models.SAVED).unlink, models.os.truncate
+
+        def held(*a, **k):
+            raise PermissionError("in use")
+        type(models.SAVED).unlink = models.os.truncate = held
+        try:
+            m.wipe(["shorter"])
+        finally:
+            type(models.SAVED).unlink, models.os.truncate = real, cut
+        check(len(e.files()) == 1, "the test held nothing")
+        m.sweep()
+        check(not e.files(), "a file that was in use was not deleted later")
         m.unsaid.clear()
         # no room
         real, models.STATES = models.STATES, 10
@@ -260,7 +292,7 @@ async def test_start_stays(v):
     db = DB(f)
     gone = []
     try:
-        a = agent.Agent(db, type("M", (), {"wipe": lambda s, t: gone.extend(t), "models": {}})(), None, lambda *x: None)
+        a = agent.Agent(db, type("M", (), {"wipe": lambda s, t, known=(): gone.extend(t), "models": {}})(), None, lambda *x: None)
         cid = db.new_chat()["id"]
 
         def fact(text):
@@ -314,6 +346,7 @@ async def test_start_stays(v):
 async def test_thoughts_go_once(v):
     """Thoughts that had to go for room stay away when there is more room later: otherwise the text would change twice."""
     import agent
+    import rewind
     from db import DB
     db = DB(DATA / "speed-plain.db")
     try:
@@ -328,6 +361,13 @@ async def test_thoughts_go_once(v):
         db.add_message(cid, "user", "and more")
         big = a.history(db.chat(cid), ctx=65536)
         check(big[:3] == small and "reasoning_content" not in small[1] and "reasoning_content" in big[3], f"{big}")
+        # going back to the first message: the numbers are used again, and the thoughts of the new answers stay
+        app = type("App", (), {"db": db, "agent": a, "models": type("M", (), {"void": lambda s, c: None})(), "emit": lambda s, *x: None})()
+        rewind.Rewind(app).cut(db.chat(cid), 1)
+        for w in ("do it", "more"):
+            db.add_message(cid, "user", w)
+            db.add_message(cid, "assistant", w, [], step(w))
+        check(str(a.history(db.chat(cid), ctx=65536)).count("reasoning_content") == 2, "after going back the new thoughts are dropped")
     finally:
         db.c.close()
     return "gone once, the new ones stay"

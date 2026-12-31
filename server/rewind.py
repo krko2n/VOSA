@@ -117,7 +117,10 @@ class Rewind:
                 self.db.x("delete from fts where msg=?", m["id"])
                 self.db.x("delete from messages where id=?", m["id"])
                 self.db.x("delete from snaps where message=?", m["id"])
+        self.app.models.void(chat["id"])
         x = chat["extra"]
+        if x.get("plain", 0) >= seq:  # the numbers are used again: the thoughts of the new answers stay
+            x = {**x, "plain": seq - 1}
         if x.get("compact_seq", 0) >= seq:  # the summary knows things that are gone now
             x = {k: v for k, v in x.items() if k not in ("compact_seq", "summary")}
         self.db.set_chat(chat["id"], extra={**x, "used": 0})

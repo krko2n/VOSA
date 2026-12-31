@@ -1146,6 +1146,7 @@ class Agent:
         text = r["text"].strip() + f"\n\nWhat {me.name} wrote:\n" + "\n".join(said)
         used = r["timings"].get("predicted_n", 300) + sum(map(len, said)) // 3 + 600
         self.db.set_chat(chat_id, extra={**{k: v for k, v in chat["extra"].items() if k != "knows"}, "summary": text, "compact_seq": old[-1]["seq"], "used": used})
+        self.models.void(chat_id)
         self.emit("chat", self.db.chat(chat_id))
         return used
 
