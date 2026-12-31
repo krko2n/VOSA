@@ -47,13 +47,13 @@ const C = { on: false, lines: [], notes: [], work: null, level: 0, state: '', t0
 on('call', guardErr(async ev => {
   if (ev?.state) return onCall(ev);
   if (C.on) return fire('view', 'call');
-  Object.assign(C, { on: true, lines: [], notes: [], work: null, state: 'Connecting', t0: Date.now(), ear: null, chat: null }); fire('view', 'call');
+  Object.assign(C, { on: true, lines: [], notes: [], work: null, question: null, talker: null, worker: null, state: 'Connecting', t0: Date.now(), ear: null, chat: null }); fire('view', 'call');
   try {
     const r = await post('call', { do: 'start', chat: S.callChat || null }); Object.assign(C, r, { state: 'Listening to you' });
     C.ear = await hear({ level: r => { C.level = r; meter(); }, piece: async w => {
       hush(); C.state = 'Thinking'; paint(); const d = await (await fetch('/api/call_turn', { method: 'POST', body: w })).json(); if (d.error) toast(d.error, true); C.state = 'Listening to you'; paint(); } });
     paint();
-  } catch (e) { C.on = false; fire('view', 'home'); throw e; }
+  } catch (e) { C.on = false; fire('view', 'home'); if (C.worker) post('call', { do: 'end' }).catch(() => {}); throw e; }
 }));
 const end = guardErr(async () => { C.state = 'Ending the call'; paint(); hush(); await C.ear?.stop(); const r = await post('call', { do: 'end' }); C.on = false; S.callEnd = r; await openChat(r.chat); });
 export function onCall(d) {

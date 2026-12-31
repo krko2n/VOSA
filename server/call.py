@@ -22,7 +22,7 @@ A bigger model does the real work (files, research, writing) in the background. 
 NOTES = {"type": "object", "properties": {"note": {"type": "string", "maxLength": 160}, "task": {"type": "string", "maxLength": 400}, "answer": {"type": "string", "maxLength": 300}},
          "required": ["note", "task", "answer"], "additionalProperties": False}
 FIRST = re.compile(r"(\S+(?:\s+\S+){3,}?[,;:.!?])\s", re.S)
-SENTENCE = re.compile(r"(.+?[.!?])(\s+|$)", re.S)
+SENTENCE = re.compile(r"(.+?(?:[.!?](?=\s)|[!?]|(?<!\d)\.))(\s+|$)", re.S)  # "It is 3." may go on with "5 degrees"
 
 
 ORDER = re.compile(r"\b(write|draft|make|create|build|prepare|plan|find|look up|search|research|summari[sz]e|translate|compare|check|fix|change|add|send|book|remind|note|save|open|draw|"
@@ -248,22 +248,34 @@ class Call:
 
 def install(app):
     app.call, app.call_audio = None, {}
+    for c in app.db.q("select id from chats where extra like '%\"voice\": true%'"):  # VOSA was closed in the middle of a call
+        app.db.set_chat(c["id"], extra={k: v for k, v in app.db.chat(c["id"])["extra"].items() if k != "voice"})
     r = app.web.router
 
     async def post_call(req):
         d = await req.json()
         if d["do"] == "start":
-            if app.call:
-                raise ValueError("A call is already running.")
+            for m in (TALKER, BIG):
+                if catalog.here(app.models.models, m) not in app.models.models:
+                    raise ValueError("A call needs a small and a big model, and one of them is missing on this SSD. SETUP.md says which.")
+            if app.call:  # the window was loaded again in the middle of it: nobody hears that call any more
+                before, app.call = app.call, None
+                await before.end()
             if app.agent.tasks:
                 raise ValueError("A chat is still working. Wait for it or stop it, then call.")
-            chat = app.db.chat(d["chat"]) if d.get("chat") else app.db.new_chat(model=catalog.here(app.models.models, BIG) if catalog.here(app.models.models, BIG) in app.models.models else "auto")
+            old = app.db.chat(d["chat"]) if d.get("chat") else None
+            chat = old or app.db.new_chat(model=catalog.here(app.models.models, BIG) if catalog.here(app.models.models, BIG) in app.models.models else "auto")
             app.db.set_chat(chat["id"], extra={**chat["extra"], "voice": True})
             app.call = Call(app, app.db.chat(chat["id"]))
             try:
                 await app.call.begin()
             except Exception:
                 app.call = None
+                if old:  # with the mark of a call it would have no tools for ever
+                    app.db.set_chat(chat["id"], extra=old["extra"])
+                else:
+                    app.db.x("delete from chats where id=?", chat["id"])
+                await app.voice.close()
                 raise
             return web.json_response({"chat": chat["id"], "talker": app.models.models[catalog.here(app.models.models, TALKER)]["name"], "worker": app.models.models[catalog.here(app.models.models, BIG)]["name"]})
         if not app.call:
