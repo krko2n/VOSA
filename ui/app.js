@@ -104,7 +104,7 @@ export function render() {
     patch(win.firstChild, titlebar()); const s0 = document.getElementById('aside'); s0.className === aside.className ? patch(s0, aside) : s0.replaceWith(aside);
     if (right) { if (was) patch(was, right); else { cols.append(right); fade(right, 200); } } else was?.remove();
     if (soft && same) patch(old, main);
-    else if (same) { main.style.display = 'none'; document.body.append(main); settled().then(() => { main.style.display = ''; if (my === turnNo && old.isConnected) { const top = old.querySelector('.page')?.scrollTop; old.replaceWith(main); const p = main.querySelector('.page'); if (p && top) p.scrollTop = top; } else main.remove(); }); }
+    else if (same) { main.style.display = 'none'; document.body.append(main); settled().then(() => { main.style.display = ''; if (my === turnNo && old.isConnected) { const top = old.querySelector('.page')?.scrollTop; swap(old, main); const p = main.querySelector('.page'); if (p && top) p.scrollTop = top; } else main.remove(); }); }
     else { swap(old, main); fade(main, 180); }
   }
   shown = { view: v, chat: S.chat?.id }; size();
