@@ -5,6 +5,7 @@ from pathlib import Path
 from aiohttp import web
 
 import me
+import readers
 from tools import S, fn
 
 PAGE = {".html", ".htm", ".svg", ".md"}
@@ -34,7 +35,7 @@ def install(app):
         p = app.visible(req.query["path"])
         if p.suffix.lower() not in PAGE - {".md"}:
             raise ValueError("Only pages and drawings have a preview.")
-        r = web.Response(text=p.read_text("utf8", "replace"), content_type="image/svg+xml" if p.suffix.lower() == ".svg" else "text/html")
+        r = web.Response(text=readers.as_text(p), content_type="image/svg+xml" if p.suffix.lower() == ".svg" else "text/html")
         r.headers["Content-Security-Policy"] = ("sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
                                                 "media-src data: blob:; font-src data:; form-action 'none'")
         r.headers["X-Content-Type-Options"] = "nosniff"
