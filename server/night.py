@@ -55,6 +55,8 @@ class Night:
             return False, d["why"] or "This touches something protected."
         if d.get("secret"):
             return False, "This file holds secrets."
+        if d.get("history"):
+            return False, "It would change the version history of the project."
         if value == "block":
             return False, "This is switched off in Settings, Permissions."
         if kind == "send":

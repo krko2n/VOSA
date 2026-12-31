@@ -9,6 +9,7 @@ from aiohttp import web
 import readers
 
 BIG = 20_000_000
+AGAIN = {"node_modules", "__pycache__", ".venv", "venv", ".next"}  # thousands of files that one command makes again
 SCHEMA = """create table if not exists snaps(id text primary key, chat text, message text, path text, before blob, kept integer, created real);
 create index if not exists s_chat on snaps(chat, message);"""
 
@@ -22,19 +23,37 @@ class Rewind:
     def snap(self, chat, mid, path, before=None, missing=False):
         """Keep how this file was before the answer touched it. Only the first time in an answer counts."""
         path = str(path)
+        if before is None and not missing and os.path.isdir(path):
+            for d, dirs, files in os.walk(path):
+                for x in [x for x in dirs if x in AGAIN]:
+                    dirs.remove(x)
+                    self._keep(chat, mid, os.path.join(d, x), None, 0)
+                for f in files:
+                    self.snap(chat, mid, os.path.join(d, f))
+            return
         if self.db.one("select id from snaps where chat=? and message=? and path=?", chat, mid, path):
             return
         kept = 1
-        if before is None and not missing:
-            if os.path.isdir(path):
-                for d, _, files in os.walk(path):
-                    for f in files:
-                        self.snap(chat, mid, os.path.join(d, f))
-                return
-            if os.path.isfile(path):
-                kept = int(os.path.getsize(path) <= BIG)
-                before = Path(path).read_bytes() if kept else None
-        self.db.x("insert into snaps values(?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat, mid, path, before, kept, time.time())
+        if before is None and not missing and os.path.isfile(path):
+            kept = int(os.path.getsize(path) <= BIG)
+            before = Path(path).read_bytes() if kept else None
+        self._keep(chat, mid, path, before, kept)
+
+    def _keep(self, chat, mid, path, before, kept):
+        if not self.db.one("select id from snaps where chat=? and message=? and path=?", chat, mid, path):
+            self.db.x("insert into snaps values(?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat, mid, path, before, kept, time.time())
+
+    def lost(self, chat, mid, path):
+        """A command changed this file, and how it was before is not known. Going back says so instead of keeping silent."""
+        self._keep(chat, mid, str(path), None, 0)
+
+    def bytes_of(self, c, text):
+        """The exact bytes of a changed file from before the answer, when they say this text; None when they are not known."""
+        r = self.db.one("select before from snaps where chat=? and message=? and path=? and kept=1", c["chat"], c["turn"], c["path"])
+        try:
+            return r["before"] if r and r["before"] is not None and readers.of_bytes(Path(c["path"]).suffix, r["before"]) == text else None
+        except Exception:
+            return None
 
     def back(self, chat, seq):
         """Path -> how it was before the message with this number: (bytes or None, kept)."""
@@ -47,7 +66,7 @@ class Rewind:
     async def get(self, req):
         """What going back to this message would change."""
         chat, files = req.query["chat"], []
-        last = {c["path"]: c["after"] for c in self.db.q("select path, after from changes where chat=? and status='open' order by created", chat)}
+        last = {c["path"]: c["before"] if c["status"] == "rejected" else c["after"] for c in self.db.q("select path, before, after, status from changes where chat=? order by created", chat)}
         for p, (before, kept) in self.back(chat, int(req.query["seq"])).items():
             now = Path(p).read_bytes() if os.path.isfile(p) else None
             if now == before and kept:
@@ -72,7 +91,7 @@ class Rewind:
         if d["do"] in ("files", "both"):
             out.update(await self.restore(chat, self.back(chat["id"], seq), keep=True))
         if d["do"] in ("chat", "both"):
-            out["branch"] = self.cut(chat, seq)
+            out["branch"] = self.cut(chat, seq, d["do"] == "chat")
             out["text"] = self.text
         self.db.record("rewind", do=d["do"], files=len(out["files"]))
         return web.json_response(out)
@@ -106,12 +125,23 @@ class Rewind:
         self.app.emit("changes", {"chat": chat["id"]})
         return {"files": done, "failed": failed}
 
-    def cut(self, chat, seq):
-        """The chat as it was before this message. What came after stays in a copy."""
+    def follow(self, chat, new):
+        """The copy of a chat can go back as far as the chat itself."""
+        for a, b in zip(self.db.messages(chat), self.db.messages(new)):
+            self.db.x("insert into snaps select lower(hex(randomblob(6))), ?, ?, path, before, kept, created from snaps where message=?", new, b["id"], a["id"])
+
+    def cut(self, chat, seq, stay=False):
+        """The chat as it was before this message. What came after stays in a copy. stay: the files stay as they are now."""
         rows = self.db.messages(chat["id"])
         self.text = next((m["text"] for m in rows if m["seq"] == seq), "")
         old = self.db.branch(chat["id"], rows[-1]["seq"])
+        self.follow(chat["id"], old["id"])
         self.db.set_chat(old["id"], title=(chat["title"] or "Chat") + " (before going back)")
+        last = next((m["id"] for m in reversed(rows) if m["seq"] < seq and m["role"] == "assistant"), None)
+        for m in rows if stay and last else ():  # those answers are gone from here, their changes are not: going back further must still undo them
+            if m["seq"] >= seq:
+                self.db.x("insert into snaps select lower(hex(randomblob(6))), chat, ?, path, before, kept, created from snaps s where message=? and not exists "
+                          "(select 1 from snaps where message=? and path=s.path)", last, m["id"], last)
         for m in rows:
             if m["seq"] >= seq:
                 self.db.x("delete from fts where msg=?", m["id"])
