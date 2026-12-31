@@ -494,7 +494,9 @@ class App:
         async for part in await req.multipart():
             if part.filename:
                 name = Path(part.filename.replace("\\", "/")).name
-                p = folder / name
+                p, n = folder / name, 2
+                while p.exists():  # two pasted pictures have the same name
+                    p, n = folder / f"{Path(name).stem}-{n}{Path(name).suffix}", n + 1
                 with open(p, "wb") as f:
                     while chunk := await part.read_chunk(2**20):
                         f.write(chunk)
