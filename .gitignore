@@ -3,6 +3,9 @@ run/
 cache/
 temp/
 home/
+/skills/
+/plugins/
+/helpers/
 data/
 downloads/
 logs/
