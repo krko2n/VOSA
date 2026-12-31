@@ -16,7 +16,7 @@ PARTS = {
     "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room thinks-aloud bash writes-in-circles quick-settings craft "
             "grow question-waits design",
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first held-file-goes same-words-again night-stuck make-room",
-    "handling": "attach-odd by-keyboard chess-edges closed-in-the-middle damaged-chats damaged-settings dialogs files-stay folder-back guard-words killed-in-a-command left-running library markdown mode-midway model-files night-sends night-stuck no-browser notes-and-names odd-files other-letter projects-by-hand quick-hands second-thoughts stopped unload-while-working vault-mishaps",
+    "handling": "attach-odd by-keyboard chess-edges closed-in-the-middle damaged-chats damaged-settings dialogs files-stay film-cut-off folder-back guard-words killed-in-a-command left-running library markdown mode-midway model-files night-sends night-stuck no-browser notes-and-names odd-files other-letter projects-by-hand quick-hands second-thoughts stopped unload-while-working vault-mishaps",
     "engine": "questions subagents search-model",
 }
 

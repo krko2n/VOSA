@@ -55,7 +55,7 @@ class Films:
                 for s in f["shots"]:
                     if s["state"] in ("waits", "writing", "making"):
                         s.update(state="done" if s.get("clip") else "", note="")
-                self.keep(f)
+                self.keep(f, tell=False)  # no window is there yet
 
     # ---------- storage ----------
     def all(self):

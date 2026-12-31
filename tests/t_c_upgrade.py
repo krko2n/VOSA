@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from harness import OUT, ROOT, SLOT, check
+from harness import DATA, OUT, ROOT, SLOT, check
 import catalog  # noqa: E402  (harness puts the server folder on the path)
 
 CORE = "import('/ui/core.js').then(m => {})"
@@ -1575,6 +1575,25 @@ async def test_studio(v):
 
 
 test_studio.env = {"VOSA_FAKE_VIDEO": "1"}
+
+
+async def test_film_cut_off(v):
+    """VOSA is closed while a shot of a film is being made: it opens again, and the film is as it was."""
+    import sqlite3
+    f = await v.post("films", do="new", name="Cut off")
+    f["shots"][0]["what"] = "A door opens."
+    await v.post("films", do="save", film=f)
+    await v.stop()
+    d = sqlite3.connect(DATA / "vosa.db", timeout=20)
+    data = json.loads(d.execute("select data from films where id=?", (f["id"],)).fetchone()[0])
+    data["shots"][0]["state"] = "making"
+    d.execute("update films set data=? where id=?", (json.dumps(data), f["id"]))
+    d.commit()
+    d.close()
+    await v.start(fresh=False)
+    s = (await v.get("films"))["films"][0]["shots"][0]
+    check((s["what"], s["state"]) == ("A door opens.", ""), f"the shot after the start: {s}")
+    return "VOSA opens, the words are there, nothing turns"
 
 
 async def test_question_waits(v):
