@@ -167,10 +167,11 @@ class Updates:
             return []
         was = prompt.load()
         new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in prompt.sent(*was, s)]  # per section: a rule that moves to another place counts as new there
-        gone = any(line not in prompt.sent(head, parts, s) for s in prompt.LIMIT for line in prompt.sent(*was, s))
-        told = "New or changed: " + " ".join(new) if new else "Some rules are taken out; none is new." if gone else "The rules themselves stay as they are."  # every new rule in full: nothing may be installed that he could not read first
+        gone = [line for s in prompt.LIMIT for line in prompt.sent(*was, s) if line not in prompt.sent(head, parts, s)]
+        told = "".join(f"\n{title}\n" + "\n".join("- " + line for line in lines) for title, lines in (("New or changed:", new), ("Taken out:", gone)) if lines) + "\n" if new or gone else " The rules themselves stay as they are."
+        # every rule that comes or goes in full: nothing may be installed that he could not read first
         return [{"id": "prompt", "kind": "prompt", "name": "Global prompt", "from": f"version {prompt.version()}", "to": f"version {head['version']}", "size": len(text.encode()), "files": [], "body": text,
-                 "sum": hashlib.sha256(text.encode()).hexdigest()[:16], "text": f"The rules every chat starts with. {told} You can go back in Settings."}]
+                 "sum": hashlib.sha256(text.encode()).hexdigest()[:16], "text": f"The rules every chat starts with.{told} You can go back in Settings."}]
 
     @staticmethod
     def stale(f):
@@ -496,7 +497,11 @@ class Updates:
         have = {f["id"] for f in self.s["found"]}
         if do == "now":
             p = self.s["plan"]
-            self.start(self.seen(ids, p) if p and "prompt" in p["ids"] and "ids" in d and d["ids"] == p["ids"] else ids)  # "Update now" on the planned card starts the plan, with the same care
+            if d.get("plan") and p:  # "Update now" on the planned card starts the plan, with the same care as the night does; when nothing of it is left, the card of the newer version asks again
+                ids = self.seen(p["ids"], p)
+                if not any(i in have for i in ids):
+                    self.put(plan=None)
+            self.start(ids)
         elif do == "schedule":
             ids = [i for i in ids if i in have]
             if ids:
