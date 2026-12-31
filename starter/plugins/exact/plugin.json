@@ -1,0 +1,5 @@
+{
+ "name": "Exact",
+ "description": "Sums, dates and units worked out by a program instead of guessed by the model.",
+ "mcpServers": {"exact": {"command": "python", "args": ["-I", "${PLUGIN}/server.py"]}}
+}

@@ -242,7 +242,7 @@ def check(ok, why):
 # `vosa.cmd test quick`: about 20 minutes. Real models one after the other; beside them, in its own window, what needs none; then alone, what measures time.
 QUICK = ["chat", "questions", "output", "plan-model", "read-aloud", "subagents", "progress", "steer", "recovery", "stuck", "circles", "parts-ui", "projects", "search-model", "compare-small", "dictation", "voices", "generate-image", "getmodel", "zz-offline"]
 QUICK_BESIDE = ["window", "panes", "sandbox", "modes-plan", "modes-manual", "modes-accept", "modes-auto", "modes-yolo", "permissions", "protected", "auto", "history", "preview", "review", "chess-page", "chess-variants-1", "browser-guard", "search-down", "canvas",
-                "skills-ui", "uninvited", "updates", "scene", "craft", "dev-tools", "quick-settings", "bash", "writes-in-circles", "self-check", "worktree", "connectors", "desktop-guard", "design", "smooth", "cues", "queue", "rewind", "comments", "rules", "palette", "board", "silent-command", "endless-loop", "question-waits", "thinking-room"]
+                "skills-ui", "import", "uninvited", "updates", "scene", "craft", "dev-tools", "quick-settings", "bash", "writes-in-circles", "self-check", "worktree", "connectors", "desktop-guard", "design", "smooth", "cues", "queue", "rewind", "comments", "rules", "palette", "board", "silent-command", "endless-loop", "question-waits", "thinking-room"]
 QUICK_ALONE = ["edge-window", "unlock", "call"]
 
 

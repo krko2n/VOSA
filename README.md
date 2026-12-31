@@ -15,6 +15,7 @@ VOSA lives in one folder on a portable SSD. It leaves nothing behind on the PC i
 - **Pictures, video, music, 3D** through ComfyUI, with a small film studio: shots, camera moves, one film at the end.
 - **Voice calls** with an answer in 2 to 4 seconds, while a bigger model works in the background.
 - **Jarvis**, an orb in the corner of the monitor you pick: say "Hey Jarvis", he greets you and listens, and he opens and moves windows, reads what a window shows, fills in forms, does sums in the calculator, sets timers and answers questions. He has a pointer of his own, so your mouse stays yours, he works behind a game without taking it out of front, and he asks before he sends anything. He lets you pause to think in the middle of a sentence, and after an answer he listens on for a minute, so you can talk on without his name; his colour shows whether he waits, hears you or works. The orb behaves like something alive: it breathes, blinks, looks at the mouse when it comes near and straight at you when you call him, and while he works a frame closes around each control he presses, with a few words that say what he does. "Bye" ends the talk, "Thank you for today", in whatever words you say it, switches him off, and a switch at the top of the window brings him back.
+- **Skills, plugins, helpers**: tested instructions and small programs the model takes when a task fits. Eight skills and two plugins come with it. Your setup from Claude Code comes over with one button: skills, commands, sub-agents, plugins, local tool servers and your CLAUDE.md; from this PC, a folder or a GitHub repository. You choose from a list, passwords go into the encrypted vault, and foreign programs wait for your yes.
 - **Night jobs** that run while you sleep and leave a report.
 - **Web search** through your own SearXNG, a built-in browser, desktop control, and connectors for Google, Discord, Spotify and GitHub.
 - **118 chess variants** against an engine or the language models.
@@ -52,6 +53,7 @@ See [SETUP.md](SETUP.md). It is not a one-click installer: the programs and mode
 
 - `window/` a small C# window around WebView2, `ui/` plain JavaScript without a framework, `server/` Python with aiohttp and SQLite.
 - Language models run in [llama.cpp](https://github.com/ggml-org/llama.cpp), pictures and video in [ComfyUI](https://github.com/comfyanonymous/ComfyUI), hearing in [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- `starter/` the skills and plugins that come with VOSA; your own go to `skills/`, `plugins/` and `helpers/`, which git leaves alone.
 - `tests/` starts the real program and uses it like a person: about 120 tests, half of them with real models.
 
 It was written with [Claude Code](https://claude.com/claude-code) in December 2026.

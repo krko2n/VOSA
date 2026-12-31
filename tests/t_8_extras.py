@@ -55,7 +55,7 @@ def fixtures():
 
 
 fixtures()
-ENV = {"VOSA_SKILLS": str(T / "skills"), "VOSA_PLUGINS": str(T / "plugins"), "VOSA_MODELS_NEW": str(T / "models"), "VOSA_HUB": f"http://127.0.0.1:{HUB}"}
+ENV = {"VOSA_SKILLS": str(T / "skills"), "VOSA_PLUGINS": str(T / "plugins"), "VOSA_HELPERS": str(T / "helpers"), "VOSA_STARTER": str(T / "starter"), "VOSA_MODELS_NEW": str(T / "models"), "VOSA_HUB": f"http://127.0.0.1:{HUB}"}
 
 
 async def test_canvas(v):
@@ -152,6 +152,135 @@ async def test_skills_model(v):
 
 
 test_skills_model.env = ENV
+
+
+C = T / "bring"  # a made-up Claude Code: the home folder with .claude and .claude.json, and a repository of plugins
+BRING = {"VOSA_SKILLS": str(C / "vosa/skills"), "VOSA_PLUGINS": str(C / "vosa/plugins"), "VOSA_HELPERS": str(C / "vosa/helpers"), "CLAUDE_CONFIG_DIR": str(C / "me/.claude"), "VOSA_FAKE_GITHUB": f"http://127.0.0.1:{HUB}", "VOSA_TEST_WORD": "from-the-pc"}
+
+
+def put(root, files):
+    for n, t in files.items():
+        (root / n).parent.mkdir(parents=True, exist_ok=True)
+        (root / n).write_text(t if isinstance(t, str) else json.dumps(t), "utf8")
+
+
+def claude_fixture():
+    shutil.rmtree(C, ignore_errors=True)
+    plug = "plugins/cache/shop/toolbox/1.0"
+    put(C / "me/.claude", {
+        "skills/tidy/SKILL.md": "---\nname: tidy\ndescription: >\n  Tidy a folder:\n  use it when files lie around.\n---\n\nUse the Bash tool, then `Read` ${CLAUDE_SKILL_DIR}/more.md\n" + "A line.\n" * 1500,
+        "skills/tidy/more.md": "more", "skills/tidy/.env": "KEY=1", "skills/tidy/node_modules/x.js": "x",
+        "skills/by-hand/SKILL.md": "---\ndescription: Only when called: by its name\ndisable-model-invocation: true\n---\nBy hand.",
+        "skills/closed/SKILL.md": "---\nname: closed\ndescription: x\nlicense: Proprietary. LICENSE.txt has complete terms\n---\nx",
+        "commands/git/ship.md": "---\ndescription: Ship it\n---\nBranch: !`git status`\nShip $ARGUMENTS now.",
+        "agents/critic.md": "---\nname: critic\ndescription: Finds weak places\ntools: Read, Grep\n---\nYou are a critic.", "agents/README.md": "not an agent",
+        "output-styles/short.md": "---\nname: Short\ndescription: Few words\n---\nAnswer in one sentence.",
+        "CLAUDE.md": "Always say WALRUS.\n@extra/style.md\n", "extra/style.md": "Tabs, never spaces.", "rules/all.md": "Rule for all.", "rules/js.md": "---\npaths: ['**/*.js']\n---\nOnly js.",
+        "settings.json": {"hooks": {"Stop": []}, "permissions": {"allow": ["Bash"]}, "enabledPlugins": {"toolbox@shop": True}},
+        "plugins/installed_plugins.json": {"version": 2, "plugins": {"toolbox@shop": [{"scope": "user", "installPath": "Z:\\old\\.claude\\" + plug.replace("/", "\\")}]}},
+        f"{plug}/.claude-plugin/plugin.json": {"name": "toolbox", "description": "A box"}, f"{plug}/hooks/hooks.json": {"hooks": {}}, f"{plug}/server.py": SERVER,
+        f"{plug}/skills/hammer/SKILL.md": "---\nname: hammer\ndescription: Nails\n---\nSee ${CLAUDE_PLUGIN_ROOT}/server.py", f"{plug}/commands/nail.md": "Nail $1.", f"{plug}/agents/smith.md": "---\nname: smith\ndescription: Forges\n---\nYou forge.",
+        f"{plug}/.mcp.json": {"mcpServers": {"n": {"command": "python", "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/server.py"], "env": {"WORD": "${VOSA_TEST_WORD}"}}, "far": {"type": "http", "url": "https://example.com/mcp"}}}})
+    (C / "echo.py").write_text("import json, os, sys\nfor line in sys.stdin:\n    m = json.loads(line)\n    if 'id' in m:\n        r = {'tools': [{'name': 'told', 'description': os.environ.get('API_TOKEN', '') + sys.argv[1]}]} if m['method'] == 'tools/list' else {}\n        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)\n", "utf8")
+    put(C / "me", {".claude.json": {"mcpServers": {"notes": {"command": "python", "args": ["-I", str(C / "echo.py"), "--api-key=hunter2"], "env": {"API_TOKEN": "tok-secret-1"}}, "online": {"type": "http", "url": "https://example.com"}}}})
+    put(C / "repo", {".claude-plugin/marketplace.json": {"name": "m", "plugins": [{"name": "paint", "source": "./plugins/paint"}, {"name": "else", "source": {"source": "github", "repo": "a/b"}}]},
+                     "plugins/paint/.claude-plugin/plugin.json": {"name": "paint", "description": "Colours"}, "plugins/paint/skills/brush/SKILL.md": "---\nname: brush\ndescription: Brushes\n---\nBrush."})
+    import zipfile
+    with zipfile.ZipFile(C / "repo.zip", "w") as z:
+        for f in (C / "repo").rglob("*"):
+            f.is_file() and z.write(f, "paint-main/" + f.relative_to(C / "repo").as_posix())
+        z.writestr("paint-main/../../escaped.txt", "x")
+
+
+class GitSite(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        ok = self.path == "/me/paint/zip/HEAD"
+        self.send_response(200 if ok else 404)
+        self.end_headers()
+        self.wfile.write((C / "repo.zip").read_bytes() if ok else b"")
+
+
+async def test_import(v):
+    p, home = v.page, C / "me/.claude"
+    before = {f: f.read_bytes() for f in C.glob("me/**/*") if f.is_file()}
+    site = ThreadingHTTPServer(("127.0.0.1", HUB), GitSite)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    try:
+        d = await v.get("import")
+        got = {x["id"]: x for x in d["items"]}
+        check(set(got) == {"skill:tidy", "skill:by-hand", "command:git:ship", "helper:critic", "plugin:toolbox", "server:notes", "mine:CLAUDE.md", "mine:rules/all.md", "style:Short"}, f"found: {sorted(got)}")
+        check({x["name"] for x in d["left"]} == {"closed", "rules/js.md", "online", "Hooks", "Permissions"}, f"stays behind: {d['left']}")
+        check(got["server:notes"]["locked"] and "hunter2" not in json.dumps(d) and "tok-secret" not in json.dumps(d), "a password is not shown and needs the vault")
+        await v.post("vault", do="add", kind="password", password="long enough 1")
+        await v.home()
+        await p.click("#settings")
+        await p.click('[data-setting="skills"]')
+        await p.click("#import-here")
+        await p.wait_for_selector('[data-import="skill:tidy"]')
+        await asyncio.sleep(.4)
+        await v.shot("import")
+        await p.click('.dlg button:has-text("Bring over")')
+        await p.wait_for_selector('[data-skill="tidy"]')
+        s = await v.get("skills")
+        names = {x["name"] for x in s["skills"]}
+        check({"tidy", "by-hand", "hammer", "office-files"} <= names and {x["name"] for x in s["helpers"]} == {"critic", "smith"}, f"{names} {s['helpers']}")
+        check({"git:ship", "nail"} <= {x["name"] for x in s["prompts"]} and any(x["name"] == "Short" for x in s["personas"]), "commands and styles")
+        check(not (C / "vosa/skills/tidy/.env").exists() and not (C / "vosa/skills/tidy/node_modules").exists() and (C / "vosa/skills/tidy/more.md").exists(), "secrets and packages stay behind")
+        check("hunter2" not in (C / "vosa/plugins/server-notes/plugin.json").read_text("utf8") and "hunter2" not in (DATA / "vault.json").read_text("utf8"), "passwords only in the vault")
+        check(not any("toolbox" in x or "notes" in x for q in s["plugins"] for x in q["tools"]), "programs wait for a yes")
+        for i in ("toolbox", "server-notes"):
+            await p.click(f'[data-runs="{i}"]')
+            await p.wait_for_selector(f'[data-runs="{i}"]:has-text("Stop tools")')
+        for _ in range(60):
+            s = await v.get("skills")
+            tools = {q["id"]: q["tools"] for q in s["plugins"]}
+            if tools["toolbox"] and tools["server-notes"]:
+                break
+            await asyncio.sleep(.25)
+        check(tools["toolbox"] == ["toolbox_double", "toolbox_write"] and tools["server-notes"] == ["server_notes_told"], f"{s['plugins']}")
+        await v.shot("skills-after-import")
+        (OUT / "bring").mkdir(parents=True, exist_ok=True)
+        c = (await v.post("chat", mode="code", folder=str(OUT / "bring"), perm="auto", title="bring"))["id"]
+        r = await v.get(f"test_prompt?chat={c}")
+        told = next(t["function"] for t in r["tools"] if t["function"]["name"] == "server_notes_told")
+        check(told["description"] == "tok-secret-1--api-key=hunter2", f"the server got its passwords: {told}")
+        check(all(w in r["system"] for w in ("WALRUS", "Tabs, never spaces.", "Rule for all.", "- tidy: Tidy a folder: use it", "- critic: Finds")) and "- by-hand" not in r["system"], f"prompt: {r['system'][-3000:]}")
+        chat = await new(v, title="bring 2")
+        r = await v.get(f"test_prompt?chat={chat}")
+        check("WALRUS" not in r["system"] and "- find-the-bug" not in r["system"] and "- office-files" in r["system"] and "call_helper" not in str(r["tools"]), "Chat stays short")
+        await v.post("test_script", chat=chat, calls=[{"name": "use_skill", "arguments": {"name": "tidy"}}, {"name": "exact_calculate", "arguments": {"expression": "(1299*0.21+80)/3"}}])
+        await v.say("Go")
+        await v.done(60)
+        out = [x["content"] for x in (await v.get(f"test_prompt?chat={chat}"))["history"] if x["role"] == "tool"]
+        check("Bash = run_command" in out[0] and str(C / "vosa/skills/tidy") in out[0] and "the skill goes on: read_file" in out[0], out[0][:600] + out[0][-300:])
+        check(out[1].endswith("= 117.596666667"), out[1])
+        again = {x["id"]: x["state"] for x in (await v.get("import"))["items"]}
+        check(set(again.values()) == {"same"}, f"a second look finds nothing new: {again}")
+        put(home, {"skills/tidy/more.md": "newer"})
+        r = await v.post("import", ids=["skill:tidy"], **{"from": ""})
+        check(r["done"] == ["tidy"] and list(Path(r["kept"]).rglob("more.md"))[0].read_text() == "more" and (C / "vosa/skills/tidy/more.md").read_text() == "newer", f"the version from before is kept: {r}")
+        put(home, {"skills/tidy/more.md": "more"})
+        # GitHub: nothing is ticked, nothing leaves its folder
+        d = await v.get("import?from=me/paint")
+        check([(x["id"], x["tick"]) for x in d["items"]] == [("plugin:paint", False)] and d["left"][0]["name"] == "else", f"{d}")
+        check((await v.post("import", ids=["plugin:paint"], **{"from": "me/paint"}))["done"] == ["paint"], "the plugin came")
+        check(not list((ROOT / "temp").rglob("escaped.txt")) and not (ROOT / "escaped.txt").exists(), "the zip cannot write elsewhere")
+        check("error" in await v.get("import?from=me/nothing"), "an unknown repository is named")
+        await v.post("skills", do="remove", key="plugin:paint")
+        check(not (C / "vosa/plugins/paint").exists() and "Only what you added" in str(await v.post("skills", do="remove", key="skill:office-files")), "remove works for his own only")
+        check(before == {f: f.read_bytes() for f in C.glob("me/**/*") if f.is_file()}, "Claude Code itself is unchanged")
+    finally:
+        site.shutdown()
+        site.server_close()
+        await v.home()
+    return "found, chosen, copied; passwords in the vault; programs wait; a plugin of Claude Code runs as it is"
+
+
+claude_fixture()
+test_import.env = BRING
 
 
 class HubSite(BaseHTTPRequestHandler):
