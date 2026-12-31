@@ -459,7 +459,7 @@ class App:
         if d["do"] in ("add", "edit"):
             d["text"] = " ".join(d["text"].split())
             if not d["text"]:
-                raise ValueError("The note is empty.")
+                raise ValueError("Write a note first." if d["do"] == "add" else "Write a note first, or delete it.")
             if len(d["text"]) > 400:  # every chat reads these notes; cutting one off without a word would lose its end
                 raise ValueError(f"A note can have 400 letters, this one has {len(d['text'])}. Make it shorter or split it.")
         if d["do"] == "delete":
