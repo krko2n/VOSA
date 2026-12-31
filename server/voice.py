@@ -56,14 +56,17 @@ version usual measure vision decision jay jam job john join joke jump just germa
 
 
 def clean(text):
-    """Words to speak: no markdown, no links, no code."""
-    text = re.sub(r"```.*?```", " The code is in the chat. ", text, flags=re.S)
-    text = re.sub(r"\[\[part:[^\]]*\]\]|\[\d+\]", "", text)
+    """Words to speak: no markdown, no links, no code. Signs that mean something stay: C#, 5 * 3, x > 3."""
+    text = re.sub(r"```.*?(```|\Z)", " The code is in the chat. ", text, flags=re.S)
+    text = re.sub(r"\[\[part:[^\]]*\]\]|\[[1-9]\d?\]", "", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"https?://\S+", "a link", text)
-    text = re.sub(r"^\s*\|?[-:| ]{4,}\|?\s*$", "", text, flags=re.M).replace("|", ", ")
-    text = re.sub(r"(?m)^\s*(#+|[-*+]|\d+[.)])\s+", "", text)
-    return re.sub(r"[*_`#>]", "", text).strip()
+    text = re.sub(r"^\s*\|?[-:| ]{4,}\|?\s*$", "", text, flags=re.M).replace("||", " or ").replace("|", ", ")
+    text = re.sub(r"(?m)^[^\S\n]*(?:>[^\S\n]*)*(?:(?:#+|[-*+]|\d{1,2}[.)])\s+)?", "", text)  # "1969. A good year" keeps its year
+    text = re.sub(r"<br\s*/?>|&nbsp;", " ", text)
+    text = re.sub(r"(?<=\S) \* (?=\S)|(?<=\d)\*(?=\d)", " times ", text)
+    text = re.sub(r"(?<=\w)_+(?=\w)", " ", text)  # my_file.py, not "myfile.py"
+    return re.sub(r"[*_`]|(?<!\w)#(?!\d)", "", text).strip()
 
 
 def to_wav(x, rate):

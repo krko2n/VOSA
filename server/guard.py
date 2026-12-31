@@ -74,8 +74,9 @@ CMD = re.compile(r"(^|[&|(]\s*)(dir|type|del|erase|copy|xcopy|robocopy|move|ren|
                  r"findstr|cls|ver|where|title|chcp|call|ping\s+-n|cd\s+/d|(date|time)\s+/t|rmdir(?=\s+/\w)|mklink|echo\.(?=\s*(>|$|&)))(?![\w-])", re.I)
 CMD_NAME = re.compile(r"%[A-Z_][A-Z0-9_]+%|%(path|temp|tmp|cd|errorlevel|username|userprofile|windir|appdata|localappdata|date|time|random)%")
 BASH_ONLY = re.compile(r"\bfor\s+\w+\s+in\b|\$\(|\$\?|;\s*(do|then|fi|done)\b|\[\[\s")
-QUOTED = re.compile(r"""(?P<end>"(?:[A-Za-z]:|\.{1,2})\\[^"$`\n]*\\"(?=[\s;&|)]|$))|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+QUOTED = re.compile(r"""(?P<end>"(?:[A-Za-z]:|\.{1,2})\\[^"$`\n]*(?<!\\)(?:\\\\)*\\"(?=[\s;&|)]|$))|(?<!\\)(?:\\\\)*\\['"]|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)  # outside quotes \' begins no text: 'it'\''s a\nb'
 WIN_PATH = re.compile(r"(?<![\w\\/$}])(?:[A-Za-z]:|\.{1,2}|~|[\w.-]+)(?:\\[\w.*-]+)+\\?|(?<![\w\\/])[A-Za-z]:\\(?=\s|$)")
+PYTHON3 = re.compile(r"((?:^|[&|;(\n])\s*(?:(?:\w+=\S*|time|then|do|else|exec|xargs|nohup|env|timeout\s+\d\w*)\s+)*)python3(?:\.\d+)?(?=\s|$)")  # Python for Windows has no program of this name, and most models write it
 MSYS_PATH = re.compile(r"(?<![\w/.\-:~$}\\*?\]])(?:/cygdrive|/proc/cygdrive)?/([A-Za-z])(?=/|[\s\"';|&)>]|$)")
 
 # programs of Windows that take switches with a slash. bash would hand over /F as the drive F: and "cmd /c dir" would only open an empty cmd; //F arrives as /F
@@ -85,7 +86,7 @@ SWITCH = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|(?<=\s)/(?=[A-Za-z?][\w?-]*(?:
 
 def shell_for(cmd):
     """Which shell a command is written for: bash or cmd. What stands between quotes (a path with backslashes, code) says nothing about it: CMD sees Q in its place."""
-    if "<<" in cmd:
+    if "<<" in cmd or any(m[0][0] == '"' and "\n" in m[0] for m in QUOTED.finditer(cmd)):  # a text over several lines; cmd would run the first line and drop the rest without a word
         return "bash"
     bare = QUOTED.sub("Q", cmd)
     return "cmd" if CMD_NAME.search(re.sub(r"'[^']*'", "Q", cmd)) or (CMD.search(bare) and not BASH_ONLY.search(bare)) else "bash"
@@ -93,6 +94,17 @@ def shell_for(cmd):
 
 def for_bash(cmd):
     """A command for bash with Windows habits in it: .\\src\\a.py becomes ./src/a.py, "E:\\AI\\" becomes "E:/AI/", >nul becomes >/dev/null. Texts between quotes and after <<EOF stay as they are."""
+    out, at = [], 0
+    while (m := HEREDOC.search(cmd, at)) and "<<" not in m[3]:  # after the last line of the text more commands may follow: cat > a.py <<EOF ... EOF, then python3 a.py
+        head = cmd[at:m.start(4)]
+        if re.search("[\"']", QUOTED.sub("", head)):  # -m "$(cat <<EOF: the rest begins inside quotes
+            break
+        out += [_for_bash(head), cmd[m.start(4):m.end()]]
+        at = m.end()
+    return "".join(out) + _for_bash(cmd[at:])
+
+
+def _for_bash(cmd):
     cut = cmd.find("\n", cmd.find("<<")) if "<<" in cmd else len(cmd)
     cut = len(cmd) if cut < 0 else cut
     cmd = re.sub(r"(?<![\w\"'-])timeout(\.exe)?\s+/t\s+(\d+)(\s+/nobreak)?(?=[\s;&|)]|$)", r"sleep \2", cmd[:cut], flags=re.I) + cmd[cut:]  # bash has another timeout, and the one of Windows does not work without a keyboard
@@ -101,8 +113,14 @@ def for_bash(cmd):
     head = SLASHED.sub(lambda m: m[1] + m[2] + SWITCH.sub(lambda x: "//" if x[0] == "/" else x[0], m[3]), cmd[:cut])
     cmd, cut, out, at = head + cmd[cut:], len(head), [], 0
 
+    def path(m):
+        if "\\." in m[0] and re.search(r"(^|[\s|;&(])(e?grep|rg)(\s+-\S+)*\s+$", m.string[:m.start()]):  # grep foo\.bar src: a pattern, and foo/.bar would find nothing
+            return m[0]
+        return m[0].replace("\\", "\\\\" if re.match(r"HK(LM|CU|CR|U|CC|EY_\w+)\\", m[0], re.I) else "/")  # a place in the registry keeps its backslashes
+
     def turn(t):
-        return re.sub(r">\s*nul(?=[\s;&|)]|$)", ">/dev/null", WIN_PATH.sub(lambda m: m[0].replace("\\", "\\\\" if re.match(r"HK(LM|CU|CR|U|CC|EY_\w+)\\", m[0], re.I) else "/"), t), flags=re.I)  # a place in the registry keeps its backslashes
+        t = PYTHON3.sub(r"\1python", t)
+        return re.sub(r">\s*nul(?=[\s;&|)]|$)", ">/dev/null", WIN_PATH.sub(path, t), flags=re.I)
     for m in QUOTED.finditer(cmd, 0, cut):
         out += [turn(cmd[at:m.start()]), m[0].replace("\\", "/") if m["end"] else m[0]]
         at = m.end()

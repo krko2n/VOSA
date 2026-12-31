@@ -13,7 +13,7 @@ actions.night = () => new Promise(start => {
 });
 
 const clock = t => new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-const long = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+const long = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : (m => `${Math.floor(m / 60)} h ${m % 60} min`)(Math.round(s / 60));
 const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
 const TITLE = { done: 'Night job finished', stopped: 'Night job stopped', failed: 'Night job ended with an error', cut: 'Night job broke off, because VOSA or the PC was closed. It is not finished' };
 drawers.night = b => {

@@ -63,6 +63,8 @@ def span(t):
         m = PART.match(t, end + gap.end()) if gap else None
         if not m and last >= 60 and (k := re.match(rf"\s+(?:and |a )?{N}(?=$| (?:for|to|na) )", t[end:])) and 1 <= number(k[1]) < 60:  # "1 hour 30"
             return total + number(k[1]) * last / 60, start, end + k.end()
+        if not m and last >= 60 and (k := re.match(r"\s+(?:and|a) (?:a |(three |tri ))?(?:quarters?|ctvrt|ctvrte)\b", t[end:])):  # "an hour and a quarter"
+            return total + (0.75 if k[1] else 0.25) * last, start, end + k.end()
     return total, start, end
 
 
@@ -119,9 +121,10 @@ def clock(text, now=None):
     late, early = bool(re.match(EVENING, half)), bool(re.match(MORNING, half))
     if m[1]:
         mi = {"half past": 30, "quarter past": 15, "quarter to": -15, "pul": -30, "ctvrt na": -45, "trictvrte na": -15}[m[1]]
-    if h == 12 and (early or half == "at night"):
+    night = re.match(r"at night|tonight|vecer", half)
+    if h == 12 and (early or night):
         h = 0
-    elif late and h < 12:
+    elif late and h < 12 and not (night and h < 5):  # "tonight at 1" is no afternoon
         h += 12
     here = now or time.time()
     t, plus, fixed = time.localtime(here), 0, True
@@ -350,9 +353,12 @@ def parse(said, now=None):
         else:
             at, rest = clock(rest, now)
             if not at and (k := DAYS.search(rest)):  # "in 2 days": at this hour
-                at, rest = (now or time.time()) + 86400 * (number(k[1]) if k[1] else 1) * (7 if k[2][0] in "wt" else 1), rest[:k.start()] + " " + rest[k.end():]
+                n = time.localtime(now)
+                at, rest = time.mktime((n[0], n[1], n[2] + int((number(k[1]) if k[1] else 1) * (7 if k[2][0] in "wt" else 1)), *n[3:6], 0, 0, -1)), rest[:k.start()] + " " + rest[k.end():]
         what = re.sub(r"^\s*(?:that|ze) (?:i|we) (?:need|have|must|should|want|wanted|got|ought)(?: to)? ", "", re.sub(r"\s+", " ", rest))
         what = re.sub(r"^(?:to|that|about|of|ze|abych|at|na|o)\s+", "", what.strip())
+        if re.search(r"^(?:on |the )?\d{1,2}(?:/|\.? ?)\b\d{1,2}\b|\bon (?:the )?\d{1,2}[/.]\d", what):  # "on 5/4 at 9": a date this list does not read; today would be wrong
+            return None
         return ("reminder", {"at": at, "text": written(what, said), **more}) if at and what else None
     # ---------- the PC
     if full(r"(?:lock|zamkni)(?: (?:the |my |this )?(?:pc|computer|screen|laptop|pocitac|obrazovku))?"):
@@ -402,8 +408,15 @@ def _name(s):
     return bool(s) and len(s.split()) <= 4 and not re.search(r"\b(and|then|with|where|which|that|for|in|on|a|potom|ktery|ktera)\b", s)
 
 
+def spoken_day(t, date=False):
+    """"Friday ", or "Friday 3 January " (not "03") for a day that is further away."""
+    t = time.localtime(t)
+    return time.strftime("%A ", t) + (f"{t.tm_mday} {time.strftime('%B', t)} " if date else "")
+
+
 def spoken_time(t=None):
-    return time.strftime("%H:%M", time.localtime(t)).lstrip("0").replace(":0", ":0")
+    t = time.localtime(t)
+    return f"{t.tm_hour}:{t.tm_min:02}" if t.tm_hour else f"00:{t.tm_min:02}"  # not ":05" for five past midnight
 
 
 def length(s):

@@ -1196,6 +1196,13 @@ async def test_night(v):
 
 async def test_night_sends(v):
     """What goes out in the user's name is never done at night, also when reading web pages is allowed; a test of an own server is no sending."""
+    import craft
+    import night
+    for out, code, want in (("=== 1 failed, 3 passed in 0.1s ===", 0, (3, 1)), ("Test Suites: 1 passed, 1 total\nTests:       7 passed, 7 total", 0, (7, 0)), ("Ran 5 tests in 0.0s\n\nFAILED (failures=2)", 1, (3, 2)),
+                            ("test result: ok. 4 passed; 0 failed;\ntest result: ok. 0 passed; 0 failed;", 0, (4, 0)), ("30 failed logins found", 0, (None, None))):
+        check(craft.tested(out, code) == want, f"{out!r}: {craft.tested(out, code)}")
+    runs = [{"type": "step", "kind": "command", "tests": x} for x in ("9 passed", "1 failed, 8 passed")]
+    check(night.count(type("", (), {"q": lambda *a: []})(), 1, 1, runs)["tests"] == "1 failed, 8 passed", "the report shows tests that passed before the last run failed")
     import night
     out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post",
            'git -C "D:\\my project" push', 'git -c user.name="A B" push', "git subtree push --prefix dist origin pages", "curl -sX POST https://a.test", 'curl "https://a.test/?a=1&b=2" -X POST', "curl -X POST http://localhost:x@a.test/",

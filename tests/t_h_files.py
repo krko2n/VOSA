@@ -171,7 +171,23 @@ async def test_as_written(v):
     got = {p.name: p.read_text("utf8") for p in d.glob("*.txt")}
     check(got.get("a.txt") == "C:\\\\x \\d \"q\" '\n" and got.get("b.txt") == "a\\\\b", f"the texts came out as {got}")
     check(not (d / "old").exists() and got.get("c.txt") == "quick" and "d.txt" in got, f"rmdir /s, set and timeout /t: {got}, {(await v.get(f'messages?chat={cid}'))[-1]['blocks']}")
-    return "backslashes, rmdir /s, set NAME= and timeout /t"
+    import guard
+    long = "".join(f'line {i} "q" \\\\ \u017e\n' for i in range(2500))  # more than Windows takes for one call
+    (d / "code.py").write_bytes(b"def f():\n    return 1\x0c\nfoo.bar\n")
+    cid = await scripted(v, "go", ("run_command", {"command": "cat > long.txt <<'EOF'\n" + long + "EOF\npython3 -c 'open('\\''p.txt'\\'', '\\''w'\\'').write('\\''a\\nb'\\'')'"}),
+                         ("run_command", {"command": "sed -n 2p code.py"}), ("run_command", {"command": "grep -n foo\\.bar code.py"}), ("read_file", {"path": "code.py", "start": 3}), folder=str(d))
+    check((d / "long.txt").read_text("utf8") == long, "a long text after <<EOF did not arrive")
+    check((d / "p.txt").exists() and (d / "p.txt").read_text() == "a\nb", "python3 after a text, or '\\'' with a backslash behind it")
+    said = [b.get("detail") or "" for b in (await v.get(f"messages?chat={cid}"))[-1]["blocks"] if b.get("kind") == "command"]
+    check("\n    return 1" in "\n" + said[1] and "3:foo.bar" in said[2], f"the output lost its first spaces, or grep foo\\.bar found nothing: {said[1:]}")
+    (d / "cen\u00edk.csv").write_text("x", "utf8")
+    cid = await scripted(v, "go", ("run_command", {"command": "git init -q"}), ("run_command", {"command": "git status --short"}), folder=str(d))
+    said = [b.get("detail") or "" for b in (await v.get(f"messages?chat={cid}"))[-1]["blocks"] if b.get("kind") == "command"]
+    check("cen\u00edk.csv" in said[1], f"git hides the name of a file: {said[1]}")
+    import readers
+    check(readers.lines("a\x0cb\u2028c\r\nd\n") == ["a\x0cb\u2028c", "d"], "lines are counted as an editor does")
+    check(guard.shell_for('type a.txt\npython -c "\nprint(1)\n"') == "bash", "cmd would run only the first of these lines")
+    return "backslashes, long texts, python3, rmdir /s, set NAME= and timeout /t"
 
 
 async def test_killed_in_a_command(v):

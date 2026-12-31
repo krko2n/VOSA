@@ -5,14 +5,15 @@ import { tex } from './tex.js';
 
 let sources = null;  // numbered sources of the answer being drawn
 export const withSources = (list, f) => { sources = list; try { return f(); } finally { sources = null; } };
-const inlineRe = /\[(\d{1,2})\](?!\()|(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\2(?!`)|\*\*\*(?=\S)([^*\n]+)\*\*\*|\*\*(?=\S)(.+?)\*\*|(?<![\w\\/])__(?!\w+__)(?=\S)([^\n]+?)__(?!\w)|~~(?=\S)([^~\n]+)~~|(?<![\w*])\*(?=\S)([^*\n]+)(?<=\S)\*(?![\w*])|(?<![\w\\/.])_(?=[^\s_])([^_\n]+)(?<=\S)_(?![\w./\\])|\[([^\]\n]{1,500})\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?]|\([^\s<>()]*\)))|(<[bB][rR]\s*\/?>)|\\\((.{1,1000}?)\\\)|\\\[(.{1,2000}?)\\\]|\$\$([^$\n]{1,2000})\$\$|(?<![\w$\\])\$(?=[^\s$])([^$\n]{0,400}?[^\s$\\])\$(?![\w$])/g;
+const inlineRe = /\[(\d{1,2})\](?!\()|(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\2(?!`)|\*\*\*(?=\S)([^*\n]+)\*\*\*|(?<!\d)\*\*(?=\S)(.+?)\*\*|(?<![\w\\/])__(?!\w+__)(?=\S)([^\n]+?)__(?!\w)|~~(?=\S)([^~\n]+)~~|(?<![\w*])\*(?=[^\s*])((?:[^*\n]|\*\*[^*\n]+\*\*)+)(?<=\S)\*(?![\w*])|(?<![\w\\/.])_(?=[^\s_])([^_\n]+)(?<=\S)_(?![\w./\\])|\[([^\]\n]{1,500})\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?]|\([^\s<>()]*\)))|(<[bB][rR]\s*\/?>|\v)|\\\((.{1,1000}?)\\\)|\\\[(.{1,2000}?)\\\]|\$\$([^$\n]{1,2000})\$\$|(?<![\w$\\])\$(?=[^\s$])([^$\n]{0,400}?[^\s$\\])\$(?![\w$])|(?<!\b[A-Za-z]:(?:\\\S*)?|\\\\\S*)\\([_#$~`|<>+!]|\*(?!\.\w)|(?<=\d\\)\.|(?<=(?:^|\s)\\)-)|&(#\d{1,7}|#[xX][\da-fA-F]{1,6}|[A-Za-z]\w{1,30});/g;
+const sign = s => { const t = document.createElement('textarea'); t.innerHTML = s; return t.value; };  // &nbsp; and &lt; as the letters they stand for; a text box runs nothing
 const formula = (s, big) => { try { return own(tex(s, big), s); } catch { return h('code', {}, s); } };  // thousands of nested signs are no formula
 export function inline(s) {
   const out = []; let at = 0;
   for (const m of s.matchAll(inlineRe)) {
     out.push(s.slice(at, m.index)); at = m.index + m[0].length;
     if (m[1]) { const s = sources?.find(x => x.n === +m[1]); out.push(s ? h('a.src', { href: s.url, title: `${s.title}\n${s.url}`, 'data-src': s.n, onclick: e => { e.preventDefault(); fire('link', s.url); } }, m[1]) : m[0]); }
-    else if (m[2]) out.push(h('code', {}, m[2].length > 1 ? m[3].trim() : m[3]));
+    else if (m[2]) out.push(h('code', {}, (m[2].length > 1 ? m[3].trim() : m[3]).replaceAll('\v', ' ')));
     else if (m[4]) out.push(h('strong', {}, h('em', {}, inline(m[4]))));
     else if (m[5] || m[6]) out.push(h('strong', {}, inline(m[5] || m[6])));
     else if (m[7]) out.push(h('s', {}, inline(m[7])));
@@ -20,7 +21,9 @@ export function inline(s) {
     else if (m[14]) out.push(h('br'));
     else if (m[15] || m[16] || m[17]) out.push(formula(m[15] || m[16] || m[17]));
     else if (m[18]) out.push(/[\\^_=+<>'(]|^[A-Za-z]'?$/.test(m[18]) ? formula(m[18]) : m[0]);  // "$5" and "$10" are money
-    else { const url = m[11] || m[12] || m[13]; out.push(h('a', { href: url, title: url, onclick: e => { e.preventDefault(); fire('link', url); } }, m[10] || url)); }
+    else if (m[19]) out.push(m[19]);  // \* and \$ are meant to be seen as * and $
+    else if (m[20]) out.push(sign(m[0]));
+    else { const url = m[11] || m[12] || m[13]; out.push(h('a', { href: url, title: url, onclick: e => { e.preventDefault(); fire('link', url); } }, m[10]?.replaceAll('\v', ' ') || url)); }
   }
   out.push(s.slice(at));
   return out;
@@ -34,6 +37,7 @@ function cells(l, most) {
 }
 /** The parts of a text. mark, when given, learns where the last part begins that more words can still change: after `line` lines, `n` parts. A new line stays a new line (poems, addresses, letters) unless wrap says that the text is only broken at a width. */
 export const markdown = (src, mark, wrap) => parts(src.replace(/\r/g, '').split('\n'), mark, wrap, 0);
+// Inside a paragraph \v stands for a new line that stays one; as <br> it showed up in `code` and between two lone `
 function parts(lines, mark, wrap, deep) {
   const out = []; let i = 0, m;
   while (i < lines.length) {
@@ -53,7 +57,7 @@ function parts(lines, mark, wrap, deep) {
       while (i < lines.length && /\|/.test(lines[i])) rows.push(cells(lines[i++], head.length));
       out.push(h('table', {}, h('tr', {}, head.map(c => h('th', {}, inline(c)))), rows.map(r => h('tr', {}, r.map(c => h('td', {}, inline(c)))))));
     } else if (ITEM.test(l) && deep < 12) { const r = list(lines, i, wrap, deep); out.push(r.el); i = r.i; }
-    else { const b = [lines[i++]]; while (i < lines.length && lines[i].trim() && !NEXT.test(lines[i])) b.push(lines[i++]); out.push(h('p', {}, inline(b.map(x => x.trimStart()).join('\n').trimEnd().replace(wrap ? / {2,}\n/g : /\s*\n/g, '<br>').replace(/\n/g, ' ')))); }
+    else { const b = [lines[i++]]; while (i < lines.length && lines[i].trim() && !NEXT.test(lines[i])) b.push(lines[i++]); out.push(h('p', {}, inline(b.map(x => x.replaceAll('\v', '').trimStart()).join('\n').trimEnd().replace(wrap ? / {2,}\n/g : /\s*\n/g, '\v').replace(/\n/g, ' ')))); }
   }
   return out;
 }
@@ -71,7 +75,8 @@ function list(lines, i, wrap, deep) {
     while (i < lines.length) {
       const l = lines[i]; let k = i; while (k < lines.length && !lines[k].trim()) k++;
       if (!box && (k === lines.length || (ITEM.test(lines[k]) || k > i ? far(lines[k]) <= ind + 1 : !far(lines[k])))) break;
-      const n = far(l); body.push(' '.repeat(Math.max(0, n - w)) + l.trimStart()); i++;
+      let at = 0, col = 0; while (col < w && /[ \t]/.test(l[at] || '')) col += l[at++] === '\t' ? 4 : 1;
+      body.push(' '.repeat(Math.max(0, col - w)) + l.slice(at)); i++;  // a tab behind that stays one: a Makefile is nothing without it
       if (box) { if (shuts(l, box)) box = null; } else box = fence(l);
     }
     const kids = parts(body, null, wrap, deep + 1); el.append(h('li', {}, kids[0]?.nodeName === 'P' ? [...kids.shift().childNodes] : null, kids));
@@ -107,6 +112,8 @@ export function grow(el, b, enter) {
   el._grown = mark.line ? { head: from.head + rest.split('\n').slice(0, mark.line).join('\n') + '\n', n: from.n + mark.n } : from;
 }
 
+/** A command stands there as it runs: it may hold ` and ** and several lines, which are no signs of ours. */
+const stepText = b => { const m = b.kind === 'command' && b.text.match(/^([^`]*)`([^]*)`([^`]*)$/); return m ? [m[1], h('code', {}, m[2]), m[3]] : inline(b.text); };
 export const drawers = {};  // other features add their own block types here
 export function block(b, ctx) {
   if (drawers[b.type]) return drawers[b.type](b, ctx);
@@ -117,7 +124,7 @@ export function block(b, ctx) {
   if (b.type === 'step') {
     const det = b.detail && h('div.detail', { hidden: !b.open }, b.detail);
     const row = h('button.step', { class: b.status || '', 'data-step': b.kind || b.icon, onclick: e => { if (b.kind === 'edit' || b.kind === 'create') fire('open-pane', 'changes'); const d = e.currentTarget.nextElementSibling; if (d) { b.open = !b.open; d.hidden = !b.open; } } },
-      b.status === 'running' ? h('span.spin', { 'aria-label': 'running' }) : icon(({ terminal: 'term', file: 'canvas' })[b.icon] || b.icon, 'sm'), b.sub && h('span.sub', {}, 'subagent'), h('span.tx', {}, inline(b.text)),
+      b.status === 'running' ? h('span.spin', { 'aria-label': 'running' }) : icon(({ terminal: 'term', file: 'canvas' })[b.icon] || b.icon, 'sm'), b.sub && h('span.sub', {}, 'subagent'), h('span.tx', {}, stepText(b)),
       b.add ? h('span.add', {}, '+' + b.add) : null, b.rem ? h('span.del', {}, '\u2212' + b.rem) : null, b.good && h('span.good', {}, b.good), b.bad && h('span.bad', {}, b.bad));
     return h('div', { 'data-b': b.id }, row, det);
   }

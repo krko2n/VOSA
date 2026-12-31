@@ -1,5 +1,6 @@
 """Live answer parts. The model writes text and marks where a part goes: [[part: kind | what it shows]]. A second, short pass fills in
 the part's data, held to a JSON schema by llama.cpp. The window draws it and does all the calculating (INTELLIGENT-UI.md, option B)."""
+import asyncio
 import json
 import re
 
@@ -244,7 +245,7 @@ async def fill(agent, msgs, kind, about, seen, slot="main"):
                                     response_format={"type": "json_schema", "json_schema": {"name": kind, "strict": True, "schema": KINDS[kind][1]}})
         try:
             d = json.loads(r["text"])
-            why = error(kind, d)
+            why = await asyncio.to_thread(error, kind, d)  # a long chess game takes seconds, and VOSA would stand still
         except ValueError:
             why = "the JSON is cut off or broken; make it shorter"
         if not why:

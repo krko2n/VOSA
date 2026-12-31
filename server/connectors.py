@@ -3,6 +3,7 @@ everything that sends, posts or changes shows a question each time, in every mod
 import asyncio
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -103,7 +104,7 @@ class Connectors:
             for m in d.get("messages", []):
                 x = await self.call("google", "GET", url("gmail", f"/messages/{quote(m['id'])}"), params={"format": "metadata"})
                 h = {i["name"].lower(): i["value"] for i in x.get("payload", {}).get("headers", [])}
-                out.append({"id": m["id"], "from": h.get("from"), "subject": h.get("subject"), "date": h.get("date"), "snippet": x.get("snippet")})
+                out.append({"id": m["id"], "from": h.get("from"), "subject": h.get("subject"), "date": h.get("date"), "snippet": html.unescape(x.get("snippet") or "")})
             return out or "No mail matches."
         if do == "mail_read":
             await self.look(chat, turn, "google", "read a mail")
@@ -125,7 +126,7 @@ class Connectors:
                 end += timedelta(days=1)
             d = await self.call("google", "GET", url("gcal", "/events"), params={k: v for k, v in {"timeMin": start.isoformat(), "timeMax": end and end.isoformat(), "singleEvents": "true",
                                                                                 "orderBy": "startTime", "maxResults": 30, "q": q}.items() if v})
-            return [{"title": e.get("summary"), "start": (e.get("start") or {}).get("dateTime") or (e.get("start") or {}).get("date"), "end": (e.get("end") or {}).get("dateTime"), "place": e.get("location")} for e in d.get("items", [])] or "Nothing planned."
+            return [{"title": e.get("summary"), "start": (e.get("start") or {}).get("dateTime") or (e.get("start") or {}).get("date"), "end": (e.get("end") or {}).get("dateTime") or last_day(e), "place": e.get("location")} for e in d.get("items", [])] or "Nothing planned."
         if do == "calendar_add":
             day, start = len(a["start"].strip()) == 10, when(a["start"])  # times without a zone are those of this PC, wherever it is
             end = when(a["end"]) if a.get("end") else start if day else start + timedelta(hours=1)
@@ -213,7 +214,7 @@ class Connectors:
             return [{"repo": r["full_name"], "about": r.get("description"), "private": r["private"]} for r in await self.call("github", "GET", url("github", "/user/repos"), params={"sort": "updated", "per_page": 30})]
         if do == "issues":
             await self.look(chat, turn, "github", f"issues of {repo}")
-            return [{"number": i["number"], "title": i["title"], "by": i["user"]["login"], "text": (i.get("body") or "")[:600]} for i in await self.call("github", "GET", url("github", f"/repos/{repo}/issues"), params={"per_page": 20})]
+            return [{"number": i["number"], "title": i["title"], "by": i["user"]["login"], "text": t if len(t := i.get("body") or "") <= 600 else t[:600] + " [... cut ...]"} for i in await self.call("github", "GET", url("github", f"/repos/{repo}/issues"), params={"per_page": 20})]
         if do == "file":
             await self.look(chat, turn, "github", f"{repo} {a['path']}")
             d = await self.call("github", "GET", url("github", f"/repos/{repo}/contents/{quote(a['path'])}"))
@@ -279,6 +280,12 @@ class Connectors:
         return web.Response(text=f"{SERVICES[l['service']][0]} is connected. You can close this page and go back to VOSA.")
 
 
+def last_day(e):
+    """The last day of something that takes whole days; Google names the day after it."""
+    end = (e.get("end") or {}).get("date")
+    return end and (datetime.fromisoformat(end) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
 def when(t):
     """A time as a model writes it: without a zone it is the time of this PC, not that of London or of the maker of VOSA."""
     try:
@@ -287,9 +294,18 @@ def when(t):
         raise ValueError(f"{t} is no time. Write it like 2027-01-12T15:00:00, or 2027-01-12 for a whole day.") from None
 
 
+def of_html(t):
+    """The words of a page or mail as a person sees them: letters like &#345; and &nbsp; are written out, and what stands in lines of its own keeps them."""
+    t = re.sub(r"(?is)<!--.*?-->|<(script|style|title)\b.*?</\1\s*>", "", t)
+    t = re.sub(r"(?i)<(br|/p|/div|/tr|/li|/h\d|/table|/ul|/ol)\b[^>]*>", "\0", re.sub(r"\s+", " ", t))
+    t = html.unescape(re.sub(r"<[a-zA-Z/!?][^>]*>", "", re.sub(r"(?i)</t[dh]\s*>", " ", t)))
+    lines = [" ".join(x.split()) for x in t.split("\0")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
+
+
 def body_of(p):
     """The readable text of a mail: the plain part, else the HTML without its tags."""
-    parts, plain, html = [p], "", ""
+    parts, plain, page = [p], "", ""
     while parts:
         x = parts.pop(0)
         parts += x.get("parts") or []
@@ -299,8 +315,8 @@ def body_of(p):
             if x.get("mimeType") == "text/plain":
                 plain += t
             elif x.get("mimeType") == "text/html":
-                html += re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", "", t))
-    return (plain or " ".join(html.split()))[:8000]
+                page += of_html(t)
+    return plain if plain.strip() else page  # runner() cuts what is too long, and says so
 
 
 def install(app):
