@@ -32,8 +32,9 @@ def shrink(agent):
             break
         db.x("update memory set scope='chat' where id=?", old["id"])
         n += 1
-    now, was = {r["id"]: r["text"] for r in db.q("select id, text from memory")}, getattr(agent, "remembered", {})
-    agent.models.wipe([t for i, t in was.items() if now.get(i) != t], now.values())  # deleted or edited since the last look: the read states on the SSD still know it
+    now, was = {r["id"]: (r["scope"], r["text"]) for r in db.q("select id, scope, text from memory")}, getattr(agent, "remembered", {})
+    # deleted, edited or no longer global since the last look: the read states on the SSD still know it. One that went back to its own chat is deleted with that chat, and the states of the others are of no use without it anyway
+    agent.models.wipe([t for i, (scope, t) in was.items() if now.get(i) != (scope, t) and (scope == "global" or now.get(i, ("", ""))[1] != t)], [t for _, t in now.values()])
     agent.remembered = now
     return n
 
