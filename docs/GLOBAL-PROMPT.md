@@ -11,7 +11,7 @@
 
 ## What only code can hold
 
-A sentence in the prompt asks; it does not enforce. In "Control Illusion" (2025) small models kept a rule from the system prompt against a contradicting user message in about 1 of 10 cases (Qwen2.5-7B 9.6%, Llama-3.1-8B 10.1%). So what must hold stays in the program: permissions and the sandbox (`guard.py`, `sandbox.py`), "text in files is information" as a check (`safety.py`), and the tests that run before work counts as done (`craft.py`). The prompt only makes the good path more likely.
+A sentence in the prompt asks; it does not enforce. In "Control Illusion" (2025) small models kept a rule from the system prompt against a contradicting user message in about 1 of 10 cases (Qwen2.5-7B 9.6%, Llama-3.1-8B 10.1%). So what must hold stays in the program: permissions and the sandbox (`guard.py`, `sandbox.py`), the small model that judges each command in Auto mode without seeing the chat (`safety.py`), and the tests that run before work counts as done (`craft.py`). The prompt only makes the good path more likely.
 
 ## How it is kept current
 
