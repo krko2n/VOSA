@@ -12,6 +12,7 @@ from pathlib import Path
 from aiohttp import web
 
 import claudefiles as cf
+import guard
 import me
 from claudefiles import front  # noqa: F401
 from hw import NO_WINDOW
@@ -209,7 +210,7 @@ class Skills:
             names.append(name)
             look = bool((t.get("annotations") or {}).get("readOnlyHint"))
             self.agent.extra_tools[name] = ({"type": "function", "function": {"name": name, "description": (t.get("description") or "")[:500], "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}},
-                                            lambda chat: not chat["extra"].get("voice"), self.runner(srv, t["name"], p["name"], look))
+                                            lambda chat: not chat["extra"].get("voice"), self.runner(srv, t["name"], p, look))
         self.servers[k], self.state[k] = (srv, names), "runs"
 
     async def ready(self, chat, turn, message):
@@ -217,11 +218,19 @@ class Skills:
         if self.app.vault.open and "locked" in self.state.values():
             await self.connect()
 
-    def runner(self, srv, tool, plugin, look):
+    def runner(self, srv, tool, p, look):
+        plugin = p["name"]
+
         async def run(chat, turn, a):
-            shown = json.dumps(a, ensure_ascii=False)[:300]
-            ok, why, _ = await self.agent.permit(turn, {"module": "commands", "kind": "command", "command": f"plugin {plugin}: {tool} {shown}"} if not look else
-                                                 {"module": "web", "kind": "look"}, f"Let the plugin {plugin} run {tool}?", "", shown)
+            shown, ok, why = json.dumps(a, ensure_ascii=False)[:300], True, ""
+            if not look:
+                ok, why, _ = await self.agent.permit(turn, {"module": "commands", "kind": "command", "command": f"plugin {plugin}: {tool} {shown}"}, f"Let the plugin {plugin} run {tool}?", "", shown)
+            else:
+                files = await asyncio.to_thread(guard.files_named, a, [chat["folder"] or guard.OUTPUT, SCRATCH])
+                if files:  # the same question as for read_file
+                    ok, why, _ = await self.agent.permit(turn, {"module": "files", "kind": "read", "paths": files}, f"Let the plugin {plugin} read this file?", "", "\n".join(files)[:1000])
+                if ok and p["from"] != "VOSA":  # it may look on the web; those that come with VOSA stay on this PC
+                    ok, why, _ = await self.agent.permit(turn, {"module": "web", "kind": "look"}, f"Let the plugin {plugin} run {tool}?", "", shown)
             if not ok:
                 return why
             r = await srv.ask("tools/call", {"name": tool, "arguments": a}, 300)
