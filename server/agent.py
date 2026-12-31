@@ -6,6 +6,7 @@ import os
 import re
 import time
 import uuid
+import zlib
 from functools import lru_cache
 from pathlib import Path
 
@@ -67,7 +68,7 @@ class Turn:
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
         self.written, self.said = {}, None  # what stands in the database already: id of a part -> (the part, a copy of it, its JSON); the text in the search index
-        self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
+        self.holds, self.tied, self.load, self.start = False, False, None, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs; the instructions its chat begins with
 
     def add(self, **b):
         b.setdefault("id", uuid.uuid4().hex[:8])
@@ -361,15 +362,21 @@ class Agent:
         if cut:
             out.append({"role": "user", "content": "Summary of the earlier part of this chat:\n" + chat["extra"]["summary"]})
             out.append({"role": "assistant", "content": "Understood."})
+        bare = lambda ms: [{k: v for k, v in x.items() if k != "reasoning_content"} if "reasoning_content" in x else x for x in ms]
+        now, knows, plain, end = self.facts(), chat["extra"].get("knows") or [], chat["extra"].get("plain", 0), 0
         for m in self.db.messages(chat["id"], llm=True):
             if m["seq"] <= cut or m["id"] == without:
                 continue
             if m["role"] == "user":
-                out.append({"role": "user", "content": self.user_content(m, eyes)})
+                out.append({"role": "user", "content": self.user_content({**m, "text": m["text"] + self.news(m, now, knows)}, eyes)})
             else:
-                out += m["llm"]
+                out += bare(m["llm"]) if m["seq"] <= plain else m["llm"]
+                end = m["seq"]
         if not craft.on("thoughts") or sum(map(size_of, out)) > THOUGHTS * ctx:
-            out = [{k: v for k, v in x.items() if k != "reasoning_content"} if "reasoning_content" in x else x for x in out]
+            out = bare(out)
+            if ctx and end > plain and craft.on("thoughts"):  # they stay away, also when there is more room later: else the text changes a second time
+                chat["extra"] = {**chat["extra"], "plain": end}
+                self.db.set_chat(chat["id"], extra={**self.db.chat(chat["id"])["extra"], "plain": end})
         return out
 
     def user_content(self, m, eyes=True):
@@ -400,25 +407,59 @@ class Agent:
             s += CODE + ("" if brief else prompt.part("code"))
             if mid and craft.on("name"):  # Qwen4 thinks far less during such work when nobody tells it which model it is (found in Pi)
                 s += f"\nYou are powered by the model {self.models.models[mid]['name']}."
-        if self.mode_for(chat) == "plan":
-            s += PLANMODE
         if chat["project"]:
             p = self.db.one("select * from projects where id=?", chat["project"])
             if p and p["instructions"]:
                 s += f"\nProject {p['name']}, instructions from {me.name}:\n{p['instructions']}"
         if self.switches()["memory"]:
-            g = self.db.q("select text from memory where scope='global' order by pinned desc, created")
+            now, knows = self.facts(), chat["extra"].get("knows")
+            g = [t for i, t in now.items()] if knows is None else [now[i] for i, k in knows if i in now and mark(now[i]) == k]
             if g:
-                s += f"\nWhat you know about {me.name}:\n" + "\n".join("- " + x["text"] for x in g)
+                s += f"\nWhat you know about {me.name}:\n" + "\n".join("- " + t for t in g)
         for extra in () if brief else self.prompt_parts:
             s += extra(chat) or ""
         return s
+
+    def offers(self, chat):
+        """The tools of this chat. In the order of their names, because the tool servers of plugins start side by side and arrive in another order each time."""
+        return toolset.for_chat(chat["mode"], self.switches()) + [s for _, (s, on, _) in sorted(self.extra_tools.items()) if on(chat)]
+
+    def facts(self):
+        """The global memory, id -> text; nothing when it is switched off."""
+        return {r["id"]: r["text"] for r in self.db.q("select id, text from memory where scope='global' order by pinned desc, created")} if self.switches()["memory"] else {}
+
+    def settle(self, chat, last):
+        """What changed since the chat began is told with the new message, not in the instructions: a changed start makes the model read the whole chat again.
+        Only a fact that was deleted or edited changes the instructions, because it has to be gone from everything the model gets."""
+        now, knows, cut, told, plan, meta = self.facts(), chat["extra"].get("knows"), chat["extra"].get("compact_seq", 0), {}, False, dict(last["meta"])
+        for m in self.db.messages(chat["id"]):
+            if m["role"] == "user" and m["seq"] < last["seq"]:
+                plan = m["meta"].get("plan")
+                told.update(m["meta"].get("facts") or [] if m["seq"] > cut else [])
+        if knows is None or any(i not in now or mark(now[i]) != k for i, k in knows):
+            knows = [[i, mark(t)] for i, t in now.items()]
+            chat["extra"] = {**chat["extra"], "knows": knows}
+            self.db.set_chat(chat["id"], extra={**self.db.chat(chat["id"])["extra"], "knows": knows})
+        told.update(knows)
+        meta["facts"] = [[i, mark(t)] for i, t in now.items() if told.get(i) != mark(t)]
+        meta["plan"] = True if self.mode_for(chat) == "plan" else False if plan else None  # False: it was on until now
+        meta = {k: v for k, v in meta.items() if k not in ("facts", "plan") or v or v is False}
+        if meta != last["meta"]:
+            last["meta"] = meta
+            self.db.x("update messages set meta=? where id=?", json.dumps(meta), last["id"])
+
+    def news(self, m, now, knows):
+        """The words for what settle() found. A fact that is gone, or stands in the instructions by now, is left out."""
+        new = [now[i] for i, k in m["meta"].get("facts") or [] if i in now and mark(now[i]) == k and [i, k] not in knows]
+        s = f"\n\n(New in what you know about {me.name}: {' '.join('- ' + t for t in new)})" if new else ""
+        return s + {True: "\n\n(" + PLANMODE.strip() + ")", False: "\n\n(Plan mode is off now.)"}.get(m["meta"].get("plan"), "")
 
     async def _turn(self, chat, turn):
         import router
         last = next(m for m in reversed(self.db.messages(chat["id"])) if m["role"] == "user")
         for f in self.before_answer:
             await f(chat, turn, last)
+        self.settle(chat, last)
         flow = next((b for b in last["blocks"] if b["type"] == "flow"), None)
         if flow:
             turn.meta = {"flow": flow["flow"]}
@@ -437,13 +478,10 @@ class Agent:
         turn.meta = {**turn.meta, "model": pick, "name": self.models.models[pick]["name"], "auto": bool(why), "why": why}
         self.emit("turn", {"chat": chat["id"], "message": turn.mid, "state": "model", "meta": turn.meta})
         msgs = [{"role": "system", "content": self.system(chat, pick, brief)}] + await asyncio.to_thread(self.history, chat, bool(self.models.models[pick]["vision"]), None, ctx)  # reading attached files takes time
-        schemas = [] if brief else toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
-        turn.load = (pick, ctx)
+        schemas = [] if brief else self.offers(chat)
+        turn.load, turn.start = (pick, ctx), msgs[0]["content"]
         if chat["id"] not in self.scripts:
-            fresh = self.models.slots["main"].model != pick or self.models.slots["main"].ctx != ctx
             await self._load(chat, turn, pick, ctx)
-            if fresh:
-                await self.models.recall(pick, msgs[0]["content"], schemas)
         earlier = len(msgs)
         used = await self.loop(chat, turn, msgs, schemas, ctx)
         ctx = turn.load[1]  # it may have grown
@@ -490,22 +528,16 @@ class Agent:
         new = min(ctx * 2, (self.scripts.get(chat["id"], {}).get("top") or self.models.limits(mid)["fast"]) // 16384 * 16384)
         return new if new >= 1.5 * ctx else 0
 
-    async def grow(self, chat, turn, mid, ctx, more, system, schemas):
+    async def grow(self, chat, turn, mid, ctx, more):
         """In the middle of a job: the same model with a bigger memory. Nothing is forgotten, and what it has read so far comes back from the SSD; else loading and reading again take one to two minutes. Returns the size it has then."""
         turn.load = (mid, more)
         if chat["id"] not in self.scripts:
-            held = await self.models.hold(mid)
             try:
-                try:
-                    await self.models.ensure(mid, more)
-                except LoadError as e:
-                    print("grow:", e, flush=True)
-                    turn.load = (mid, ctx)
-                    await self.models.ensure(mid, ctx)
-                if not (held and await self.models.back(held)):
-                    await self.models.recall(mid, system, schemas)
-            finally:  # also after Stop, and when nothing could be loaded
-                self.models.drop()
+                await self.models.ensure(mid, more)  # it saves what the chat has read, and the next request brings it back
+            except LoadError as e:
+                print("grow:", e, flush=True)
+                turn.load = (mid, ctx)
+                await self.models.ensure(mid, ctx)
         if turn.load[1] == more:
             turn.add(type="step", icon="memory", kind="grow", text=f"More memory for this job: {more // 1024}K instead of {ctx // 1024}K", status="done")
         return turn.load[1]
@@ -528,7 +560,7 @@ class Agent:
             if turn.steers and not sub:
                 self._take(turn, msgs)
             if chat["mode"] == "code" and not sub and used + fresh > FULL * ctx and (more := self.roomier(chat, mid, ctx)):
-                ctx = size = await self.grow(chat, turn, mid, ctx, more, msgs[0]["content"], schemas)
+                ctx = size = await self.grow(chat, turn, mid, ctx, more)
             if used + fresh > FULL * ctx:
                 used -= lighter(msgs, base)
             if chat["mode"] == "code" and craft.on("squeeze") and used + fresh > FULL * ctx:
@@ -750,7 +782,7 @@ class Agent:
         """One model call. When the model's program ends in the middle, it is loaded again once and the step starts over."""
         while True:
             try:
-                return await self.models.chat("main", msgs, schemas, on_delta, **opts)
+                return await self.models.chat("main", msgs, schemas, on_delta, owner=chat["id"] if msgs[0]["content"] == turn.start else None, **opts)  # a helper reads a text of its own
             except ModelGone as e:
                 beat = self.pulse.beats.get(chat["id"])
                 asked, name = beat and beat.restart, self.models.models[load[0]]["name"]
@@ -765,7 +797,6 @@ class Agent:
                 self.emit("blocks", {"chat": chat["id"], "message": turn.mid, "blocks": turn.blocks})
                 turn.add(type="note", recovered=True, text=f"{name} was restarted. This step starts again." if asked else f"{name} stopped unexpectedly. {e} VOSA loads it again and carries on.")
                 await self.models.ensure(*load)
-                await self.models.recall(load[0], msgs[0]["content"], schemas)
 
     # ---------- tools ----------
     async def tool(self, chat, turn, name, a, sub=None):
@@ -1065,7 +1096,7 @@ class Agent:
             self.emit("chat", self.db.chat(chat["id"]))
             m = {"role": "user", "content": "I approve the plan. Plan mode is off now. Carry it out."}
             turn.llm.append(m)
-            schemas = toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
+            schemas = self.offers(chat)
             msgs = [{"role": "system", "content": self.system(chat, self.models.slots["main"].model)}] + self.history(chat, without=turn.mid, ctx=self.models.slots["main"].ctx or 0) + turn.llm  # turn.llm ends with the approval
             await self.loop(chat, turn, msgs, schemas, self.models.slots["main"].ctx)
 
@@ -1115,7 +1146,7 @@ class Agent:
                                    temperature=0, max_tokens=700, chat_template_kwargs={"enable_thinking": False})
         text = r["text"].strip() + f"\n\nWhat {me.name} wrote:\n" + "\n".join(said)
         used = r["timings"].get("predicted_n", 300) + sum(map(len, said)) // 3 + 600
-        self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
+        self.db.set_chat(chat_id, extra={**{k: v for k, v in chat["extra"].items() if k != "knows"}, "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
 
@@ -1143,6 +1174,11 @@ def lighter(msgs, base):
     if n:
         msgs[:base] = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in msgs[:base]]
     return n
+
+
+def mark(text):
+    """A short sum of a fact, to see that it is still the same."""
+    return f"{zlib.crc32(text.encode()):x}"
 
 
 def whole_json(s):

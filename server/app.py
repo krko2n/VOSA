@@ -29,7 +29,6 @@ from db import DB
 from models import LoadError, Manager
 from paths import DATA, OUTPUT, ROOT, UI
 from sandbox import Sandbox, label_low
-import tools as toolset
 
 PORT = int(os.environ.get("VOSA_PORT") or 11700)
 TOKEN = os.environ.pop("VOSA_TOKEN", "") or secrets.token_urlsafe(32)
@@ -161,6 +160,8 @@ class App:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
         self.sure = self.models.sure = asyncio.create_task(self.recheck())
+        self.models.sweep({c["id"] for c in self.db.q("select id from chats")})
+        mem.shrink(self.agent)
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
 
@@ -183,7 +184,7 @@ class App:
             async with self.agent.gpu:
                 try:
                     await self.models.ensure(mid, self.agent.default_ctx(mid))
-                    tools = toolset.for_chat("chat", self.agent.switches()) + [s for s, on, _ in self.agent.extra_tools.values() if on(DRAFT)]
+                    tools = self.agent.offers(DRAFT)
                     if not await self.models.recall(mid, self.agent.system(DRAFT), tools):  # else the instructions are read now, not at the first question
                         await self.models.keep(mid, self.agent.system(DRAFT), tools)
                     # a few words of practice bring the often used parts of the model from the SSD into memory
@@ -378,7 +379,7 @@ class App:
     async def get_test_prompt(self, req):
         c = self.db.chat(req.query["chat"])
         return _json({"system": self.agent.system(c), "history": self.agent.history(c),
-                      "tools": toolset.for_chat(c["mode"], self.agent.switches()) + [t for t, on, _ in self.agent.extra_tools.values() if on(c)]})
+                      "tools": self.agent.offers(c)})
 
     async def post_stop(self, req):
         await self.agent.stop((await req.json())["chat"])
@@ -556,6 +557,7 @@ class App:
         cid = (await req.json())["id"]
         await self.agent.stop(cid)
         self.db.delete_chat(cid)
+        self.models.forget(cid)
         self.emit("chat_gone", {"id": cid})
         return _json({})
 

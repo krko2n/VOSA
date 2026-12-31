@@ -17,7 +17,7 @@ def save(agent, chat, turn, text, scope):
         return "Already saved."
     mid = uuid.uuid4().hex[:10]
     db.x("insert into memory values(?,?,?,?,0,?)", mid, scope, chat["id"], text, time.time())
-    moved = shrink(agent) if scope == "global" else 0
+    moved = shrink(agent)
     if turn:
         turn.add(type="saved", text=text, scope=scope, memory=mid)
     return "Saved." + (f" The global memory was full, so {moved} older facts moved to their chats." if moved else "")
@@ -32,6 +32,10 @@ def shrink(agent):
             break
         db.x("update memory set scope='chat' where id=?", old["id"])
         n += 1
+    now, was = {r["id"]: r["text"] for r in db.q("select id, text from memory")}, getattr(agent, "remembered", {})
+    if gone := [t for i, t in was.items() if now.get(i) != t]:  # deleted or edited since the last look: the read states on the SSD still know it
+        agent.models.wipe(gone)
+    agent.remembered = now
     return n
 
 

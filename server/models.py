@@ -2,6 +2,8 @@
 import asyncio
 import contextlib
 import ctypes
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -17,13 +19,23 @@ import hw as hwmod
 import letters
 from lowrun import (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                     JobObjectExtendedLimitInformation, kernel32)
-from paths import CACHE, LOGS, MODELS_LLM
+from paths import CACHE, DATA, LOGS, MODELS_LLM
 
 SAVED = CACHE / "slots"
-HELD = SAVED / f"held-{os.getpid()}.bin"  # with its own number, so that a second VOSA does not touch the file of the first
 SAVED.mkdir(parents=True, exist_ok=True)
+MINE = hashlib.sha256(str(DATA).encode() if os.environ.get("VOSA_DATA") else b"").hexdigest()[:6]  # a second VOSA with other chats uses the same folder
+PART = SAVED / f"part-{os.getpid()}.bin"  # a state while it is written
+STATES = 8 * 2**30  # bytes that the read states of chats may take on the SSD, all together
+SPARE = 5 * 2**30  # bytes that stay free beside them
+REST = float(os.environ.get("VOSA_REST") or 180)  # seconds without the model until the chat it read last is saved
 
 PORTS = {k: p + 100 * int(os.environ.get("VOSA_TEST_SLOT") or 0) for k, p in {"main": 11710, "second": 11711, "checker": 11712}.items()}
+
+
+def _flush(f):
+    """Out of the memory of Windows: a portable SSD that is pulled out too early would leave a file of the right size with holes, and the engine does not notice them."""
+    with open(f, "r+b") as h:
+        os.fsync(h.fileno())
 
 
 def kill_job():
@@ -78,6 +90,12 @@ class Slot:
         self.proc = self.model = self.ctx = None
         self.state, self.speed, self.used_ctx, self.loaded_at = "empty", 0.0, 0, 0
         self.lock = asyncio.Lock()
+        self.pace, self.kind, self.busy = 0, "", 0  # tokens it reads in a second; model, program and options, as a short sum; requests that run
+        self.clean()
+
+    def clean(self):
+        """A new engine has read nothing yet."""
+        self.seen, self.last, self.holds, self.warm = set(), None, None, False  # chats it has read; (chat, request, tokens) read last; the chat whose text stands in the slot now; it knows some instructions
 
     @property
     def url(self):
@@ -89,15 +107,12 @@ class Manager:
     beside = False  # Jarvis is on: every model leaves room for the hearing
 
     def __init__(self, hw, emit=lambda *a: None):
-        import psutil
         self.hw, self.emit = hw, emit
         self.models = catalog.load()
-        self.held = None  # the file with the read state, while a model is loaded again with more memory
-        for old in SAVED.glob("held-*.bin"):  # left behind when VOSA was ended while it held one
-            n = old.stem[5:]
-            if not n.isdigit() or int(n) == os.getpid() or not psutil.pid_exists(int(n)):
-                with contextlib.suppress(OSError):
-                    old.unlink()
+        self.gone, self.resting, self.writing = set(), None, False  # chats that were deleted; the wait before a chat is saved; a state is on its way to the SSD
+        self.saved, self.sizes = {}, {}  # file -> tokens in it; model -> bytes a token took in its last saved state
+        self.unsaid = set()  # texts of deleted facts: a request that holds one is not saved
+        self.sweep()
         self.slots = {n: Slot(n) for n in PORTS}
         self.history = []  # (time, event, slot, model): the tests read the order of swaps from here
         self.http, self.freed = None, 0.0
@@ -166,12 +181,23 @@ class Manager:
             a += ["-ngl", "0", "-t", str(max(2, self.hw["cores"] // 2 if low else self.hw["cores"] - 1))]
         return a
 
+    def _kind(self, m, args):
+        """Model, program and options as a short sum: a saved state fits only the same ones. The size of the memory may differ, and the drive letter."""
+        out = [m["file"]]
+        for a in (args[0], *(MODELS_LLM / m[k] for k in ("file", "vision", "extra") if m[k])):
+            try:
+                st = os.stat(a)
+                out += [st.st_size, int(st.st_mtime)]
+            except OSError:
+                out.append(0)
+        i = args.index("-c")
+        out += [a.replace(str(MODELS_LLM), "") for a in args[args.index("-np"):i] + args[i + 2:] if a != str(SAVED)]
+        return hashlib.sha256(json.dumps(out).encode()).hexdigest()[:10]
+
     # ---------- the read instructions, kept on the SSD ----------
     def _kept(self, mid, system, tools):
-        import hashlib
-        import json
         m = self.models[mid]
-        k = json.dumps([m["file"], m["size"], self.hw["build"], self.hw["vram_mb"], system, tools])
+        k = json.dumps([m["file"], self.slots["main"].kind, system, tools])
         return "start-" + hashlib.sha256(k.encode()).hexdigest()[:20] + ".bin"
 
     async def recall(self, mid, system, tools):
@@ -186,6 +212,7 @@ class Manager:
                 f.unlink(missing_ok=True)
                 return False
         os.utime(f)
+        self.slots["main"].warm = True
         return True
 
     async def keep(self, mid, system, tools):
@@ -201,46 +228,151 @@ class Manager:
             old.unlink(missing_ok=True)
         return ok
 
-    async def hold(self, mid):
-        """Before the same model is loaded again with more memory: all it has read so far goes to the SSD. Returns the file, or None when it is not worth it or does not fit."""
+    # ---------- what a chat has read, kept on the SSD while the engine is away ----------
+    # A chat of 60,000 tokens takes minutes to read. The engine forgets it when it ends: for a picture, another model, more memory, or because VOSA was closed.
+    def _state(self, chat, head):
+        """The file for this chat, this start of its text and exactly this engine."""
         s = self.slots["main"]
-        if s.model != mid or s.state != "ready" or s.used_ctx < 4000:
-            return None
-        f = HELD
+        return SAVED / f"chat-{MINE}-{chat}-{s.kind}-{hashlib.sha256(json.dumps(head).encode()).hexdigest()[:12]}.bin"
+
+    def forget(self, chat):
+        """A deleted chat: nothing of it stays on the SSD."""
+        self.gone.add(chat)
+        for s in self.slots.values():
+            s.seen.discard(chat)
+            if s.last and s.last[0] == chat:
+                s.last = None
+        self.sweep()
+
+    def wipe(self, texts):
+        """Facts were deleted or changed, and the saved states still know them."""
+        self.unsaid |= {json.dumps(t)[1:-1] for t in texts}
+        for f in [*SAVED.glob(f"chat-{MINE}-*.bin"), *SAVED.glob("start-*.bin")]:
+            self._drop(f)
+
+    def _drop(self, f):
         try:
-            need = s.used_ctx * max(self.models[mid]["kv_bytes_per_token"], 1) * 1.2 + 2 * 2**30  # with room to spare for what hybrid models keep beside it
-            if shutil.disk_usage(SAVED).free < need:
-                return None
+            f.unlink(missing_ok=True)
+        except OSError:  # Windows keeps a file that the engine has open: then it goes the next time, and is of no use until then
+            with contextlib.suppress(OSError):
+                os.truncate(f, 0)
+
+    def sweep(self, chats=None):
+        """Remove what nobody needs: states of deleted chats (chats: all that exist), the oldest ones above the limit, and pieces of a VOSA that ended while it wrote."""
+        import psutil
+        for f in [*SAVED.glob("part-*.bin"), *SAVED.glob("held*.bin")]:
+            n = f.stem.partition("-")[2]
+            if not (f == PART and self.writing) and (f == PART or not n.isdigit() or not psutil.pid_exists(int(n))):
+                self._drop(f)
+        rows = []
+        for f in SAVED.glob("chat-*.bin"):
+            with contextlib.suppress(OSError):
+                tag, chat, st = *f.name.split("-")[1:3], f.stat()
+                if tag == MINE and (chat in self.gone or chats is not None and chat not in chats) or not st.st_size or time.time() - st.st_mtime > 14 * 86400:
+                    self._drop(f)
+                else:
+                    rows.append((st.st_mtime, st.st_size, f))
+        room = STATES
+        for _, size, f in sorted(rows, reverse=True):
+            room -= size
+            if room < 0:
+                self._drop(f)
+
+    async def _slot(self, do, f, seconds=120):
+        """Save or restore what stands in the slot. Returns the engine's numbers, or None."""
+        try:
             http = await self.session()
-            async with http.post(s.url + "/slots/0?action=save", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=120)) as r:
+            async with http.post(self.slots["main"].url + f"/slots/0?action={do}", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=seconds)) as r:
                 if r.status == 200:
-                    self.held = f
-                    return f
-                print("hold:", (await r.text())[:300], file=sys.stderr, flush=True)
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            print("hold:", type(e).__name__, e, file=sys.stderr, flush=True)
-        finally:
-            if not self.held:  # also after Stop
-                self.drop()
+                    return await r.json()
+                print(do, f.name, (await r.text())[:300], file=sys.stderr, flush=True)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+            print(do, f.name, type(e).__name__, e, file=sys.stderr, flush=True)
         return None
 
-    def drop(self):
-        """The held file has several GB and is of no use after the moment it was made for. While the engine still has it open Windows keeps it: then it goes when the engine ends."""
-        self.held = None
-        with contextlib.suppress(OSError):
-            HELD.unlink()
+    async def _front(self, s):
+        """Another request stands in the slot (a title, a safety check): the chat comes back from the RAM of the engine. False when the engine would have to read it."""
+        chat, body, _ = s.last
+        http = await self.session()
+        async with http.post(s.url + "/v1/chat/completions", json={**body, "max_tokens": 1}, timeout=aiohttp.ClientTimeout(total=60)) as r:
+            async for raw in r.content:
+                if b'"prompt_progress"' in raw:
+                    p = json.loads(raw.decode("utf8", "replace").strip()[5:])["prompt_progress"]
+                    if p["total"] - p.get("cache", 0) > 4000:
+                        return False  # leaving here ends the request
+            if r.status == 200:
+                s.holds = chat
+        return r.status == 200
 
-    async def back(self, f):
-        """Give the freshly loaded model what it had read before."""
+    async def store(self, least=0):
+        """Save what the chat that used the main model last has read, when reading it again takes longer than writing and loading it (and at least so many seconds). Nothing that goes wrong here may stop anybody."""
+        s = self.slots["main"]
+        if not s.last or s.busy or s.state != "ready" or s.proc is None or s.proc.poll() is not None or self.writing:
+            return
+        chat, body, used = s.last
+        secret = lambda: chat in self.gone or self.unsaid and any(t in said for t in self.unsaid)
+        said = json.dumps(body["messages"]) if self.unsaid else ""
+        size = used * (self.sizes.get(s.model) or self.models[s.model]["kv_bytes_per_token"] * 1.2)
+        f = self._state(chat, [body["messages"][0], body.get("tools")])
+        have = self.saved.get(f.name, 0) if f.exists() else 0
+        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or size > STATES or secret() or shutil.disk_usage(SAVED).free < size + SPARE:
+            return
+        self.writing = True
         try:
-            http = await self.session()
-            async with http.post(self.slots["main"].url + "/slots/0?action=restore", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=120)) as r:
-                if r.status != 200:
-                    print("back:", (await r.text())[:300], file=sys.stderr, flush=True)
-                return r.status == 200
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            print("back:", type(e).__name__, e, file=sys.stderr, flush=True)
-            return False
+            if s.holds != chat and not await self._front(s):
+                return
+            r = await self._slot("save", PART)
+            said = said or json.dumps(body["messages"])
+            if r and not secret():  # the chat may be deleted meanwhile, or a fact in it
+                for old in SAVED.glob("-".join(f.name.split("-")[:4]) + "-*.bin"):
+                    if old != f:
+                        self._drop(old)  # its start is another one now
+                await asyncio.to_thread(_flush, PART)
+                if secret():
+                    return
+                os.replace(PART, f)
+                self.saved[f.name] = r.get("n_saved") or used
+                self.sizes[s.model] = f.stat().st_size / max(self.saved[f.name], 1)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, KeyError) as e:
+            print("store:", type(e).__name__, e, file=sys.stderr, flush=True)
+        finally:
+            self.writing = False
+            self.sweep()
+
+    async def _wake(self, s, chat, head):
+        """Before a chat's first request to a new engine: what it had read before comes from the SSD, else at least the instructions. Returns the file that was used."""
+        f = self._state(chat, head)
+        if f.exists():
+            if s.holds:  # restoring writes over what stands in the slot; another request moves it to the RAM of the engine first
+                http = await self.session()
+                async with http.post(s.url + "/v1/chat/completions", json={"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}, timeout=aiohttp.ClientTimeout(total=60)) as r:
+                    await r.read()
+            s.holds = None
+            r = await self._slot("restore", f)
+            if r:
+                self.saved[f.name] = r.get("n_restored") or 0
+                s.warm = True
+                with contextlib.suppress(OSError):
+                    os.utime(f)
+                return f
+            self._drop(f)
+            s.warm = False
+        if not s.warm:
+            await self.recall(s.model, head[0]["content"], head[1])
+        return None
+
+    async def _rest(self):
+        """VOSA is closed without a warning, so a long chat is saved when the model has nothing to do for a while. Only when that spares the next start a real wait, because each time some GB are written."""
+        await asyncio.sleep(REST)
+        s = self.slots["main"]
+        async with s.lock:
+            await self.store(least=20)
+
+    def _stir(self, quiet=False):
+        """The wait for a quiet moment starts again, or ends."""
+        if self.resting and not self.writing:
+            self.resting.cancel()
+        self.resting = asyncio.create_task(self._rest()) if quiet else None
 
     async def ensure(self, mid, ctx, slot="main", gpu=True, tight=False, low=False):
         """Make sure this model is loaded with at least this context; returns its address."""
@@ -251,19 +383,19 @@ class Manager:
         s = self.slots[slot]
         async with s.lock:
             if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:
-                if slot == "main" and not self.held:
-                    self.drop()  # Stop came while it was written
                 return s.url
             await self._stop(s)
             m = self.models[mid]
             s.model, s.ctx, s.state, s.speed = mid, ctx, "loading", 0.0  # the speed of the model before says nothing about this one
             self.note("loading", slot, mid)
             self.beat(slot, "loading", model=mid)
+            args = self._args(s, m, ctx, gpu, tight, low)
+            s.kind = self._kind(m, args)
             before = await self.settled() if gpu and self.hw["build"] != "cpu" else 0
             log = open(LOGS / "app" / f"llama-{slot}.log", "w", encoding="utf8", errors="replace")
             env = hwmod.build_env(self.hw["build"] if gpu else "cpu")
             t0 = time.time()
-            s.proc = subprocess.Popen(self._args(s, m, ctx, gpu, tight, low), stdout=log, stderr=subprocess.STDOUT, env=env,
+            s.proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env,
                                       stdin=subprocess.DEVNULL, creationflags=hwmod.NO_WINDOW | (0x4000 if low else 0))  # below normal priority
             adopt(s.proc)
             log.close()
@@ -339,13 +471,14 @@ class Manager:
 
     async def _stop(self, s):
         if s.proc:
+            if s.name == "main":
+                await self.store()
+            s.clean()
             mid = s.model
             if s.proc.poll() is None:
                 s.proc.kill()
                 await asyncio.to_thread(s.proc.wait)
             s.proc = s.model = None
-            if s.name == "main" and not self.held:
-                self.drop()
             self.freed = time.time()
             s.state, s.used_ctx = "empty", 0
             self.note("unloaded", s.name, mid)
@@ -356,6 +489,7 @@ class Manager:
             await self._stop(s)
 
     async def close(self):
+        self._stir()
         for n in self.slots:
             await self.unload(n)
         if self.http:
@@ -371,11 +505,11 @@ class Manager:
                 pass
         return out
 
-    async def chat(self, slot, messages, tools=None, on_delta=None, level=None, prose=False, **opts):
-        """One streamed completion. Returns text, thinking, tool calls and timings. prose: an ordinary conversation, not work on code."""
+    async def chat(self, slot, messages, tools=None, on_delta=None, level=None, prose=False, owner=None, **opts):
+        """One streamed completion. Returns text, thinking, tool calls and timings. prose: an ordinary conversation, not work on code. owner: the chat whose own text this is, not a question beside it."""
         s = self.slots[slot]
         m = self.models[s.model]
-        body = {"messages": messages, "stream": True, "stream_options": {"include_usage": True}, "timings_per_token": False,
+        body = {"messages": list(messages), "stream": True, "stream_options": {"include_usage": True}, "timings_per_token": False,
                 "cache_prompt": True, "return_progress": True, **m["sampling"], **(await self.prose(m, messages, opts) if prose else {}), **{k: v for k, v in opts.items() if v is not None}}
         if tools:
             body["tools"] = tools
@@ -383,9 +517,40 @@ class Manager:
             body["chat_template_kwargs"] = {**body["chat_template_kwargs"], "reasoning_effort": effort(m["arch"], level, body["chat_template_kwargs"]["enable_thinking"], body.get("thinking_budget_tokens"))}
         if m["arch"] == "gemma4" and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
             body["thinking_budget_tokens"] = 0  # this one often thinks all the same, and a short answer is then empty (28 Dec 2026)
+        if slot != "main":
+            return await self._write(slot, body, on_delta)
+        while self.writing:  # a state goes to the SSD: this request would change what is written
+            await asyncio.sleep(0.02)
+        self._stir()
+        s.busy += 1
+        woken = None
+        try:
+            self.beat(slot, "reading")
+            if owner and owner not in s.seen:
+                woken = await self._wake(s, owner, [messages[0], body.get("tools")])
+            s.holds = owner
+            if owner:
+                s.seen.add(owner)
+                before = s.last[2] if s.last and s.last[0] == owner else self.saved.get(woken.name, 0) if woken else 0  # what it surely has, when Stop comes before the first sign
+                s.last, s.warm = (owner, body, before), True
+            return await self._write(slot, body, on_delta)
+        except ModelGone:
+            if woken:  # perhaps because of it: not a second time
+                self._drop(woken)
+            raise
+        finally:
+            s.busy -= 1
+            if s.last and not s.busy and s.proc:
+                self._stir(True)
+
+    async def _write(self, slot, body, on_delta):
+        s = self.slots[slot]
+
+        def read(n):
+            if s.last and s.last[1] is body:
+                s.last = (s.last[0], body, n)
         text, think, calls, t = [], [], {}, {}
         finish = loop = None
-        import json
         http, n, proc = await self.session(), 0, s.proc
         self.beat(slot, "reading")
         try:
@@ -404,11 +569,13 @@ class Manager:
                     raise RuntimeError(str(d["error"])[:600])
                 if d.get("prompt_progress"):
                     p = d["prompt_progress"]
+                    read(p["processed"])
                     self.beat(slot, "reading", done=p["processed"], total=p["total"], cached=p.get("cache", 0))
                 if d.get("timings"):
                     t = d["timings"]
                 if d.get("usage"):
                     s.used_ctx = d["usage"].get("total_tokens", s.used_ctx)
+                    read(s.used_ctx)
                 for c in d.get("choices", []):
                     finish = c.get("finish_reason") or finish
                     delta = c.get("delta") or {}
@@ -444,6 +611,8 @@ class Manager:
         self.beat(slot, "between")
         if t.get("predicted_per_second"):
             s.speed = t["predicted_per_second"]
+        if t.get("prompt_n", 0) >= 500 and t.get("prompt_per_second"):
+            s.pace = t["prompt_per_second"]
         self.emit("model", self.status())
         return {"text": "".join(text), "think": "".join(think), "finish": finish, "loop": loop, "timings": t, "used": s.used_ctx,
                 "calls": [calls[i] for i in sorted(calls)]}

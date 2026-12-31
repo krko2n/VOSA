@@ -239,7 +239,10 @@ class Skills:
         self.servers[k], self.state[k] = (srv, names), "runs"
 
     async def ready(self, chat, turn, message):
-        """The connectors were unlocked meanwhile: the tool servers that waited for their password can start."""
+        """The connectors were unlocked meanwhile: the tool servers that waited for their password can start. Right after the start of VOSA the others get a moment:
+        a tool that arrives after the first message makes the model read the whole chat again at the second."""
+        if (first := getattr(self.app, "plug", None)) and not first.done():
+            await asyncio.wait({first}, timeout=15)
         if self.app.vault.open and "locked" in self.state.values():
             await self.connect()
 
