@@ -513,6 +513,50 @@ async def test_jump(v):
     return "in the middle of the screen"
 
 
+async def test_opened_as_it_begins(v):
+    """A question is sent, or its answer ends, in the moment in which its chat opens in the window: it shows, and it does not stay at work for ever."""
+    p, c = v.page, (await v.post("chat", mode="chat", title="as it begins"))["id"]
+    slow = [{"name": "run_command", "arguments": {"command": "python -c \"import time; time.sleep(4)\""}}]
+
+    async def opened(then):
+        """Opens the chat, and does this after the server has answered but before the window has it."""
+        once = []
+
+        async def hold(route):
+            r = await route.fetch()
+            if not once:
+                once.append(1)
+                await then()
+            await route.fulfill(response=r)
+        await v.home()
+        await p.route("**/api/messages?*", hold)
+        try:
+            await p.evaluate("id => import('/ui/thread.js').then(m => m.openChat(id))", c)
+        finally:
+            await p.unroute("**/api/messages?*")
+
+    async def begin():
+        await v.post("test_script", chat=c, calls=slow)
+        await v.post("send", chat=c, text="Go")
+        await asyncio.sleep(0.4)
+
+    async def end():
+        for _ in range(100):
+            await asyncio.sleep(0.2)
+            if (await v.get(f"chat?id={c}"))["state"] == "done":
+                break
+        await asyncio.sleep(0.3)
+    try:
+        await v.post("chat", id=c, perm="yolo", mode="code")
+        await opened(begin)
+        check(await p.locator(".turn[data-live]").count() == 1, "the answer that began is not on the screen")
+        await opened(end)
+        check(await p.locator(".turn").count() == 1 and not await p.locator(".turn[data-live]").count(), "the answer that ended still looks at work")
+    finally:
+        await v.post("delete_chat", id=c)
+    return "shown when it began and quiet when it had ended"
+
+
 async def test_start_memory(v):
     """What the start remembers about this PC and about the model files is asked again as soon as something is different."""
     import struct

@@ -773,7 +773,11 @@ async def test_library(v):
     await p.wait_for_selector(".toast.bad")
     await p.keyboard.press("Escape")
     check(await p.locator("#x-text").count(), "Escape asks once before it throws a text away")
-    v.errors.clear()  # that refusal is the wanted result
+    for _ in range(30):  # the browser tells it a moment later
+        if v.errors:
+            break
+        await asyncio.sleep(.1)
+    v.errors[:] = [e for e in v.errors if "400" not in e]  # that refusal is the wanted result
     check(await p.input_value("#x-text") == "My long text", "the dialog stays with the text")
     await p.fill("#x-name", "brew 2")
     await p.dblclick('.dlg button:has-text("Save")')

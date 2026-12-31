@@ -19,7 +19,7 @@ PARTS = {
     "handling": "attach-kinds attach-odd back-while-compacting by-keyboard chess-edges dialogs guard-words library-page markdown mind-changed mode-midway night-sends no-browser notes-and-names odd-files pages-by-keyboard plan-midway projects-by-hand quick-hands stopped switched-off unload-while-working",
     "keeping": "as-written back-again call-cut-off closed-in-the-middle copy-of-chats damaged-chats damaged-journal damaged-settings files-stay film-cut-off folder-back killed-in-a-command left-running links-and-names many-files model-files other-letter second-thoughts unsaved-text vault-mishaps",
     "engine": "questions subagents search-model "
-              "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename",
+              "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump opened-as-it-begins start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename",
 }
 
 

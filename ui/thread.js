@@ -10,7 +10,7 @@ export const PERMS = [['auto', 'Auto', 'a safety check decides what runs; rarely
   ['yolo', 'YOLO', 'runs even dangerous commands; protected things still ask', 'bolt']];
 export const permOf = c => c?.perm || S.perm[c?.mode || S.mode];
 
-let opening = 0, asked = 0;
+let opening = 0, asked = 0; const turned = new Set();  // chats in which an answer began, got its model or ended
 /** What the person opened or picked in an answer is known to the window only: it stays when the answer comes anew from the server, for example at its end. */
 const keepOpen = (was, now) => { for (const o of was) if (o.id && ('open' in o || 'sel' in o)) { const b = now.find(x => x.id === o.id); if (b) { b.open = o.open; b.sel = o.sel; } } return now; };
 // While the list of messages is on its way, the answer goes on. What the window heard meanwhile is put on top; else a question that is asked in that moment never shows.
@@ -33,8 +33,11 @@ async function fresh(id) {
   all.no = no; return all;
 }
 export async function openChat(id, seq) {
-  const my = ++opening, was = S.chat, view = S.view, [now, msgs] = await Promise.all([get('chat', { id }), fresh(id)]);
-  if (my !== opening || S.chat !== was || S.view !== view) return;  // another chat or page was opened meanwhile
+  const my = ++opening, was = S.chat, view = S.view; let now, msgs;
+  do {  // an answer that begins or ends while the chat is on its way is not in what came: the window would never show it, or show it at work for ever
+    turned.delete(id); [now, msgs] = await Promise.all([get('chat', { id }), fresh(id)]);
+    if (my !== opening || S.chat !== was || S.view !== view) return;  // another chat or page was opened meanwhile
+  } while (turned.has(id));
   if (!now) throw new Error('This chat was deleted.');
   S.view = 'chat'; S.chat = S.chats.find(c => c.id === id) || now; S.mode = S.chat.mode = now.mode; S.msgs = known(msgs); S.chat.state = now.state;
   if (typeof S.chat.extra === 'string') S.chat.extra = JSON.parse(S.chat.extra || '{}');
@@ -147,7 +150,7 @@ const heal = guardErr(async () => {
 on('online', async () => { await heal(); if (S.chat) fire('chat-open'); });
 const ended = new Set();  // a short turn can end before its send call returns
 on('turn', async d => {
-  if (d.state === 'end') ended.add(d.message);
+  if (d.state === 'end') ended.add(d.message); turned.add(d.chat);
   if (d.chat !== S.chat?.id) return;
   if (d.state === 'start') { S.live = d.message; if (!S.msgs.some(x => x.id === d.message)) { const id = S.chat.id, all = await fresh(id); if (S.chat?.id === id) { S.msgs = known(all); fire('render'); toEnd(); } } }
   if (d.state === 'model') { hear('turn', d); const m = S.msgs.find(x => x.id === d.message); if (m) { m.meta = d.meta; redraw(m.id); } }
