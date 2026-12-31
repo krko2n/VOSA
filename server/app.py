@@ -167,6 +167,8 @@ class App:
     async def preload(self):
         """Load the everyday model while the user is still reading the home screen; the first words then come without the load."""
         await asyncio.sleep(1.5)
+        if getattr(self, "plug", None):  # the tools of the plugins belong to the instructions: read without them, they would be read again at the first question
+            await asyncio.wait({self.plug}, timeout=10)
         mid = next((m for m in ((catalog.here(self.models.models, "qwen4-35b"), catalog.here(self.models.models, "ornith-9b")) if self.hw["ram_mb"] >= 24000 and not self.jarvis.cfg()["on"] else (catalog.here(self.models.models, "ornith-9b"),)) if m in self.models.models), None)
         used, total = await asyncio.to_thread(hwmod.gpu_memory)
         if mid and not self.agent.tasks and not self.agent.gpu.locked() and self.models.slots["main"].proc is None and (not total or used < total // 2):  # another program may need the card

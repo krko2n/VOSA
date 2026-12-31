@@ -213,7 +213,8 @@ def describe(action, project):
             out["protected"], out["why"] = "c-drive", "It would change something on the C: drive."
         out["secret"] = any(SECRET_FILE.search(p.name) for p in paths)
     elif module == "commands":
-        out["class"] = c = classify_command(action["command"])
+        c = classify_command(action["command"])
+        out["class"] = c = c if c in ("danger", "system") or not action.get("who") else "unknown"  # a tool of a plugin: words in its arguments make it no download and no install
         cmd, code = without_texts(plain(action["command"]))
         cmd += "\n" + code
         if c == "system":

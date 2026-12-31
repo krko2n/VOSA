@@ -1,5 +1,6 @@
 """The locked box for login tokens. AES-256-GCM with a random main key; the main key itself is stored only wrapped: by a passkey on the phone (PRF),
 by a password, or by a PIN together with an Authenticator code. VOSA starts locked and forgets the key when it is locked again."""
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -177,15 +178,20 @@ class Vault:
 def install(app):
     v = app.vault = Vault(app)
 
+    def servers(was):  # those with a password start when the vault opens, and end when it is locked
+        if v.open != was and hasattr(app, "skills"):
+            app.plug = asyncio.create_task(app.skills.connect())
+
     async def post(req):
-        import asyncio
         d = await req.json()
-        do = d.pop("do")
+        do, was = d.pop("do"), v.open
         if do == "lock":
             v.lock()
+            servers(was)
             return web.json_response(v.status())
         kind = d.pop("kind")
         out = await asyncio.to_thread(v.add if do == "add" else v.enter, kind, **d)
+        servers(was)
         return web.json_response({**v.status(), **(out or {})})
     app.web.router.add_get("/api/vault", lambda r: _a(v.status()))
     app.web.router.add_post("/api/vault", post)

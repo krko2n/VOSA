@@ -102,7 +102,7 @@ export function render() {
     patch(win.firstChild, titlebar()); const s0 = document.getElementById('aside'); s0.className === aside.className ? patch(s0, aside) : s0.replaceWith(aside);
     if (right) { if (was) patch(was, right); else { cols.append(right); fade(right, 200); } } else was?.remove();
     if (soft && same) patch(old, main);
-    else if (same) { main.style.display = 'none'; document.body.append(main); settled().then(() => { main.style.display = ''; if (my === turnNo && old.isConnected) { const top = old.querySelector('.page')?.scrollTop; old.replaceWith(main); const p = main.querySelector('.page'); if (p && top) p.scrollTop = top; } else main.remove(); }); }
+    else if (same) { main.style.display = 'none'; document.body.append(main); settled().then(() => { main.style.display = ''; if (my === turnNo && old.isConnected) { const top = old.querySelector('.page')?.scrollTop; swap(old, main); const p = main.querySelector('.page'); if (p && top) p.scrollTop = top; } else main.remove(); }); }
     else { swap(old, main); fade(main, 180); }
   }
   shown = { view: v, chat: S.chat?.id }; size();
@@ -112,7 +112,7 @@ const bar = () => { const t = document.querySelector('.titlebar'); if (t) patch(
 on('memory_use', d => { S.mem = d; bar(); });
 on('model', d => { S.slots = d; bar(); });
 const side = () => { const o = document.getElementById('aside'); if (!o || !L.sideOpen) return; const n = sidebar(); n.id = 'aside'; patch(o, n, el => el.nodeType === 1 && el.matches('.entry') && fade(el)); };
-on('chat', c => { if (typeof c.extra === 'string') c.extra = JSON.parse(c.extra || '{}'); const i = S.chats.findIndex(x => x.id === c.id); i < 0 ? S.chats.unshift(c) : Object.assign(S.chats[i], c); if (S.chat?.id === c.id) { Object.assign(S.chat, c); fire('pickers'); } S.chats.sort((a, b) => b.updated - a.updated); side(); });
+on('chat', c => { if (typeof c.extra === 'string') c.extra = JSON.parse(c.extra || '{}'); const i = S.chats.findIndex(x => x.id === c.id), was = S.chat?.extra?.persona; i < 0 ? S.chats.unshift(c) : Object.assign(S.chats[i], c); if (S.chat?.id === c.id) { Object.assign(S.chat, c); fire(was === c.extra?.persona ? 'pickers' : 'render'); } S.chats.sort((a, b) => b.updated - a.updated); side(); });
 on('chat_gone', d => { S.chats = S.chats.filter(c => c.id !== d.id); S.chat?.id === d.id ? home() : side(); });
 on('project', async () => { S.projects = (await get('state')).projects; side(); });
 const files = guardErr(async () => { const id = S.chat?.id; if (!id) return; const [t, c] = await Promise.all([get('tree', { chat: id }), get('changes', { chat: id })]); if (S.chat?.id === id) { S.tree = t; S.changes = c; side(); fire('pickers'); fire('files'); } });
@@ -122,7 +122,7 @@ on('link', url => dialog('Open this link?', h('p.mono', { style: 'overflow-wrap:
 on('to-code', () => setMode('code')); on('mode', setMode); on('home', () => home()); on('sidebar', () => { L.sideOpen = !L.sideOpen; saveLayout(); render(); });
 on('open-chat', guardErr(id => openChat(id)));
 addEventListener('resize', () => { const c = document.querySelector('.cols'); c?.classList.add('still'); size(); requestAnimationFrame(() => c?.classList.remove('still')); }); addEventListener('online', bar); addEventListener('offline', bar);
-addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); home(); } });
+addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); if (!document.querySelector('.dlg')) home(); } });
 S.chats.forEach(c => { c.extra = typeof c.extra === 'string' ? JSON.parse(c.extra || '{}') : c.extra; });
 await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio', 'jarvis'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
 let tabbed = 0; addEventListener('keydown', e => { if (e.key === 'Tab') tabbed = Date.now(); }, true);

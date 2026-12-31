@@ -12,8 +12,8 @@ export function listen(el, type, f) { if (!el._on) el._on = {}; if (!(type in el
 
 /** Replace a part. The cursor stays in the field it was in, so that typing goes on while the screen changes. */
 export function swap(a, b) {
-  const f = a.contains(document.activeElement) && document.activeElement, at = f && f.selectionStart; a.replaceWith(b); if (!f || f === document.body) return b;
-  const n = f.id ? b.querySelector('#' + CSS.escape(f.id)) : /TEXTAREA|INPUT/.test(f.nodeName) && b.querySelector(f.nodeName); if (n) { n.focus({ preventScroll: true }); if (at != null && n.setSelectionRange) try { n.setSelectionRange(at, at); } catch { /* a number field has no cursor place */ } } return b;
+  const f = a.contains(document.activeElement) && document.activeElement, at = f && f.selectionStart, to = f && f.selectionEnd; a.replaceWith(b); if (!f || f === document.body) return b;
+  const n = f.id ? b.querySelector('#' + CSS.escape(f.id)) : /TEXTAREA|INPUT/.test(f.nodeName) && b.querySelector(f.nodeName); if (n) { n.focus({ preventScroll: true }); if (at != null && n.setSelectionRange) try { n.setSelectionRange(at, to); } catch { /* a number field has no cursor place */ } } return b;
 }
 export function patch(a, b, enter) {
   if (a === b) return a;

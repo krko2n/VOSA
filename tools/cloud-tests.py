@@ -12,7 +12,7 @@ R = Path(__file__).resolve().parent.parent
 # jarvis-orb, call (they measure speed), dictation (passes, but takes nine minutes without a card); every other test with a model needs a cleverer one than the tiny one here.
 PARTS = {
     "basics": "window panes sandbox edge-window first-start modes-auto modes-manual modes-accept modes-plan modes-yolo protected permissions history preview review parts-ui",
-    "features": "chess-page chess-variants-1 browser-guard search-down canvas skills-ui tables import worktree connectors unlock updates getmodel zz-offline",
+    "features": "chess-page chess-variants-1 browser-guard search-down canvas skills-ui tables import import-odd plugins-odd exact-tables library worktree connectors unlock updates getmodel zz-offline",
     "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room thinks-aloud bash writes-in-circles quick-settings craft "
             "grow question-waits design",
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first held-file-goes same-words-again night-stuck make-room",
