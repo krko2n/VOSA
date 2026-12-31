@@ -17,8 +17,10 @@ export async function openChat(id, seq) {
   S.live = ['working', 'needs you'].includes(now.state) ? msgs.findLast(m => m.role === 'assistant')?.id ?? null : null;  // it may be at work already
   fire('render'); fire('chat-open'); await null;  // a chat opens at its end; the jump comes after that
   const el = seq && document.querySelector(`[data-seq="${seq}"]`);
-  if (el) { el.scrollIntoView({ block: 'center' }); el.animate([{ background: '#2E2E2E' }, { background: 'transparent' }], 1600); }
+  if (el) { el.scrollIntoView({ block: 'center' }); atEnd(document.getElementById('scroll')); el.animate([{ background: '#2E2E2E' }, { background: 'transparent' }], 1600); }
 }
+/** Is the reader at the end? Then a picture that loads keeps him there. Asked right after a jump too: the scroll event comes a frame later, and a picture that is quicker pulled him back to the end. */
+const atEnd = sc => { sc._follow = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80; };
 // What did not change since the last look keeps its objects, and with them its place on the screen (see drawn).
 const known = all => { const old = new Map(S.msgs.map(m => [m.id, m])); return all.map(m => { const o = old.get(m.id); return o && JSON.stringify(o) === JSON.stringify(m) ? o : m; }); };
 const PLAIN = new Set(['text', 'think', 'step', 'plan', 'note', 'error', 'saved', 'file', 'mention']);  // drawn from their own words only
@@ -59,8 +61,8 @@ export function thread() {
   const sc = h('div.scroll', { id: 'scroll' }, col);
   if (S.jump !== false) queueMicrotask(() => { const s = document.getElementById('scroll'); if (s) s.scrollTop = s.scrollHeight; });
   // a picture or video has its height only after loading: whoever is at the end stays at the end, whoever reads further up is left alone
-  let follow = S.jump !== false; const down = () => { if (follow) sc.scrollTop = sc.scrollHeight; };
-  sc.addEventListener('scroll', () => { follow = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80; }, { passive: true });
+  sc._follow = S.jump !== false; const down = () => { if (sc._follow) sc.scrollTop = sc.scrollHeight; };
+  sc.addEventListener('scroll', () => atEnd(sc), { passive: true });
   sc.addEventListener('load', down, true); sc.addEventListener('loadedmetadata', down, true);
   return [sc, h('div.column.dock', { id: 'dock' }, h('div', { id: 'dock-asks' }, dockAsk()), line(), composer(S.mode === 'code' ? 'Tell the agent what to change next' : 'Reply'))];
 }
