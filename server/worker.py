@@ -27,8 +27,21 @@ def write(r):
     p = r["path"]
     os.makedirs(os.path.dirname(p), exist_ok=True)
     data = bytes.fromhex(r["hex"]) if "hex" in r else r["text"].encode("utf8")
-    with open(p, "wb") as f:
-        f.write(data)
+    old = None
+    if os.path.isfile(p):
+        with open(p, "rb") as f:
+            old = f.read()
+    f = open(p, "wb")
+    try:
+        with f:
+            f.write(data)
+    except OSError as e:  # mostly a full SSD: opening it had already emptied the file, and half of the new text stands in it
+        if old is None:
+            os.remove(p)
+        else:
+            with open(p, "wb") as f:
+                f.write(old)
+        raise OSError(("The disk is full." if shutil.disk_usage(os.path.dirname(p)).free < len(data) else f"It could not be written ({e}).") + " Nothing was changed.") from None
     return {"bytes": len(data)}
 
 
