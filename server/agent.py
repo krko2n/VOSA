@@ -519,6 +519,8 @@ class Agent:
             pick, why = router.pick(self, chat, last)
             pick, why = self.learn.pick(chat, last, pick, why)
             self.db.record("route", chat=chat["id"], message=turn.mid, model=pick, why=why)
+        elif pick not in self.models.models:
+            raise RuntimeError(f"The model of this chat ({pick}) is not on this SSD any more. Pick another one under the message box, then press Answer again.")
         brief = bool(why) and pick in catalog.SLOW and chat["mode"] == "chat"  # one text or one puzzle, no tools: 2,000 tokens of instructions would take it four minutes
         ctx = min(self.chat_ctx(chat, pick), 16384) if brief and not chat["ctx"] else self.chat_ctx(chat, pick)
         turn.meta = {**turn.meta, "model": pick, "name": self.models.models[pick]["name"], "auto": bool(why), "why": why}
