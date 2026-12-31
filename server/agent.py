@@ -399,6 +399,8 @@ class Agent:
                 self.ends[chat_id] = asyncio.create_task(self._end_later(chat_id, turn, state))
 
     def _end(self, chat_id, turn, state):
+        if turn.steers and (turn.stopped or state == "failed"):  # nobody has read them yet: with the next message the model does
+            self._take(turn, list(turn.llm) or [{"role": "assistant"}])
         turn.save(last=True)
         self.db.set_chat(chat_id, state=state)
         self.turns.pop(chat_id, None)
@@ -1308,7 +1310,7 @@ class Agent:
                                 f"Compact the older messages, or give the chat more room (this model can go up to {most // 1024}K on this PC).",
                                 options=opts, slot="dock", lend=True)
         if a == "enlarge":
-            self.db.set_chat(chat["id"], ctx=bigger)
+            self.db.set_chat(chat["id"], ctx=max(bigger, (self.db.chat(chat["id"]) or chat)["ctx"] or 0))  # a bigger size may have been set by hand while the question waited
         elif a == "compact":
             await self.compact(chat["id"])
         self.emit("chat", self.db.chat(chat["id"]))
