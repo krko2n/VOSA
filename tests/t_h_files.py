@@ -162,6 +162,18 @@ async def test_second_thoughts(v):
     return "Reject and going back were undone, after a restart too; a big file is asked for; typed text is named"
 
 
+async def test_as_written(v):
+    """What a command holds arrives as it was written, also two backslashes; the words of the Windows command line do what they say."""
+    d = folder("as-written")
+    cid = await scripted(v, "go", ("run_command", {"command": "cat > a.txt <<'EOF'\nC:\\\\x \\d \"q\" '\nEOF\nprintf '%s' 'a\\\\b' > b.txt; mkdir -p old/deep"}),
+                         ("run_command", {"command": "rmdir /s /q old"}), ("run_command", {"command": "set MODE=quick&& node -e \"require('fs').writeFileSync('c.txt', process.env.MODE)\""}),
+                         ("run_command", {"command": "timeout /t 1 /nobreak >nul && echo x > d.txt"}), folder=str(d))
+    got = {p.name: p.read_text("utf8") for p in d.glob("*.txt")}
+    check(got.get("a.txt") == "C:\\\\x \\d \"q\" '\n" and got.get("b.txt") == "a\\\\b", f"the texts came out as {got}")
+    check(not (d / "old").exists() and got.get("c.txt") == "quick" and "d.txt" in got, f"rmdir /s, set and timeout /t: {got}, {(await v.get(f'messages?chat={cid}'))[-1]['blocks']}")
+    return "backslashes, rmdir /s, set NAME= and timeout /t"
+
+
 async def test_killed_in_a_command(v):
     """VOSA is killed while a command runs: what it had changed is in the review and goes back. Stop also ends a command outside the sandbox."""
     d = folder("killed")

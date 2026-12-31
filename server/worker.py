@@ -112,9 +112,10 @@ class Fence:
 
 
 def command(r):
+    doubled = r["cmd"].replace("\\", "\\\\").replace('"', '\\"')  # bash halves every double backslash of its own command line: grep and sed looked for something else, files came out changed, and what ran was not what the rules had read
     args = (["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
              "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + r["cmd"]] if r.get("shell") == "powershell"
-            else [r["bash"], "-c", r["cmd"]] if r.get("shell") == "bash"
+            else f'"{r["bash"]}" -c "{doubled}"' if r.get("shell") == "bash"
             else 'cmd.exe /d /s /c "chcp 65001>nul & ' + r["cmd"] + '"')
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}  # otherwise a program that prints its progress looks silent and is stopped, and a server does not say its address
     if r.get("shell") == "bash":  # the Unix tools before the Windows ones with the same names (find, sort)
