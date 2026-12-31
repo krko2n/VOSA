@@ -10,10 +10,26 @@ export const PERMS = [['auto', 'Auto', 'a safety check decides what runs; rarely
   ['yolo', 'YOLO', 'runs even dangerous commands; protected things still ask', 'bolt']];
 export const permOf = c => c?.perm || S.perm[c?.mode || S.mode];
 
+// The list of messages comes from the database, which is up to 2 seconds behind a running answer. What the window heard meanwhile is put on top; else a question that is asked in that moment never shows.
+const heard = new Set(), hear = (kind, d) => { for (const l of heard) l.push([kind, structuredClone(d)]); };
+async function fresh(id) {
+  const late = [], made = new Set(); heard.add(late);
+  let all; try { all = await get('messages', { chat: id }); } finally { heard.delete(late); }
+  const old = S.chat?.id === id && S.live && S.msgs.find(x => x.id === S.live), now = old && all.find(x => x.id === old.id);
+  if (now && old.blocks.length >= now.blocks.length) { now.blocks = old.blocks; now.meta = { ...now.meta, ...old.meta }; }
+  for (const [kind, d] of late) {
+    const m = d.message !== now?.id && !ended.has(d.message) && all.find(x => x.id === d.message); if (!m) continue;
+    if (kind === 'turn') m.meta = d.meta;
+    else if (kind === 'blocks') m.blocks = d.blocks;
+    else if (kind === 'delta') { const b = made.has(d.id) && m.blocks.find(x => x.id === d.id); if (b) { b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; } }
+    else { const b = m.blocks.find(x => x.id === d.block.id); if (b) Object.assign(b, d.block); else { m.blocks.push(d.block); made.add(d.block.id); } }
+  }
+  return all;
+}
 export async function openChat(id, seq) {
   S.view = 'chat'; S.chat = S.chats.find(c => c.id === id) || await get('chat', { id }); S.mode = S.chat.mode;
   if (typeof S.chat.extra === 'string') S.chat.extra = JSON.parse(S.chat.extra || '{}');
-  const [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]); S.msgs = msgs; S.chat.state = now.state;
+  const [now, msgs] = await Promise.all([get('chat', { id }), fresh(id)]); S.msgs = msgs; S.chat.state = now.state;
   S.live = ['working', 'needs you'].includes(now.state) ? msgs.findLast(m => m.role === 'assistant')?.id ?? null : null;  // it may be at work already
   fire('render'); fire('chat-open');
   const el = seq && document.querySelector(`[data-seq="${seq}"]`);
@@ -88,15 +104,15 @@ function touch(m, id) {
   });
 }
 const LIGHT = new Set(['text', 'think', 'step', 'plan']);
-on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
-on('blocks', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
-on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
+on('block', d => { hear('block', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
+on('blocks', d => { hear('blocks', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
+on('delta', d => { hear('delta', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
 const ended = new Set();  // a short turn can end before its send call returns
 on('turn', async d => {
   if (d.state === 'end') ended.add(d.message);
   if (d.chat !== S.chat?.id) return;
-  if (d.state === 'start') { S.live = d.message; if (!S.msgs.some(x => x.id === d.message)) { const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = all; fire('render'); toEnd(); } } }
-  if (d.state === 'model') { const m = S.msgs.find(x => x.id === d.message); if (m) { m.meta = d.meta; redraw(m.id); } }
+  if (d.state === 'start') { S.live = d.message; if (!S.msgs.some(x => x.id === d.message)) { const id = S.chat.id, all = await fresh(id); if (S.chat?.id === id) { S.msgs = all; fire('render'); toEnd(); } } }
+  if (d.state === 'model') { hear('turn', d); const m = S.msgs.find(x => x.id === d.message); if (m) { m.meta = d.meta; redraw(m.id); } }
   if (d.state === 'end') { if (S.live === d.message) S.live = null; const id = S.chat.id, all = await get('messages', { chat: id }); if (S.chat?.id === id) { S.msgs = all; redraw(d.message); fire('chat-open'); } }
   sendButton();
 });
@@ -110,7 +126,7 @@ export const send = guardErr(async (text, files = [], flow = null, now = false, 
   }
   const r = await post('send', { chat: S.chat.id, text, files, flow, now, night });
   if (!r.message) { S.files = []; fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
-  S.live = ended.has(r.message) ? null : r.message; S.msgs = await get('messages', { chat: S.chat.id }); S.files = []; if (ended.has(r.message)) S.live = null;
+  S.live = ended.has(r.message) ? null : r.message; S.msgs = await fresh(S.chat.id); S.files = []; if (ended.has(r.message)) S.live = null;
   fire('render'); toEnd(); document.querySelector('.composer textarea')?.focus();
 });
 export const flow = (name, label, ic, more) => { S.flow = { flow: name, label, icon: ic, ...more }; fire('render'); document.querySelector('.composer textarea')?.focus(); };
