@@ -134,4 +134,4 @@ S.chats.forEach(c => { c.extra = typeof c.extra === 'string' ? JSON.parse(c.extr
 await Promise.all(['chess', 'web', 'generate', 'voice', 'extras', 'connect', 'cues', 'palette', 'night', 'learn', 'info', 'studio', 'jarvis'].map(f => import(`./${f}.js`)));  // pages and panes of the bigger features
 let tabbed = 0; addEventListener('keydown', e => { if (e.key === 'Tab') tabbed = Date.now(); }, true);
 addEventListener('focusin', e => { if (e.target.id === 'side-toggle' && Date.now() - tabbed > 400 && !e.target.matches(':active')) document.querySelector('.composer textarea')?.focus(); });  // Windows gives the first button the focus when the window comes to the front, and it stood there with a white frame
-render(); connect(); document.querySelector('.composer textarea')?.focus(); host('first');  // VOSA.exe may have a chat or page to show
+render(); connect(); document.querySelector('.composer textarea')?.focus(); host('first'); fire('unsaved');  // VOSA.exe may have a chat or page to show

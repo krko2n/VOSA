@@ -20,6 +20,7 @@ create table if not exists projects(id text primary key, name text, folder text,
 create table if not exists project_files(project text, path text, primary key(project, path));
 create table if not exists changes(id text primary key, chat text, path text, before text, after text, created real,
   status text default 'open', turn text);
+create index if not exists c_path on changes(chat, path);
 create table if not exists memory(id text primary key, scope text, chat text, text text, pinned integer default 0, created real);
 create table if not exists settings(key text primary key, value text);
 create table if not exists records(id integer primary key, t real, kind text, data text);
@@ -27,7 +28,7 @@ create table if not exists library(id text primary key, chat text, kind text, pa
 """
 # What kind of value belongs to a setting, by the beginning of its name. Anything else, for example after a change by hand, counts as not set.
 KINDS = (("jarvis.timers", list), ("jarvis.", dict), ("switches", dict), ("layout", dict), ("cues", dict), ("updates.", (str, list)), ("updates", dict), ("learn.model", dict), ("ctx_for.", dict), ("speeds", dict), ("loads.", dict),
-         ("compare", list), ("prompts", list), ("personas", list), ("rules.mine", list), ("skills.o", list), ("rewind.undo", list), ("perm.", str), ("user", str), ("voice", str), ("visual", str), ("searxng", str))
+         ("compare", list), ("drafts", list), ("prompts", list), ("personas", list), ("rules.mine", list), ("skills.o", list), ("rewind.undo", list), ("perm.", str), ("user", str), ("voice", str), ("visual", str), ("searxng", str))
 
 
 def fitting(key, value):

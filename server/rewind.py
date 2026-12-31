@@ -1,4 +1,5 @@
 """Go back to an earlier message: the files, the chat or both. Before each first change of an answer the old file is kept."""
+import asyncio
 import json
 import os
 import time
@@ -12,7 +13,8 @@ import readers
 BIG, MOST = 20_000_000, 1_000_000_000  # bytes of one file, and of one deleted folder, that are kept
 AGAIN = {"node_modules", "__pycache__", ".venv", "venv", ".next"}  # thousands of files that one command makes again
 SCHEMA = """create table if not exists snaps(id text primary key, chat text, message text, path text, before blob, kept integer, created real);
-create index if not exists s_chat on snaps(chat, message);
+drop index if exists s_chat;
+create index if not exists s_file on snaps(chat, message, path);
 create index if not exists s_path on snaps(path);
 create table if not exists undos(chat text, kind text, path text, was blob, now blob, rows text, created real);
 create table if not exists byhand(path text primary key, created real);"""
@@ -31,7 +33,7 @@ class Rewind:
         for d, dirs, files in os.walk(path) if os.path.isdir(path) else [(os.path.dirname(path), [], [os.path.basename(path)])]:
             if os.path.basename(path) in AGAIN:
                 break
-            dirs[:] = [x for x in dirs if x not in AGAIN]
+            dirs[:] = [x for x in dirs if x not in AGAIN and not os.path.isjunction(os.path.join(d, x))]
             for f in files:
                 try:
                     n = os.path.getsize(os.path.join(d, f))
@@ -47,8 +49,8 @@ class Rewind:
         """The user, or a program that is not of this chat, changed this file: going back would take that away too, so the list says it."""
         self.db.x("insert or replace into byhand values(?,?)", str(path), time.time())
 
-    def snap(self, chat, mid, path, before=None, missing=False):
-        """Keep how this file was before the answer touched it. Only the first time in an answer counts."""
+    def snap(self, chat, mid, path, before=None, missing=False, at=None):
+        """Keep how this file was before the answer touched it. Only the first time in an answer counts. at: the moment from which these bytes are, when it is not now."""
         path = str(path)
         if before is None and not missing and os.path.isdir(path):
             return self._folder(chat, mid, path)
@@ -58,7 +60,7 @@ class Rewind:
         if before is None and not missing and os.path.isfile(path):
             kept = int(os.path.getsize(path) <= BIG)
             before = Path(path).read_bytes() if kept else None
-        self._keep(chat, mid, path, before, kept)
+        self._keep(chat, mid, path, before, kept, at)
 
     def _folder(self, chat, mid, path):
         """All files of a folder that is about to be deleted. Many at once: one by one, a few thousand files took minutes."""
@@ -79,8 +81,11 @@ class Rewind:
                 for x in [x for x in dirs if x in AGAIN]:
                     dirs.remove(x)
                     add(os.path.join(d, x), None, 0)
+                dirs[:] = [x for x in dirs if not os.path.isjunction(os.path.join(d, x))]  # what a link leads to is not deleted
                 for f in files:
                     p = os.path.join(d, f)
+                    if os.path.islink(p):
+                        continue
                     n = os.path.getsize(p)
                     kept = n <= min(BIG, left)
                     add(p, Path(p).read_bytes() if kept else None, int(kept))
@@ -91,9 +96,9 @@ class Rewind:
                         size = 0
         write()
 
-    def _keep(self, chat, mid, path, before, kept):
+    def _keep(self, chat, mid, path, before, kept, at=None):
         if not self.db.one("select id from snaps where chat=? and message=? and path=?", chat, mid, path):
-            self.db.x("insert into snaps values(?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat, mid, path, before, kept, time.time())
+            self.db.x("insert into snaps values(?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat, mid, path, before, kept, at or time.time())
 
     def lost(self, chat, mid, path):
         """A command changed this file, and how it was before is not known. Going back says so instead of keeping silent."""
@@ -113,21 +118,32 @@ class Rewind:
     def back(self, chat, seq):
         """Path -> how it was before the message with this number: (bytes or None, kept)."""
         rows = self.db.q("select s.path, s.before, s.kept, s.created, m.seq from snaps s join messages m on m.id=s.message where s.chat=? and m.seq>=? order by m.seq, s.created", chat, seq)
-        out = {}
+        out, seen = {}, set()
         for r in rows:
-            out.setdefault(r["path"], (r["before"], r["kept"], r["created"]))
+            if (p := os.path.normcase(r["path"])) not in seen:  # readme.md and, after it got a new name, README.md are one file: its oldest bytes count
+                seen.add(p)
+                out[r["path"]] = r["before"], r["kept"], r["created"]
         return out
 
     async def get(self, req):
         """What going back to this message would change."""
-        chat, files = req.query["chat"], []
+        chat = req.query["chat"]
         if "seq" not in req.query:  # is there something to undo?
             r = self.db.one("select count(*) n, max(created) t from undos where chat=? and kind='back'", chat)
             return web.json_response({"files": r["n"], "at": r["t"]})
+        await self.app.agent.recovered()
+        return web.json_response({"files": await asyncio.to_thread(self.would, chat, int(req.query["seq"])), "beside": chat in self.app.agent.beside})
+
+    def would(self, chat, seq):
+        files = []
         hands = {r["path"]: r["created"] for r in self.db.q("select * from byhand")}
         last = {c["path"]: c["before"] if c["status"] == "rejected" else c["after"] for c in self.db.q("select path, before, after, status from changes where chat=? order by created", chat)}
-        for p, (before, kept, first) in self.back(chat, int(req.query["seq"])).items():
-            now = Path(p).read_bytes() if os.path.isfile(p) else None
+        for p, (before, kept, first) in self.back(chat, seq).items():
+            try:
+                now = Path(p).read_bytes() if os.path.isfile(p) else None
+            except OSError:  # another program keeps it for itself
+                files.append({"path": p, "do": "held", "hand": False})
+                continue
             if now == before and kept:
                 continue
             hand = hands.get(p, 0) > first
@@ -137,13 +153,14 @@ class Rewind:
                 except ValueError:
                     pass
             files.append({"path": p, "do": "cannot" if not kept else "remove" if before is None else "bring back" if now is None else "restore", "hand": hand})
-        return web.json_response({"files": files})
+        return files
 
     async def post(self, req):
         d = await req.json()
         chat = self.app.there(d["chat"])
         if chat["id"] in self.app.agent.tasks:
             raise ValueError("This chat is still working. Stop it first.")
+        await self.app.agent.recovered()
         if d["do"] == "undo":
             return web.json_response(await self.undo(chat, "reject" if d.get("kind") == "reject" else "back"))
         if d["do"] == "forget":
@@ -170,8 +187,14 @@ class Rewind:
     async def undo(self, chat, kind):
         """Take back the last going back, or the last Reject. A file that was changed since stays as it is."""
         done, failed, changed = [], [], []
+        end = self.db.one("select id from messages where chat=? and role='assistant' order by seq desc", chat["id"])
         for u in self.db.q("select rowid, * from undos where chat=? and kind=?", chat["id"], kind):
-            p, now = u["path"], Path(u["path"]).read_bytes() if os.path.isfile(u["path"]) else None
+            p = u["path"]
+            try:
+                now = Path(p).read_bytes() if os.path.isfile(p) else None
+            except OSError:
+                failed.append(p)
+                continue
             if now != u["was"]:
                 if now != u["now"]:
                     changed.append(p)
@@ -184,6 +207,8 @@ class Rewind:
             for c in json.loads(u["rows"]):
                 self.db.x("delete from changes where chat=? and path=? and status='open'", chat["id"], p)
                 self.db.x("insert or replace into changes values(?,?,?,?,?,?,?,?)", *(c[k] for k in ("id", "chat", "path", "before", "after", "created", "status", "turn")))
+            if kind == "back" and end and not self.db.one("select 1 from snaps where chat=? and path=? and kept=1 and before is ?", chat["id"], p, u["now"]):
+                self._keep(chat["id"], end["id"], p, u["now"], 1)  # the answer that changed it went with the chat: going back further must still undo it
             self.db.x("delete from undos where rowid=?", u["rowid"])
         if not failed:
             self.db.x("delete from undos where chat=? and kind=?", chat["id"], kind)
@@ -191,14 +216,21 @@ class Rewind:
         return {"files": done, "failed": failed, "changed": changed}
 
     async def restore(self, chat, want):
-        done, failed = [], []
-        self.db.x("delete from undos where chat=? and kind='back'", chat["id"])
+        done, failed, fresh = [], [], False
+        end = self.db.one("select id from messages where chat=? and role='assistant' order by seq desc", chat["id"])
         for p, (before, kept, _) in want.items():
-            now = Path(p).read_bytes() if os.path.isfile(p) else None
+            try:
+                now = Path(p).read_bytes() if os.path.isfile(p) else None
+            except OSError:  # another program keeps it for itself; the other files go back all the same
+                failed.append(p)
+                continue
             if not kept or now is not None and len(now) > BIG:
                 failed.append(p)
                 continue
             if now != before:
+                if not fresh:  # only now: going back once more to the same place changes nothing and must not cost the Undo
+                    fresh = True
+                    self.db.x("delete from undos where chat=? and kind='back'", chat["id"])
                 self.remember(chat["id"], "back", p, now, before)  # first: VOSA may be closed in the middle
                 r = await (self.app.sandbox.call("delete", path=p) if before is None else self.app.sandbox.call("write", path=p, hex=before.hex()))
                 if not r["ok"]:
@@ -206,6 +238,8 @@ class Rewind:
                     failed.append(p)
                     continue
                 done.append(p)
+                if end:
+                    self._keep(chat["id"], end["id"], p, now, 1)  # it was too far back: going to a later message now must bring this file again
             for c in self.db.q("select * from changes where chat=? and path=? and status='open'", chat["id"], p):  # the review follows
                 try:
                     text = readers.as_text(p) if before is not None else None

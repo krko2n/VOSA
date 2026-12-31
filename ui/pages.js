@@ -11,7 +11,7 @@ export const pages = {
     for (const f of t.files.slice(0, 400)) {
       const parts = f.split('\\'); parts.slice(0, -1).forEach((p, i) => { const k = parts.slice(0, i + 1).join('\\'); if (!seen.has(k)) { seen.add(k); out.push(h('div.d', { style: `padding-left:${14 + i * 14}px` }, p + '\\')); } });
       const full = t.folder + '\\' + f, m = t.marks[full];
-      out.push(h('button', { style: `padding-left:${14 * parts.length}px`, onclick: () => fire('open-file', full) }, parts.at(-1), m && h('em', { class: m === 'new' ? 'new' : '' }, m)));
+      out.push(h('button', { style: `padding-left:${14 * parts.length}px`, onclick: () => fire('open-file', full) }, parts.at(-1), m && h('em', { class: m === 'new' ? 'new' : '' }, m), S.drafts?.[full] && h('em', {}, 'not saved')));
     }
     return h('div.files', { id: 'tree' }, out);
   },
