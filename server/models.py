@@ -247,7 +247,7 @@ class Manager:
             try:
                 return await self._ensure(s, mid, ctx, slot, gpu, tight, low)
             except asyncio.CancelledError:  # Stop while it loads: nobody waits for this model any more
-                if s.state == "loading":
+                if s.state in ("loading", "stopping"):
                     await self._stop(s)
                     s.state, s.model = "empty", None
                     self.emit("model", self.status())
@@ -343,7 +343,7 @@ class Manager:
 
     async def _stop(self, s):
         if s.proc:
-            mid = s.model
+            mid, s.state = s.model, "stopping"  # before the wait: Stop may cut it off, and a program that is ending must not pass for ready
             if s.proc.poll() is None:
                 s.proc.kill()
                 await asyncio.to_thread(s.proc.wait)

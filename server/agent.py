@@ -1162,7 +1162,7 @@ def cut_off(blocks):
             if x.get("status") == "running":
                 x["status"] = "failed"
             if x.get("state") in ("running", "now", "waiting", "loading", "writing"):
-                x["state"] = "failed"
+                x["state"] = "broken" if x.get("type") == "part" else "failed"
         if b["type"] == "question" and b.get("answer") is None and b.get("color") != "grey":
             b["answer"] = ""
 
