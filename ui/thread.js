@@ -79,7 +79,7 @@ function turn(m) {
   if (live) el.append(pulse(m));
   return el;
 }
-const act = (ic, label, run) => h('button', { title: label, 'aria-label': label, onclick: e => { if (e.detail < 2) run(); } }, icon(ic, 'sm'))  // a double click must not ask twice or make two branches;
+const act = (ic, label, run) => h('button', { title: label, 'aria-label': label, onclick: e => { if (e.detail < 2) run(); } }, icon(ic, 'sm'));  // a double click must not ask twice or make two branches
 
 export function thread() {
   const there = S.jump === false ? new Map([...document.getElementById('thread')?.children || []].map(e => [e.dataset.id, e])) : null;

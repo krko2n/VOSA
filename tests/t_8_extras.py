@@ -556,7 +556,14 @@ async def test_plugins_odd(v):
     await v.say("Go")
     await v.done(60)
     out = [x["content"] for x in (await v.get(f"test_prompt?chat={c}"))["history"] if x["role"] == "tool"]
-    check("could not do this" in out[0] and all(w in out[1] for w in ("plain", "inside", "http://x/y", "ONE")) and "no skill called None" in out[2], f"a dead one says so and starts again: {out}")
+    check("could not do this" in out[0] and all(w in out[1] for w in ("plain", "inside", "http://x/y", "ONE")) and "Missing: name" in out[2], f"a dead one says so and starts again: {out}")
+    import craft
+    for kind, ok in (({"type": ["string", "null"]}, True), ({"anyOf": [{"type": "string"}, {"type": "null"}]}, True), ({"type": "string"}, False)):  # a required field that may be null
+        try:
+            craft.arguments('{"a": null}', {"name": "t", "parameters": {"type": "object", "properties": {"a": kind}, "required": ["a"]}})
+            check(ok, f"null was taken for {kind}")
+        except ValueError:
+            check(not ok, f"null was refused for {kind}")
     # what is allowed for one tool counts for that tool only, and all of its arguments are shown
     c = await new(v, perm="manual", title="odd 2")
     await v.post("test_script", chat=c, calls=[{"name": "one_go", "arguments": {"a": "x" * 2000 + "END"}}, {"name": "one_go", "arguments": {}}, {"name": "nameless_ok", "arguments": {}}])

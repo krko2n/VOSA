@@ -51,6 +51,16 @@ def on(part):
 
 
 # ---------- calls ----------
+def nullable(s):
+    """May a field with this schema be null? Tools of plugins have such fields; a field that says nothing about its type takes everything."""
+    if not isinstance(s, dict):
+        return True
+    if either := s.get("anyOf") or s.get("oneOf"):
+        return any(map(nullable, either))
+    kind = s.get("type")
+    return s.get("nullable") is True or (None in s["enum"] if isinstance(s.get("enum"), list) else kind is None or "null" in (kind if isinstance(kind, list) else [kind]))
+
+
 def arguments(text, schema, cut=False):
     """The arguments of a call. A missing bracket at the end and the usual other names are put right; the rest is an error in plain words. cut: the model did not come to the end of its answer."""
     try:
@@ -74,7 +84,7 @@ def arguments(text, schema, cut=False):
     if on("errors") and props:
         for k in [k for k in a if k not in props and ALIAS.get(k) in props and ALIAS[k] not in a]:
             a[ALIAS[k]] = a.pop(k)
-        gone = [k for k in p.get("required") or [] if a.get(k) is None]
+        gone = [k for k in p.get("required") or [] if k not in a or a[k] is None and not nullable(props.get(k))]
         if gone:
             raise ValueError(f"{schema['name']} needs {', '.join(p['required'])}. Missing: {', '.join(gone)}. You sent: {', '.join(a) or 'nothing'}.")
     return a
