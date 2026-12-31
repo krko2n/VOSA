@@ -13,17 +13,14 @@ def replay(fen, moves, variant="chess"):
     fens, sans, done = [start], [], []
     for raw in moves:
         m = re.sub(r"^\d+\.(\.\.)?\s*", "", raw.strip())
-        legal = sf.legal_moves(variant, start, done)
-        named = {sf.get_san(variant, start_now(sf, variant, start, done), u): u for u in legal}
-        plain = {k.rstrip("+#"): u for k, u in named.items()}
-        u = m if m in legal else plain.get(re.sub(r"[+#!?]+$", "", m.replace("0-0-0", "O-O-O").replace("0-0", "O-O")))
+        here, legal, bare = fens[-1], sf.legal_moves(variant, start, done), lambda x: re.sub(r"[+#!?]+$", "", x)
+        want = bare(m.replace("0-0-0", "O-O-O").replace("0-0", "O-O"))
+        san = lambda u: sf.get_san(variant, here, u)  # every call takes some 20 ms: asked for all moves, a game of 60 half moves kept VOSA standing for 40 seconds
+        likely = [x for x in legal if x[2:4] in want or want.startswith("O-O") and x[1:2] == x[3:4]]
+        u = m if m in legal else next((x for L in (likely, [x for x in legal if x not in likely]) for x in L if bare(san(x)) == want), None)
         if not u:
             raise ValueError(f"{raw} is not a legal move after {' '.join(sans) or 'the start position'}")
-        sans.append(next(k for k, x in named.items() if x == u))
+        sans.append(san(u))
         done.append(u)
         fens.append(sf.get_fen(variant, start, done))
     return fens, sans
-
-
-def start_now(sf, variant, start, done):
-    return sf.get_fen(variant, start, done) if done else start
