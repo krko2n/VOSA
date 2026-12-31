@@ -1194,6 +1194,16 @@ async def test_night(v):
     return "8 things left out and listed, 1 decision noted, no question after the start; Windows stays awake only during the job; by day it asks again"
 
 
+async def test_night_sends(v):
+    """What goes out in the user's name is never done at night, also when reading web pages is allowed; a test of an own server is no sending."""
+    import night
+    out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post"]
+    fine = ["git pull", 'git commit -m "push the button"', "git stash push", "gh pr list", "curl -fsSL https://a.test", "curl -X POST http://localhost:3000/api -d '{}'", "wget -T 5 https://a.test", "python push.py", "npm run build"]
+    wrong = [c for c in out if not night.sends(c)] + [c for c in fine if night.sends(c)]
+    check(not wrong, f"judged wrongly: {wrong}")
+    return f"{len(out)} kinds of sending, {len(fine)} others"
+
+
 async def test_night_stuck(v):
     """At night nobody can click the card: a command that stays silent is stopped, and the job goes on."""
     d = folder("night-stuck")

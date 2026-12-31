@@ -8,7 +8,7 @@ const MAY = [['files', 'Create and change files in this project', true], ['comma
 actions.night = () => new Promise(start => {
   const row = ([id, label, on, note]) => h('label.ck', {}, h('input', { type: 'checkbox', 'data-may': id, checked: on }), h('span', {}, label, note && h('small.t3', {}, ', ' + note)));
   dialog('Night job', [h('p.t2', {}, 'It works alone, without a time limit, and the PC stays awake. Nobody can answer at night, so choose now what it may do.'), h('div', { id: 'night-may' }, MAY.map(row)),
-    h('p.t3', { style: 'margin-top:14px;font-size:14px' }, 'Never at night: anything outside the project, Windows and the C: drive, passwords, payments, sending messages. What is not allowed is left out and listed in the morning.')],
+    h('p.t3', { style: 'margin-top:14px;font-size:14px' }, 'Never at night: anything outside the project, Windows and the C: drive, passwords, payments, sending messages, git push and publishing. What is not allowed is left out and listed in the morning.')],
   [{ label: 'Start night job', run: () => { start([...document.querySelectorAll('#night-may input:checked')].map(i => i.dataset.may)); } }]);
 });
 
