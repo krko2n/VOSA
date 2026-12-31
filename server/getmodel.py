@@ -93,6 +93,10 @@ def install(app):
             app.models.models = catalog.load()
             job["state"] = "done"
             app.emit("models", list(app.models.models.values()))
+            if any(Path(m["file"]).parent.name == job["id"] for m in app.models.models.values()):
+                app.emit("model_ready", {"id": job["id"]})
+            else:
+                job.update(state="bad", error="It came over whole, but it is no language model that VOSA can read.")
         except asyncio.CancelledError:
             job.update(state="stopped", error="Stopped. Go on continues from here.")
         except (aiohttp.ClientError, asyncio.TimeoutError):
@@ -124,7 +128,10 @@ def install(app):
                     t.cancel()
                     await asyncio.wait([t])
                 if d["do"] == "drop" and j["state"] != "done":
-                    await asyncio.to_thread(shutil.rmtree, TARGET / f".{j['id']}.part", True)
+                    await asyncio.to_thread(shutil.rmtree, TARGET / (j["id"] if j["state"] == "bad" else f".{j['id']}.part"), True)
+                    if j["state"] == "bad":
+                        app.models.models = catalog.load()
+                        app.emit("models", list(app.models.models.values()))
                     jobs.pop(j["id"], None)
                     app.emit("download", {**shown(j), "state": "gone"})
                 return web.json_response({})

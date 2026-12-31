@@ -25,6 +25,18 @@ create table if not exists settings(key text primary key, value text);
 create table if not exists records(id integer primary key, t real, kind text, data text);
 create table if not exists library(id text primary key, chat text, kind text, path text, prompt text, meta text, created real);
 """
+# What kind of value belongs to a setting, by the beginning of its name. Anything else, for example after a change by hand, counts as not set.
+KINDS = (("jarvis.timers", list), ("jarvis.", dict), ("switches", dict), ("layout", dict), ("cues", dict), ("updates.", (str, list)), ("updates", dict), ("learn.model", dict), ("ctx_for.", dict), ("speeds", dict), ("loads.", dict),
+         ("compare", list), ("prompts", list), ("personas", list), ("rules.mine", list), ("skills.o", list), ("rewind.undo", list), ("perm.", str), ("user", str), ("voice", str), ("visual", str), ("searxng", str))
+
+
+def fitting(key, value):
+    kind = next((k for start, k in KINDS if key.startswith(start)), object)
+    if not isinstance(value, kind):
+        return None
+    if key.startswith(("ctx_for.", "speeds", "loads.")):
+        return {k: n for k, n in value.items() if type(n) in (int, float) and n >= 0}
+    return value
 
 
 class DB:
@@ -64,7 +76,8 @@ class DB:
     def get(self, key, default=None):
         r = self.one("select value from settings where key=?", key)
         try:
-            return json.loads(r["value"]) if r else default
+            value = fitting(key, json.loads(r["value"])) if r else None
+            return default if value is None else value
         except (TypeError, ValueError):  # one damaged value must not keep VOSA closed
             return default
 

@@ -128,9 +128,14 @@ class Agent:
         self.after_answer = []  # async (chat, turn, msgs), run when an answer's text is complete
 
     # ---------- settings ----------
+    def start_mode(self, kind):
+        """The mode in which Chat or Code starts."""
+        have = self.db.get(f"perm.{kind}")
+        return have if have in guard.MODES else "auto" if kind == "chat" else "accept"
+
     def mode_for(self, chat):
         """The permission mode of this chat: chosen under the message box, else the start mode of Chat or Code."""
-        return chat["perm"] or self.db.get(f"perm.{chat['mode']}") or ("auto" if chat["mode"] == "chat" else "accept")
+        return chat["perm"] or self.start_mode(chat["mode"])
 
     def switches(self):
         return {"commands": True, "memory": True, "desktop": False, "browser": True, "web": False, "connectors": True, "rules": True, **(self.db.get("switches") or {})}
@@ -240,6 +245,7 @@ class Agent:
     # ---------- folders ----------
     async def folder(self, chat):
         """A chat without a project folder gets its own, named after what it is about."""
+        chat["folder"] = chat["folder"] or (self.db.chat(chat["id"]) or chat)["folder"]  # picked while the answer runs
         if chat["folder"]:
             return chat["folder"]
         await self.name_chat(chat)
@@ -254,6 +260,8 @@ class Agent:
         return chat["folder"]
 
     async def name_chat(self, chat, ask=True):
+        given = lambda: (self.db.chat(chat["id"]) or chat)["title"]  # the user may have named it while the answer runs, or while the model thinks of a name
+        chat["title"] = chat["title"] or given()
         if chat["title"]:
             return
         m = next((m for m in self.db.messages(chat["id"]) if m["role"] == "user"), None)
@@ -268,7 +276,7 @@ class Agent:
             title = r["text"].strip().strip('"').splitlines()[0][:60] if r["text"].strip() else ""
         except Exception:
             pass
-        chat["title"] = title or " ".join(first.split()[:6])[:60] or "New chat"
+        chat["title"] = given() or title or " ".join(first.split()[:6])[:60] or "New chat"
         self.db.set_chat(chat["id"], title=chat["title"])
         self.emit("chat", self.db.chat(chat["id"]))
 
@@ -345,6 +353,7 @@ class Agent:
             self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
             await self.gpu.acquire()
             turn.holds = True
+            chat.update(self.db.chat(chat_id) or {})  # it may have waited long behind another chat: what was chosen under the message box meanwhile counts
             self.pulse.main = chat_id
             turn.began = time.time()
             turn.night = night.begin(self, chat, turn)
@@ -1308,7 +1317,7 @@ class Agent:
                                    temperature=0, max_tokens=700, chat_template_kwargs={"enable_thinking": False})
         text = r["text"].strip() + f"\n\nWhat {me.name} wrote:\n" + "\n".join(said)
         used = r["timings"].get("predicted_n", 300) + sum(map(len, said)) // 3 + 600
-        self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
+        self.db.set_chat(chat_id, extra={**(self.db.chat(chat_id) or chat)["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
 

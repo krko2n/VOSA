@@ -1,7 +1,9 @@
 """The pages around the chat, used in a hurry: double clicks, empty fields, notes, projects and settings with odd values."""
 import asyncio
 import base64
+import hashlib
 import json
+import os
 import sqlite3
 import time
 
@@ -45,6 +47,12 @@ async def test_projects_by_hand(v):
     check("cannot be opened" in (await v.post("project", name="Nowhere", folder="Q:\\nowhere")).get("error", ""), "a drive that is not there is said in words")
     await v.home()
     await p.click(f'[data-project="{q["id"]}"]')
+    await p.click("#pick-folder")
+    await p.click('.pop .opt:has-text("Pick another folder")')
+    await p.fill("#folder-path", str(OUT / "elsewhere"))
+    await p.click('.dlg button:has-text("Use this folder")')
+    await asyncio.sleep(0.3)
+    check("elsewhere" in await p.locator("#pick-folder").inner_text(), "another folder that is picked on the page of a project stays")
     await p.click("#new")
     d = await p.evaluate("import('/ui/core.js').then(m => [m.S.draft.project, m.S.draft.folder])")
     check(d == [None, None], f"after a look at a project a new chat is an ordinary one: {d}")
@@ -122,6 +130,10 @@ async def test_model_files(v):
     part.mkdir(parents=True)
     (part / "half.gguf").write_bytes(b"x" * 1000)
     (part / "job.json").write_text(json.dumps({"repo": "a/b", "size": 4000, "parts": [{"path": "half.gguf", "size": 4000, "sha256": "0" * 64}]}), "utf8")
+    junk = NEW / ".junk.part"
+    junk.mkdir()
+    (junk / "junk.gguf").write_bytes(b"x" * 1000)
+    (junk / "job.json").write_text(json.dumps({"repo": "a/junk", "size": 1000, "parts": [{"path": "junk.gguf", "size": 1000, "sha256": hashlib.sha256(b"x" * 1000).hexdigest()}]}), "utf8")
     known = NEW / "gemma-4-E4B-it-qat-q4_0" / "gemma-4-E4B_q4_0-it.gguf"  # the folder and name VOSA looks for
     known.parent.mkdir()
     known.write_bytes(b"GGUF\3\0")
@@ -133,8 +145,14 @@ async def test_model_files(v):
     check(known.name in await p.locator("#damaged").inner_text(), "the damaged file is named, and VOSA is open")
     check(await p.locator('[data-again="half"]').count() == 1, "the unfinished download can go on")
     await p.click('[data-drop="half"]')
-    await v.until("() => !document.querySelector('[data-again]')", None, 10)
+    await v.until("() => !document.querySelector('[data-again=\"half\"]')", None, 10)
     check(not part.exists(), "or it is deleted, with its files")
+    await p.click('[data-again="junk"]')
+    await p.wait_for_selector('#downloads:has-text("no language model")')
+    check("ready" not in await p.locator(".toast").inner_text(), "a file that is no model is not called ready")
+    await p.click('[data-drop="junk"]')
+    await v.until("() => !document.querySelector('[data-drop]')", None, 10)
+    check(not (NEW / "junk").exists(), "it can be deleted here")
     await p.click("#get-model")
     check(await p.locator("[data-start-model]").count() == 2, "somebody who knows no model gets two names")
     await p.keyboard.press("Escape")
@@ -153,12 +171,18 @@ async def test_damaged_settings(v):
     """One value cut off in the settings, and sizes of panes that make no sense."""
     await v.stop()
     d = sqlite3.connect(DATA / "vosa.db")
-    for k, x in (("perm.chat", '"pl'), ("user", '"cut'), ("updates", "{"), ("layout", '{"big": true, "side": "wide", "right": null, "tabs": {"chat": []}}')):
+    d.execute("insert or replace into settings select 'ctx_for.' || ?, '{\"x\": \"much\"}'", (os.environ.get("COMPUTERNAME", ""),))
+    for k, x in (("perm.chat", '"pl'), ("user", '"cut'), ("updates", "{"), ("switches", "[1]"), ("cues", '"loud"'), ("user", "[5]"), ("perm.code", '"everything"'), ("skills.off", "7"), ("visual", "{}"), ("searxng", "3"), ("layout", '{"big": true, "side": "wide", "right": null, "tabs": {"chat": []}}')):
         d.execute("insert or replace into settings values(?,?)", (k, x))
     d.commit()
     d.close()
     await v.start(fresh=False)
-    check(await v.page.locator("#aside").count() == 1 and (await v.get("state"))["perm"]["chat"] == "auto", "the window opens with its usual values")
+    p = v.page
+    check(await p.locator("#aside").count() == 1 and (await v.get("state"))["perm"] == {"chat": "auto", "code": "accept"}, "the window opens with its usual values")
+    for page in ("permissions", "sounds", "general", "search", "skills"):
+        await p.click("#settings") if await p.locator("#settings").count() else None
+        await p.click(f'[data-setting="{page}"]')
+        await p.wait_for_selector(".page h1")
     await v.home()
     return "VOSA opens and takes the usual value for what is damaged"
 

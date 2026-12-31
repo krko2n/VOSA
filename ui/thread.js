@@ -10,11 +10,13 @@ export const PERMS = [['auto', 'Auto', 'a safety check decides what runs; rarely
   ['yolo', 'YOLO', 'runs even dangerous commands; protected things still ask', 'bolt']];
 export const permOf = c => c?.perm || S.perm[c?.mode || S.mode];
 
-let opening = 0;
+let opening = 0, asked = 0;
+/** What the person opened or picked in an answer is known to the window only: it stays when the answer comes anew from the server, for example at its end. */
+const keepOpen = (was, now) => { for (const o of was) if (o.id && ('open' in o || 'sel' in o)) { const b = now.find(x => x.id === o.id); if (b) { b.open = o.open; b.sel = o.sel; } } return now; };
 // While the list of messages is on its way, the answer goes on. What the window heard meanwhile is put on top; else a question that is asked in that moment never shows.
 const heard = new Set(), hear = (kind, d) => { for (const l of heard) l.push([kind, structuredClone(d)]); };
 async function fresh(id) {
-  const late = []; heard.add(late);
+  const late = [], no = ++asked; heard.add(late);
   let all; try { all = await get('messages', { chat: id }); } finally { heard.delete(late); }
   for (const [kind, d] of late) {
     const m = !ended.has(d.message) && all.find(x => x.id === d.message); if (!m) continue;
@@ -24,7 +26,11 @@ async function fresh(id) {
     else if (kind === 'block') { if (b) Object.assign(b, d.block); else m.blocks.push(d.block); }
     else if (b && d.at <= b.text.length && d.at + d.text.length > b.text.length) { b.text = b.text.slice(0, d.at) + d.text; if (d.seconds != null) b.seconds = d.seconds; }  // the list may have these words already
   }
-  return all;
+  if (S.chat?.id === id) {
+    if (S.msgs.no > no) return S.msgs;  // a later question was answered first: this list is older than the one on screen
+    keepOpen(S.msgs.flatMap(m => m.blocks), all.flatMap(m => m.blocks));
+  }
+  all.no = no; return all;
 }
 export async function openChat(id, seq) {
   const my = ++opening, was = S.chat, view = S.view, [now, msgs] = await Promise.all([get('chat', { id }), fresh(id)]);
@@ -62,7 +68,7 @@ function turn(m) {
   if (live) el.append(pulse(m));
   return el;
 }
-const act = (ic, label, run) => h('button', { title: label, 'aria-label': label, onclick: run }, icon(ic, 'sm'));
+const act = (ic, label, run) => h('button', { title: label, 'aria-label': label, onclick: e => { if (e.detail < 2) run(); } }, icon(ic, 'sm'))  // a double click must not ask twice or make two branches;
 
 export function thread() {
   const col = h('div.column.thread', { id: 'thread' }, S.msgs.map(m => m.role === 'user' ? mine(m) : turn(m)));
@@ -109,7 +115,7 @@ function touch(m, id) {
 }
 const LIGHT = new Set(['text', 'think', 'step', 'plan']);
 on('block', d => { hear('block', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
-on('blocks', d => { hear('blocks', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
+on('blocks', d => { hear('blocks', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = keepOpen(m.blocks, d.blocks); redraw(m.id); } });
 on('delta', d => { hear('delta', d); const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; if (d.at > b.text.length) return heal(); b.text = b.text.slice(0, d.at) + d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
 /** The open chat as the server has it now: after a lost connection, or when words of a running answer are missing. */
 let healing = false;
@@ -130,12 +136,13 @@ on('turn', async d => {
 on('say', text => send(text));
 
 const deliver = async (text, files = [], flow = null, now = false, night) => {
-  if (!S.chat || S.view !== 'chat') {
-    const d = S.draft, c = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
+  let chat = S.view === 'chat' && S.chat;
+  if (!chat) {
+    const d = S.draft, v = S.view, c = chat = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
     if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
-    S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {};
+    if (S.view === v) { S.chat = c; S.view = 'chat'; S.msgs = []; S.live = null; S.draft = {}; }  // else the user went on to another page or chat, which stays
   }
-  const id = S.chat.id, r = await post('send', { chat: id, text, files, flow, now, night }), here = () => S.view === 'chat' && S.chat?.id === id;
+  const id = chat.id, r = await post('send', { chat: id, text, files, flow, now, night }), here = () => S.view === 'chat' && S.chat?.id === id;
   if (!here()) return;  // the user went on to another chat; the answer is written all the same
   if (!r.message) { fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
   S.live = ended.has(r.message) ? null : r.message; const msgs = await fresh(id); if (!here()) return;

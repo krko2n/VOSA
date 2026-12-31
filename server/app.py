@@ -240,7 +240,7 @@ class App:
                       "slots": self.models.status(), "busy": self.agent.gpu.locked(), "chats": self.db.q("select * from chats order by updated desc limit 400"),
                       "projects": self.db.q("select * from projects order by name"), "switches": self.agent.switches(),
                       "output": str(OUTPUT), "root": str(ROOT), "layout": self.db.get("layout") or {}, "speeds": self.db.get(f"speeds.{self.hw['computer']}") or {}, "visual": self.db.get("visual") or "rich",
-                      "perm": {m: self.db.get(f"perm.{m}") or d for m, d in (("chat", "auto"), ("code", "accept"))},
+                      "perm": {m: self.agent.start_mode(m) for m in ("chat", "code")},
                       "locked": not self.vault.open, "auto": {m: router.usual(self.agent, m) for m in ("chat", "code")}, "ctx": self.agent.default_ctx(router.usual(self.agent, "chat")) if self.models.models else 32768, "test": bool(os.environ.get("VOSA_TEST")), "cueSet": self.db.get("cues") or {}, "notes": self.db.one("select count(*) n from memory")["n"], "user": me.name})
 
     async def get_chats(self, req):
@@ -361,7 +361,7 @@ class App:
             raise ValueError("Unknown permission mode.")
         if f.get("model") and f["model"] != "auto" and f["model"] not in self.models.models:
             raise ValueError("That model is not on this SSD.")
-        if f.get("project") and not f.get("folder"):
+        if f.get("project") and "folder" not in f:  # none on purpose: a new folder of its own
             f["folder"] = (self.db.one("select folder from projects where id=?", f["project"]) or {}).get("folder")
         if f.get("folder"):
             f["folder"] = _folder(f["folder"])
@@ -373,6 +373,8 @@ class App:
             if f:
                 self.db.set_chat(d["id"], **f)
             c = self.db.chat(d["id"])
+            if "perm" in f and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to it from its next step on
+                turn.chat["perm"] = f["perm"]
         else:
             c = self.db.new_chat(**f)
             if d.get("persona"):
