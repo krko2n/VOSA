@@ -346,6 +346,9 @@ async def test_getmodel(v):
     m = await v.done(60)
     check("yes" in m["text"].lower(), m["text"][:100])
     await v.post("unload")
+    hub.up.shutdown()  # test_import uses the same port, and Windows lets two servers share one
+    hub.up.server_close()
+    hub.up = None
     return "hash checked, wrong hash deleted, the new model answers"
 
 

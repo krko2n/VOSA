@@ -13,7 +13,7 @@ import guard
 import me
 from hw import NO_WINDOW
 from paths import HOME, LOGS, PYTHON, SCRATCH, tool_env
-from sandbox import label_low
+from sandbox import label_low, open_own
 from tools import I, S, fn
 
 SENDS = re.compile(r"\b(send|submit|post|publish|share|reply|comment|book|order|subscribe|sign up|register|delete|remove|confirm|odeslat|odesl|poslat|publikovat|"
@@ -35,6 +35,7 @@ class Browser:
         self.profile = HOME / "low" / (Path(os.environ["VOSA_DATA"]).name if os.environ.get("VOSA_DATA") else "browser")
 
     async def start(self):
+        await open_own()
         await asyncio.to_thread(label_low, self.profile)
         env = {**tool_env(), "PROGRAMFILES(X86)": os.environ.get("PROGRAMFILES(X86)", ""), "PROGRAMFILES": os.environ.get("PROGRAMFILES", "")}
         self.proc = await asyncio.create_subprocess_exec(

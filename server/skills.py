@@ -16,6 +16,7 @@ import me
 from claudefiles import front  # noqa: F401
 from hw import NO_WINDOW
 from paths import DATA, LOGS, PYTHON, ROOT, SCRATCH, tool_env
+from sandbox import open_own
 from tools import S, fn
 
 SKILLS, PLUGINS = Path(os.environ.get("VOSA_SKILLS") or ROOT / "skills"), Path(os.environ.get("VOSA_PLUGINS") or ROOT / "plugins")
@@ -32,6 +33,7 @@ class Mcp:
         self.name, self.cmd, self.cwd, self.env, self.proc, self.n, self.wait = name, cmd, cwd, env or {}, None, 0, {}
 
     async def start(self):
+        await open_own()
         env = {**tool_env(), **self.env}
         exe = str(PYTHON) if self.cmd[0] in ("python", "python3", "py") else shutil.which(self.cmd[0], path=env["PATH"]) or self.cmd[0]  # npx is npx.cmd: Windows starts it only by its whole name
         self.proc = await asyncio.create_subprocess_exec(str(PYTHON), "-I", str(Path(__file__).parent / "lowrun.py"), exe, *self.cmd[1:], stdin=subprocess.PIPE,
