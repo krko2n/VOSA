@@ -193,7 +193,7 @@ class App:
         self.models.sweep({c["id"] for c in self.db.q("select id from chats")})
         mem.shrink(self.agent)
         self.agent.recovery = asyncio.create_task(asyncio.to_thread(self.agent.recover))
-        self.copying = asyncio.create_task(rescue.weekly(lambda: not self.agent.tasks and not self.agent.gpu.locked()))
+        self.copying = asyncio.create_task(rescue.weekly(lambda: not self.agent.tasks and not self.agent.gpu.locked(), lambda: self.db.get("copies") is not False))
 
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
@@ -504,6 +504,8 @@ class App:
             if k.startswith("perm.") and v not in (guard.MODES if k.count(".") == 1 else guard.VALUES):
                 raise ValueError("Unknown permission mode.")
             self.db.set(k, v)
+        if d.get("copies") is False:
+            await asyncio.to_thread(rescue.drop)
         me.load(self.db)
         self.emit("settings", {**d, "switches": self.agent.switches()} if "switches" in d else d)
         return _json({})

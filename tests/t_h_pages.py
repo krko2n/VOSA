@@ -298,11 +298,13 @@ async def test_copy_of_chats(v):
     v.env["VOSA_COPY_AFTER"] = "1"
     await v.restart()
     for _ in range(100):
-        if (DATA / "copy.db").exists():
+        if (DATA / "copy.zip").exists():
             break
         await asyncio.sleep(0.2)
     v.env.pop("VOSA_COPY_AFTER")
-    check((DATA / "copy.db").exists() and not (DATA / "copy.new").exists(), "a copy was made")
+    check((DATA / "copy.zip").exists() and not list(DATA.glob("copy.[np]*")), "a copy was made")
+    size = sum(p.stat().st_size for p in DATA.glob("vosa.db*"))
+    check((DATA / "copy.zip").stat().st_size < size / 2, f"packed: {(DATA / 'copy.zip').stat().st_size} of {size} bytes")
 
     async def choose(harm, way):
         await v.stop()
@@ -333,13 +335,63 @@ async def test_copy_of_chats(v):
             x.unlink()
     said, n = await choose(gone, "empty")
     check("is gone" in said and "2 chats with 4 messages" in said and n == 0, f"an empty start: {n} chats, {said[:600]}")
-    check(not (DATA / "copy.db").exists() and len(list(DATA.glob("damaged-*/copy.db"))) == 1, "the good copy is kept, and no copy of the empty start takes its place")
+    check(not (DATA / "copy.zip").exists() and len(list(DATA.glob("damaged-*/copy.zip"))) == 1, "the good copy is kept, and no copy of the empty start takes its place")
     await v.restart()
     check(await v.get("chats") == [], "the next start asks nothing")
     return "made by itself, offered for a broken and a lost file, kept after an empty start"
 
 
 test_copy_of_chats.fresh = True
+
+
+async def test_copy_switched_off(v):
+    """The switch in Settings: off deletes the copy and makes no new one, also not one that is just being made; on brings it back. One from before an update goes after a week."""
+    import rescue
+    c = (await v.post("chat", title="kept"))["id"]
+    await v.post("test_script", chat=c, calls=[], say="word")
+    await v.post("send", chat=c, text="Hello")
+    v.env["VOSA_COPY_AFTER"] = "1"
+    try:
+        await v.restart()
+        for _ in range(100):
+            if (DATA / "copy.zip").exists():
+                break
+            await asyncio.sleep(0.2)
+        check((DATA / "copy.zip").exists(), "no copy at first")
+        await v.page.evaluate("import('/ui/core.js').then(m => m.fire('view', 'settings:general'))")
+        await v.page.wait_for_selector("#copies.on")
+        await v.page.click("#copies")
+        await v.page.wait_for_selector("#copies:not(.on)")
+        for _ in range(50):
+            if not (DATA / "copy.zip").exists():
+                break
+            await asyncio.sleep(0.1)
+        check(not (DATA / "copy.zip").exists(), "the copy is still there")
+        await v.shot("copy-switch")
+        await v.restart()
+        await asyncio.sleep(3)
+        check(not (DATA / "copy.zip").exists(), "a copy was made although it is off")
+        check(rescue.keep(wanted=lambda: False) == "" and not list(DATA.glob("copy.*")), "switched off while one was made: it was kept")
+        check(rescue.keep() == "" and rescue.count(rescue.COPY)[0] == 1, "no copy before an update")
+        os.utime(DATA / "copy.zip", (time.time() - 8 * 86400,) * 2)
+        await v.restart()
+        await asyncio.sleep(3)
+        check(not (DATA / "copy.zip").exists(), "the one from before an update stays for ever")
+        await v.page.evaluate("import('/ui/core.js').then(m => m.fire('view', 'settings:general'))")
+        await v.page.wait_for_selector("#copies[aria-checked=false]")
+        await v.page.click("#copies")
+        await v.restart()
+        await asyncio.sleep(3)
+        check((DATA / "copy.zip").exists(), "switched on again, and there is no copy")
+        raw = (DATA / "copy.zip").read_bytes()
+        (DATA / "copy.zip").write_bytes(raw[:len(raw) // 2] + b"\0" * 50 + raw[len(raw) // 2 + 50:])
+        check(rescue.count(rescue.COPY) is None, "a damaged copy counts as a good one")
+    finally:
+        v.env.pop("VOSA_COPY_AFTER")
+    return "deleted, not made again, back when it is on"
+
+
+test_copy_switched_off.fresh = True
 
 
 async def test_pages_by_keyboard(v):

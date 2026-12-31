@@ -1,6 +1,6 @@
 """Before VOSA opens: can the file with the chats be used? If not, the window says what is wrong and offers the ways on. Nothing is chosen
 by itself, and the damaged file is always kept. A file that is only busy, or an SSD that is full, is waited for.
-For that day one copy is kept beside it: about once a week, at a quiet moment, and before each update."""
+For that day one packed copy is kept beside it: about once a week, at a quiet moment, unless that is switched off, and before each update."""
 import asyncio
 import contextlib
 import errno
@@ -11,6 +11,8 @@ import shutil
 import sqlite3
 import threading
 import time
+import zipfile
+import zlib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,10 +21,11 @@ from aiohttp import web
 from db import SCHEMA
 from paths import DATA
 
-DB, COPY, MARK = DATA / "vosa.db", DATA / "copy.db", DATA / "damaged-seen"  # MARK: damage was met while VOSA was running
+DB, COPY, MARK = DATA / "vosa.db", DATA / "copy.zip", DATA / "damaged-seen"  # MARK: damage was met while VOSA was running
 OLD = DATA / "before-update.db"  # the name of the copy until January 2027; the next copy takes its place
 WEEK, ROOM = 7 * 86400, 2 * 2**30  # how old the copy gets; bytes that stay free on the SSD
 MAP = DATA / "tables.json"  # where each table begins in vosa.db. The file holds this list itself, but partly near its end, and without it nothing at all can be read
+PARTS = DATA / "copy.new", DATA / "copy.part"  # while a copy is made: as SQLite writes it, and packed
 ONE = threading.Lock()  # one copy at a time: the weekly one and the one before an update
 QUICK = 200 * 2**20  # a file up to this size is read through at every start, which takes well under a second
 JSON = {"messages": {"blocks": "[]", "llm": "[]", "meta": "{}"}, "chats": {"extra": "{}"}}
@@ -50,7 +53,7 @@ def look():
         for p in list(DATA.glob("vosa.db-*")):  # what belongs to the damaged file must not be read into the new one
             p.replace(max(DATA.glob("damaged-*/"), default=DATA / "rescue") / p.name)
         (DATA / "rescue/new.db").replace(DB)
-    if not (DB.exists() and DB.stat().st_size) and any(count(p) for p in (COPY, OLD)):
+    if not (DB.exists() and DB.stat().st_size) and (COPY.exists() or count(OLD)):
         return "damaged", "it is empty" if DB.exists() else "it is gone"
     c = None
     try:
@@ -117,6 +120,9 @@ def known():
         return m["page"], [(str(n), str(q), list(c), k, int(p)) for n, q, c, k, p in m["tables"]]
     for p in (COPY, OLD):
         if count(p):
+            if p == COPY:
+                m = about(p)
+                return m["page"], m["tables"]
             c = opened(p, "immutable=1")
             try:
                 m = tables(c)
@@ -154,18 +160,47 @@ def due():
     return not MARK.exists() and not any(0 <= a < WEEK for a in ages)
 
 
-def keep(busy=lambda: False):
+def drop():
+    """The copy is switched off: its room is free again. Not when damage was met, then it may be the only good file."""
+    if not MARK.exists():
+        for p in (COPY, OLD):
+            p.unlink(missing_ok=True)
+
+
+def clear():
+    with contextlib.suppress(OSError):
+        for p in PARTS:
+            p.unlink(missing_ok=True)
+
+
+def about(p):
+    """What the packed copy says of itself: how many chats and messages, and where its tables begin."""
+    with zipfile.ZipFile(p) as z:
+        return json.loads(z.read("about.json"))
+
+
+def pack(f, to, facts, busy):
+    """Packed it takes about a fifth: the same words stand in it several times. A zip, so that Windows can open it without VOSA."""
+    with zipfile.ZipFile(to, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        z.writestr("about.json", json.dumps(facts))
+        with open(f, "rb") as a, z.open(zipfile.ZipInfo("vosa.db", time.localtime()[:6]), "w", force_zip64=True) as b:
+            while part := a.read(2**20):
+                b.write(part)
+                time.sleep(.2 if busy() else .001)
+
+
+def keep(busy=lambda: False, wanted=lambda: True):
     """A copy of the file with the chats, made by SQLite itself while VOSA goes on. It takes the place of the last one only when it is complete, in order and has chats in it.
-    Returns why there is none, or an empty text. busy: somebody works with VOSA, so it goes slowly."""
+    Returns why there is none, or an empty text. busy: somebody works with VOSA, so it goes slowly. wanted: it can be switched off meanwhile."""
     with ONE:
-        return _keep(busy)
+        return _keep(busy, wanted)
 
 
-def _keep(busy):
-    new = DATA / "copy.new"
+def _keep(busy, wanted):
+    new, packed = PARTS
     try:
-        new.unlink(missing_ok=True)
-        if shutil.disk_usage(DATA).free < ROOM + sum(p.stat().st_size for p in DATA.glob("vosa.db*")):
+        clear()
+        if shutil.disk_usage(DATA).free < ROOM + 1.5 * sum(p.stat().st_size for p in DATA.glob("vosa.db*")):
             return "There is too little room on the SSD for a copy of your chats."
         a, b = opened(DB, "mode=ro"), sqlite3.connect(new)
         try:
@@ -181,11 +216,19 @@ def _keep(busy):
             if (bad := c.execute("pragma quick_check(1)").fetchone()[0]) != "ok" and "inverted index" not in bad:
                 raise sqlite3.DatabaseError(f"malformed: {bad}")
             read_all(c)
-            chats = c.execute("select count(*) from chats").fetchone()[0]
+            chats, messages = (c.execute(f"select count(*) from {t}").fetchone()[0] for t in ("chats", "messages"))
+            facts = {"count": [chats, messages], **tables(c)}
         finally:
             c.close()
         if chats:
-            new.replace(COPY)
+            pack(new, packed, facts, busy)
+            with open(packed, "r+b") as f:
+                os.fsync(f.fileno())
+            if not count(packed):
+                raise OSError("the packed file cannot be read")
+            if not wanted():
+                return ""
+            packed.replace(COPY)
             OLD.unlink(missing_ok=True)
         return ""
     except sqlite3.DatabaseError as e:
@@ -198,23 +241,32 @@ def _keep(busy):
         print("copy:", e, flush=True)
         return f"No copy of your chats could be made: {e.strerror or e}."
     finally:
-        with contextlib.suppress(OSError):
-            new.unlink(missing_ok=True)
+        clear()
 
 
-async def weekly(quiet, first=int(os.environ.get("VOSA_COPY_AFTER") or 180), every=600):
-    """Runs while VOSA is open. quiet: no answer is written and no model works."""
-    with contextlib.suppress(OSError):
-        (DATA / "copy.new").unlink(missing_ok=True)  # VOSA was closed while it made one
+async def weekly(quiet, wanted, first=int(os.environ.get("VOSA_COPY_AFTER") or 180), every=600):
+    """Runs while VOSA is open. quiet: no answer is written and no model works. wanted: the switch in Settings."""
+    clear()  # VOSA was closed while it made one
     await asyncio.sleep(first)
     while True:
-        why = await asyncio.to_thread(keep, lambda: not quiet()) if quiet() and due() else ""
+        why = ""
+        if quiet() and due():
+            if wanted():
+                why = await asyncio.to_thread(keep, lambda: not quiet(), wanted)
+            else:  # the one from before an update has done its work after a week
+                with contextlib.suppress(OSError):
+                    drop()
         await asyncio.sleep(every * 36 if why else every)
 
 
 def count(p):
     """(chats, messages) of a file that is in order, else None."""
-    if p.exists() and p.stat().st_size:
+    if p.exists() and p in (COPY, PARTS[1]):
+        with contextlib.suppress(OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+            with zipfile.ZipFile(p) as z:
+                if z.testzip() is None and z.getinfo("vosa.db"):  # reads all of it: each part has its check sum
+                    return tuple(about(p)["count"])
+    elif p.exists() and p.stat().st_size:
         with contextlib.suppress(sqlite3.DatabaseError):
             c = opened(p, "immutable=1")
             try:
@@ -349,8 +401,8 @@ def save(work):
     return got if got and got[0] else None
 
 
-BACK = """VOSA put these files aside because vosa.db here is damaged. copy.db or before-update.db, if there is one, is a good copy from some days before.
-To go back to one of them: close VOSA. In the folder data (one above this one) move every file whose name begins with vosa.db to another place. Copy the file you want into the folder data and call it vosa.db. Open VOSA.
+BACK = """VOSA put these files aside because vosa.db here is damaged. copy.zip or before-update.db, if there is one, is a good copy from some days before.
+To go back to one of them: close VOSA. In the folder data (one above this one) move every file whose name begins with vosa.db to another place. Open copy.zip and drag the vosa.db in it into the folder data, or copy before-update.db there and call it vosa.db. Open VOSA.
 When you do not miss anything, you can delete this folder.
 """
 
@@ -364,8 +416,14 @@ def take(what, work):
         c = sqlite3.connect(new)
         c.executescript(SCHEMA)
         c.close()
+    elif what == "copy":
+        try:
+            with zipfile.ZipFile(COPY) as z, z.open("vosa.db") as a, open(new, "wb") as b:
+                shutil.copyfileobj(a, b, 2**20)
+        except (zipfile.BadZipFile, zlib.error, EOFError, KeyError) as e:
+            raise OSError(f"the copy cannot be read: {e}") from e
     else:
-        shutil.copyfile({"saved": work / "saved.db", "copy": COPY, "old": OLD}[what], new)
+        shutil.copyfile({"saved": work / "saved.db", "old": OLD}[what], new)
     with open(new, "r+b") as f:
         os.fsync(f.fileno())
     aside = DATA / time.strftime("damaged-%Y-%m-%d-%H%M%S")

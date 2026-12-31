@@ -1009,7 +1009,7 @@ async def test_attach_odd(v):
     await v.home()
     await attach(v, "live.webm", "damaged.mp4")
     await v.say("What is in these files?")
-    m = await v.done(120)
+    m = await v.done(500)  # how much a small model writes here is up to it: 73 to over 120 s on GitHub's PC
     a, b = [next(x.get("detail", "") for x in m["blocks"] if n in x.get("text", "")) for n in ("live.webm", "damaged.mp4")]
     check("A video of 12 s" in a and "9.0 s" in a, f"the length and the frames: {a}")
     check("damaged" in b and not any(x["type"] == "error" for x in m["blocks"]), f"the damaged file: {b}")
@@ -1040,7 +1040,7 @@ async def test_attach_kinds(v):
     await v.home()
     await attach(v, "talk.pptx", "stuff.zip")
     await v.say("What is in these files?")
-    m = await v.done(120)
+    m = await v.done(500)  # how much a small model writes here is up to it: 73 to over 120 s on GitHub's PC
     check(not any(x["type"] == "error" for x in m["blocks"]), f"an error: {m['blocks']}")
     return "slides, archive, see-through picture"
 

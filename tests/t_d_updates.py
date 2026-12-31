@@ -157,7 +157,7 @@ async def test_updates(v):
     check(r["done"] == ["Model engine (llama.cpp), build 303"] and not r["bad"] and all(number(d) == "303" for d in DIRS[:4]), f"{r}")
     await p.wait_for_selector('.upd[data-state="done"]')
     await v.shot("update-done")
-    check((ROOT / "temp" / f"test-data{SLOT or ''}" / "copy.db").exists(), "the chats were copied first")
+    check((ROOT / "temp" / f"test-data{SLOT or ''}" / "copy.zip").exists(), "the chats were copied first")
     check((await v.get("state"))["slots"]["main"]["model"] == "tiny", "the model is loaded again")
     # settings: look, switch off, go back
     await p.click('.upd [data-update="seen"]')
