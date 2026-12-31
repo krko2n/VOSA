@@ -1,6 +1,7 @@
 """Speed: what VOSA remembers instead of doing it again must be right all the same. No model needed."""
 import asyncio
 import contextlib
+import json
 import os
 import time
 
@@ -178,3 +179,156 @@ async def test_thoughts_go_first(v):
     check(agent.lighter(msgs, 2) == 1000 and "reasoning_content" not in msgs[1] and msgs[2] is new, "the wrong thoughts went")
     check("reasoning_content" in old and agent.lighter(msgs, 2) == 0, "the saved chat was changed, or the thoughts counted twice")
     return "1,000 tokens back"
+
+
+async def test_only_what_is_new(v):
+    """Steps that go in alone and messages that keep their place look exactly like a chat that is drawn from nothing."""
+    c = (await v.post("chat", mode="code", title="speed"))["id"]
+    r = await v.page.evaluate("""async id => {
+      const { S, fire } = await import('/ui/core.js'), { thread, openChat } = await import('/ui/thread.js'), wait = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 5)));
+      await openChat(id); const kinds = ['step', 'think', 'text', 'step', 'plan', 'note', 'step', 'steer', 'step'], bad = [];
+      const make = (t, i) => ({ id: t + i, type: t, text: 'Word `' + i + '` **b** [1]', icon: 'file', kind: 'read', status: 'running', seconds: i, steps: t === 'plan' ? [{ text: 'a', state: 'open' }] : undefined });
+      S.msgs = [1, 2, 3, 4, 5].flatMap(i => [{ id: 'u' + i, seq: 2 * i - 1, role: 'user', text: 'Q' + i, blocks: [], meta: {} }, { id: 'a' + i, seq: 2 * i, role: 'assistant', text: 'A' + i, blocks: [make('text', i)], meta: { name: 'M', sources: [{ n: 1, title: 't', url: 'http://x/' }] } }]);
+      fire('render'); await wait(); const first = document.querySelector('[data-id="a1"]');
+      const same = what => { S.jump = true; const a = document.getElementById('thread').cloneNode(true), b = thread()[0].firstChild.cloneNode(true); a.normalize(); b.normalize(); if (a.innerHTML !== b.innerHTML) bad.push(what); };
+      S.live = 'a5'; fire('render'); await wait(); same('start');
+      for (let i = 0; i < 40; i++) {
+        const t = kinds[i % kinds.length], b = make(t, 100 + i); fire('block', { chat: id, message: 'a5', block: b }); if (i % 3) await wait();
+        if (t === 'step') fire('block', { chat: id, message: 'a5', block: { ...b, status: 'done', add: 3, detail: 'x' } }); if (t === 'text') fire('delta', { chat: id, message: 'a5', id: b.id, text: ' more\\n\\nwords' });
+        if (i % 7 === 0) { const a = S.msgs.filter(m => m.role === 'assistant'); a[i % a.length].meta.rated = i % 2 === 0; fire('render'); } if (i % 11 === 0) { S.msgs.splice(2, 1); fire('render'); }
+        await wait(); same(t + i); }
+      const kept = first === document.querySelector('[data-id="a1"]'); S.live = null; fire('render'); await wait(); same('end'); await openChat(id); return { bad, kept };
+    }""", c)
+    await v.post("delete_chat", id=c)
+    check(not r["bad"], f"drawn in another way after: {r['bad'][:5]}")
+    check(r["kept"], "an old message was drawn again")
+    return "40 blocks, the same as drawn from nothing"
+
+
+async def test_jump(v):
+    """A message that was found is on the screen when its chat opens, not the end of the chat."""
+    c = (await v.post("chat", mode="chat", title="jump"))["id"]
+    try:
+        for i in range(12):
+            await v.post("test_script", chat=c, calls=[])
+            await v.post("send", chat=c, text=f"Question {i}. " + "Many words to fill the screen. " * 60)
+            t0 = time.time()
+            while (await v.get(f"chat?id={c}"))["state"] != "done":
+                check(time.time() - t0 < 60, "no end")
+                await asyncio.sleep(0.1)
+        await v.page.evaluate("import('/ui/core.js').then(m => m.fire('home'))")
+        await v.page.evaluate("id => import('/ui/thread.js').then(m => m.openChat(id, 3))", c)
+        await asyncio.sleep(0.6)
+        at = await v.page.evaluate("(r => [r.top, r.bottom, innerHeight])(document.querySelector('[data-seq=\"3\"]').getBoundingClientRect())")
+        check(at[0] < at[2] and at[1] > 0, f"the message is from {at[0]:.0f} to {at[1]:.0f} of {at[2]} px")
+        await v.page.evaluate("import('/ui/core.js').then(m => m.fire('home'))")
+        moved = await v.page.evaluate("""async id => { await (await import('/ui/thread.js')).openChat(id, 3); const s = document.getElementById('scroll'), at = s.scrollTop;
+          s.firstChild.dispatchEvent(new Event('load')); return Math.abs(s.scrollTop - at); }""", c)  # a picture that is there before the first frame
+        check(moved < 2, f"a quick picture moved the chat by {moved} px")
+    finally:
+        await v.post("delete_chat", id=c)
+    return "in the middle of the screen"
+
+
+async def test_start_memory(v):
+    """What the start remembers about this PC and about the model files is asked again as soon as something is different."""
+    import struct
+
+    import gguf_meta as g
+    import hw
+    f, tries, was = DATA / "speed.gguf", [], (g.HEADS, g._heads, hw.FOUND, hw._try_builds, hw.gpu_memory, hw._card_facts)
+
+    def head(layers):
+        t = lambda s: struct.pack("<Q", len(s)) + s
+        f.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 2) + t(b"general.architecture") + struct.pack("<I", 8) + t(b"x") + t(b"x.block_count") + struct.pack("<II", 4, layers))
+    try:
+        g.HEADS, g._heads = DATA / "speed-heads.json", None
+        g.HEADS.unlink(missing_ok=True)
+        seen = []
+        for layers, forget in ((7, 0), (7, 1), (9, 1), (9, 2)):
+            if layers not in seen:
+                head(layers)
+                os.utime(f, (1e9 + layers, 1e9 + layers))
+            if forget:
+                g._heads = None  # a new start
+            if forget == 2:
+                g.HEADS.write_text("[1, {", "utf8")  # broken by a power cut
+            seen.append(g.facts(str(f))["layers"])
+        check(seen == [7, 7, 9, 9], f"layers read: {seen}")
+        for odd in ("[" * 100000, '{"a": {"x": 1, "y": 2, "z": 3}}', "null", "\0" * 20):
+            g.HEADS.write_text(odd, "utf8")
+            g._heads = None
+            check(g.facts(str(f))["layers"] == 9, f"the heads with {odd[:20]}")
+        hw.FOUND, hw.gpu_memory, card = DATA / "speed-builds.json", lambda: (100, 12000), ["Card", "1.0", 13.0]
+        hw.FOUND.unlink(missing_ok=True)
+        works = ["cuda13"]
+        hw._card_facts, hw._try_builds = lambda: tuple(card), lambda *a: tries.append(1) or works[0]
+        a, b = hw.detect(), hw.detect()
+        check(len(tries) == 1 and a["build"] == b["build"] == "cuda13" and b["vram_mb"] == a["vram_mb"] > 0, f"{len(tries)} trials: {a} {b}")
+        works[0] = "cpu"
+        check(hw.recheck(b) and b["build"] == "cpu" and b["vram_mb"] == 0 and hw.detect()["build"] == "cpu", f"the trial after the start changed nothing: {b}")
+        for odd in ("[" * 100000, json.dumps({b["computer"]: {"key": hw._key("Card", "1.0", 13.0), "build": []}}), "null"):
+            hw.FOUND.write_text(odd, "utf8")
+            check(hw.detect()["build"] == "cpu", f"the builds with {odd[:20]}")
+        card[1], works[0] = "2.0", "vulkan"
+        check(hw.detect()["build"] == "vulkan", "a new driver was not noticed")
+    finally:
+        g.HEADS, g._heads, hw.FOUND, hw._try_builds, hw.gpu_memory, hw._card_facts = was
+    return "remembered, and asked again after a change"
+
+
+async def test_start_waits(v):
+    """While the engine is still being tried after the start, no model loads, also not by its button; and the chess page does not wait for a review that has the engine."""
+    import threading
+
+    import chessgame
+    import models
+    m = object.__new__(models.Manager)
+    m.sure = asyncio.create_task(asyncio.sleep(0.3))
+    m.slots = {}  # so that ensure() ends with a KeyError as soon as it goes on
+    env = {k: os.environ.pop(k, None) for k in ("VOSA_TEST_SLOT",)}
+    try:
+        t0 = time.time()
+        try:
+            await m.ensure("x", 1)
+        except KeyError:
+            pass
+        check(time.time() - t0 > 0.25, "it did not wait for the trial")
+    finally:
+        os.environ.update({k: x for k, x in env.items() if x is not None})
+    c = object.__new__(chessgame.Chess)
+    c.names, c.first, c.eng, c.eng_lock = None, asyncio.Lock(), type("Engine", (), {"variants": {"chess"}})(), threading.Lock()
+    with c.eng_lock:
+        check(await asyncio.wait_for(c.known(), 2) == {"chess"}, "the engine that runs was not used")
+    return "the load waits, chess does not"
+
+
+async def test_stays_open(v):
+    """What the reader opened in an older answer is still open after the next answer and after the whole window is drawn again."""
+    c = (await v.post("chat", mode="code", folder=str(OUT / "speed"), perm="yolo"))["id"]
+    (OUT / "speed").mkdir(parents=True, exist_ok=True)
+
+    async def run(calls):
+        await v.post("test_script", chat=c, calls=calls)
+        await v.post("send", chat=c, text="go")
+        t0 = time.time()
+        while (await v.get(f"chat?id={c}"))["state"] != "done":
+            check(time.time() - t0 < 60, "no end")
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.5)
+    try:
+        await v.page.evaluate("id => import('/ui/thread.js').then(m => m.openChat(id))", c)
+        await run([{"name": "run_command", "arguments": {"command": "echo hello"}}])
+        await v.page.evaluate("document.querySelector('#thread [data-step=command]').click()")
+        seen, look = [], "!document.querySelector('#thread .detail').hidden"
+        for what in ("click", "next answer", "drawing"):
+            if what == "next answer":
+                await run([])
+            if what == "drawing":
+                await v.page.evaluate("import('/ui/core.js').then(m => m.fire('render'))")
+                await asyncio.sleep(0.2)
+            seen.append(await v.page.evaluate(look))
+        check(seen == [True] * 3, f"open after the click, the next answer, the drawing: {seen}")
+    finally:
+        await v.post("delete_chat", id=c)
+    return "open until it is closed by hand"

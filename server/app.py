@@ -160,13 +160,23 @@ class App:
             if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
-
+        self.sure = self.models.sure = asyncio.create_task(self.recheck())
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
 
+    async def recheck(self):
+        """The window did not wait for the trial of the engine. No model loads until it is done, so a first question waits for it as it always did."""
+        async with self.agent.gpu:
+            try:
+                if await asyncio.to_thread(hwmod.recheck, self.hw):
+                    print("another engine build works now:", self.hw["build"], file=sys.stderr)
+                    self.emit("hw", self.hw)  # the window has already shown the other one
+            except Exception as e:
+                print("recheck:", type(e).__name__, e, file=sys.stderr)
+
     async def preload(self):
         """Load the everyday model while the user is still reading the home screen; the first words then come without the load."""
-        await asyncio.sleep(1.5)
+        await asyncio.gather(asyncio.sleep(1.5), self.sure)
         mid = next((m for m in ((catalog.here(self.models.models, "qwen4-35b"), catalog.here(self.models.models, "ornith-9b")) if self.hw["ram_mb"] >= 24000 and not self.jarvis.cfg()["on"] else (catalog.here(self.models.models, "ornith-9b"),)) if m in self.models.models), None)
         used, total = await asyncio.to_thread(hwmod.gpu_memory)
         if mid and not self.agent.tasks and not self.agent.gpu.locked() and self.models.slots["main"].proc is None and (not total or used < total // 2):  # another program may need the card
@@ -183,6 +193,7 @@ class App:
 
     async def cleanup(self, _):
         self.ticker.cancel()
+        self.sure.cancel()
         if getattr(self, "early", None):
             self.early.cancel()
         for t in list(self.agent.tasks.values()):
@@ -515,6 +526,7 @@ class App:
 
     async def post_load(self, req):
         d = await req.json()
+        await asyncio.wait([self.sure])  # the size of the memory depends on the card
         await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
         return _json(self.models.status())
 

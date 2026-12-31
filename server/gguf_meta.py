@@ -1,15 +1,44 @@
 """Reads the metadata of a GGUF file (never the weights), so limits come from the model itself."""
+import json
 import os
 import re
 import struct
-from functools import lru_cache
 from pathlib import Path
+
+from paths import CACHE
 
 _FMT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 
 
-@lru_cache(maxsize=64)
+HEADS = CACHE / "heads.json"  # what was read before: a head holds half a million short texts, and there is one for every model and each of its parts
+_heads = None
+
+
 def read_meta(path):
+    """The head of a file. It is read once; after that it comes from the cache folder until the size or the time of the file is another one."""
+    global _heads
+    s = os.stat(path)
+    if _heads is None:
+        try:
+            _heads = json.loads(HEADS.read_text("utf8"))
+            assert all(len(v) == 3 and isinstance(v[2], dict) for v in _heads.values())
+        except Exception:  # whatever stands in it: the files are read again
+            _heads = {}
+    k = Path(path).as_posix().split(":")[-1]  # the letter of the drive is another one on every PC
+    if (got := _heads.get(k)) and got[:2] == [s.st_size, s.st_mtime_ns]:
+        return got[2]
+    out = _read(path)
+    _heads[k] = [s.st_size, s.st_mtime_ns, out]
+    try:
+        tmp = HEADS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_heads), "utf8")
+        os.replace(tmp, HEADS)
+    except (OSError, ValueError):
+        pass  # it is read again at the next start
+    return out
+
+
+def _read(path):
     out = {}
     with open(path, "rb") as f:
         def num(fmt):

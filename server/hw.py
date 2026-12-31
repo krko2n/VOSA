@@ -1,5 +1,6 @@
 """Finds the GPU, memory and driver, and picks the llama.cpp build that works on this PC."""
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import psutil
 
-from paths import BIN, ROOT
+from paths import BIN, CACHE, ROOT
 
 NO_WINDOW = 0x08000000
 SMI = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
@@ -71,6 +72,22 @@ def _nvml():
         return None
 
 
+def _card_facts():
+    """(name, driver, CUDA version) in one go: from the driver itself, or from two starts of nvidia-smi."""
+    if _card:
+        try:
+            lib, card = _card
+            name, driver, v = ctypes.create_string_buffer(96), ctypes.create_string_buffer(80), ctypes.c_int()
+            if not (lib.nvmlDeviceGetName(card, name, 96) or lib.nvmlSystemGetDriverVersion(driver, 80) or lib.nvmlSystemGetCudaDriverVersion_v2(ctypes.byref(v))) and name.value and v.value > 0:
+                return name.value.decode("utf8", "replace").strip(), driver.value.decode("utf8", "replace").strip(), float(f"{v.value // 1000}.{v.value % 1000 // 10}")
+        except (OSError, AttributeError, TypeError):
+            pass  # an old driver does not know one of them
+    lines = _run([SMI, "--query-gpu=name,driver_version", "--format=csv,noheader"]).strip().splitlines()
+    name, driver = [x.strip() for x in (lines or [","])[0].split(",")][:2]
+    m = re.search(r"CUDA (?:UMD )?Version:\s*([0-9.]+)", _run([SMI]))
+    return name, driver, float(m[1]) if m else 0.0
+
+
 def gpu_memory():
     """(used, total) in MB for the first NVIDIA card, or (0, 0)."""
     if _card is not False and (got := _nvml()):
@@ -80,28 +97,83 @@ def gpu_memory():
     return (int(m[1]), int(m[2])) if m else (0, 0)
 
 
+FOUND = CACHE / "builds.json"  # which build worked on which PC
+
+
+def _key(name, driver, cuda):
+    """Everything that decides which build works: another driver, card or engine file is a new question."""
+    files = []
+    for b in BUILDS:
+        try:
+            s = exe(b).stat()
+            files.append([b, s.st_size, int(s.st_mtime)])
+        except OSError:
+            files.append([b, 0, 0])
+    return json.dumps([name, driver, cuda, files])
+
+
+def _found():
+    try:
+        d = json.loads(FOUND.read_text("utf8"))
+        return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("build"), str)}
+    except Exception:  # whatever stands in it: the builds are tried again
+        return {}
+
+
+def _try_builds(total, cuda):
+    if total and cuda >= 13.0 and build_works("cuda13", "CUDA0"):
+        return "cuda13"
+    if total and cuda >= 12.4 and build_works("cuda12", "CUDA0"):
+        return "cuda12"
+    return "vulkan" if build_works("vulkan", r"Vulkan0.*" if total else r"Vulkan0.*(Radeon|AMD|Arc)") else "cpu"
+
+
 def detect():
+    """What this PC has. The build is the one that worked here the last time, so that the window does not wait for a trial of the engine; recheck() tries it again once the window is there."""
     limit = int(os.environ.get("VOSA_VRAM_LIMIT_MB") or 0)  # school-PC profile for the tests
     used, total = gpu_memory()
     name = driver = ""
     cuda = 0.0
     if total:
-        name, driver = [x.strip() for x in _run(
-            [SMI, "--query-gpu=name,driver_version", "--format=csv,noheader"]).strip().splitlines()[0].split(",")][:2]
-        m = re.search(r"CUDA (?:UMD )?Version:\s*([0-9.]+)", _run([SMI]))
-        cuda = float(m[1]) if m else 0.0
-    build = "cpu"
-    if total and cuda >= 13.0 and build_works("cuda13", "CUDA0"):
-        build = "cuda13"
-    elif total and cuda >= 12.4 and build_works("cuda12", "CUDA0"):
-        build = "cuda12"
-    elif build_works("vulkan", r"Vulkan0.*" if total else r"Vulkan0.*(Radeon|AMD|Arc)"):
-        build = "vulkan"
-    vram = min(total, limit) if limit else total
+        name, driver, cuda = _card_facts()
+    pc = os.environ.get("COMPUTERNAME", "")
+    old = _found().get(pc) or {}
+    remembered = old.get("key") == _key(name, driver, cuda) and old.get("build") in BUILDS
+    hw = {"gpu": name or "no NVIDIA card", "driver": driver, "cuda": cuda, "build": "cpu", "vram_mb": 0, "vram_real_mb": total, "limited": bool(limit)}
+    _use(hw, old["build"] if remembered else _try_builds(total, cuda), limit)
+    hw["sure"] = not remembered
+    if not remembered:
+        _keep(hw, pc)
     ram = psutil.virtual_memory().total // 2**20
-    return {"gpu": name or "no NVIDIA card", "driver": driver, "cuda": cuda, "build": build,
-            "vram_mb": vram if build != "cpu" else 0, "vram_real_mb": total, "limited": bool(limit),
-            "ram_mb": ram, "cores": psutil.cpu_count(logical=False) or 4, "computer": os.environ.get("COMPUTERNAME", "")}
+    return {**hw, "ram_mb": ram, "cores": psutil.cpu_count(logical=False) or 4, "computer": pc}
+
+
+def _use(hw, build, limit=None):
+    limit = int(os.environ.get("VOSA_VRAM_LIMIT_MB") or 0) if limit is None else limit
+    vram = min(hw["vram_real_mb"], limit) if limit else hw["vram_real_mb"]
+    hw["build"], hw["vram_mb"] = build, vram if build != "cpu" else 0
+
+
+def _keep(hw, pc):
+    name = hw["gpu"] if hw["vram_real_mb"] else ""
+    try:
+        tmp = FOUND.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**_found(), pc: {"key": _key(name, hw["driver"], hw["cuda"]), "build": hw["build"]}}), "utf8")
+        os.replace(tmp, FOUND)
+    except OSError:
+        pass  # the next start tries the builds again
+
+
+def recheck(hw):
+    """The trial that detect() left out. hw is changed in place when another build works now, for example after an antivirus took a file away. True when it changed."""
+    if hw["sure"]:
+        return False
+    was, now = hw["build"], _try_builds(hw["vram_real_mb"], hw["cuda"])
+    hw["sure"] = True
+    if now != was:
+        _use(hw, now)
+        _keep(hw, hw["computer"])
+    return now != was
 
 
 def memory(hw):

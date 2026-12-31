@@ -85,6 +85,7 @@ class Slot:
 
 
 class Manager:
+    sure = None  # the trial of the engine after the start (App.recheck)
     beside = False  # Jarvis is on: every model leaves room for the hearing
 
     def __init__(self, hw, emit=lambda *a: None):
@@ -245,6 +246,8 @@ class Manager:
         """Make sure this model is loaded with at least this context; returns its address."""
         if int(os.environ.get("VOSA_TEST_SLOT") or 0) and not os.environ.get("VOSA_BINS"):  # two test windows with models would fight over the card, the RAM and the ports
             raise LoadError("Only the first self-test window may load a model.")
+        if self.sure and not self.sure.done():  # right after the start: which engine works here is still being tried
+            await asyncio.wait([self.sure])
         s = self.slots[slot]
         async with s.lock:
             if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:

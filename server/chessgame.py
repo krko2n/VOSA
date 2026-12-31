@@ -1,8 +1,10 @@
 """Chess in VOSA: all variants, you against a model or the engine, model against model, player profiles and game review."""
 import asyncio
+import functools
 import json
 import random
 import re
+import sys
 import threading
 import time
 
@@ -14,7 +16,11 @@ import me
 from chessfree import (REVIEW_SCHEMA, apply_free, ascii_board, check_end_free, check_end_rules, extract_move, history_text, is_plausibly_legal,
                        match_move, material, norm_san, parse_free, result_text, sf, short, side_to_move)
 
-VARIANTS = sorted(v for v in sf.variants() if not sf.two_boards(v))
+@functools.cache
+def variants():
+    return sorted(v for v in sf.variants() if not sf.two_boards(v))
+
+
 TABLE = """create table if not exists chess(id integer primary key, variant text, mode text, white text, black text, start_fen text, moves text default '',
  status text default 'active', result text default '*', reason text default '', settings text default '{}', meta text default '[]', review text,
  created real, ended real)"""
@@ -35,13 +41,22 @@ class Chess:
         r.add_get("/api/chess_games", self.games)
         r.add_get("/api/chess_players", self.players)
         r.add_post("/api/chess", self.act)
-        app.web.on_startup.append(self.resume)
+        self.names, self.first = None, asyncio.Lock()
         app.web.on_cleanup.append(self.close)
 
-    async def resume(self, _):
-        self.names = set()  # without the engine program the models still play
-        self.names = await asyncio.to_thread(lambda: self.engine(lambda e: e.variants - OTHER_RULES))
-        await asyncio.to_thread(self.rest, 0)  # it holds 365 MB; the next game starts it again
+    async def known(self):
+        """The variants that the engine plays. It is asked when the first game is prepared, not at every start of VOSA: until then the window would wait for a program of 365 MB."""
+        async with self.first:
+            if self.names is None and (e := self.eng):  # it runs already, perhaps for a review that takes half a minute: it said this when it started
+                self.names = e.variants - OTHER_RULES
+            if self.names is None:
+                try:
+                    self.names = await asyncio.to_thread(lambda: self.engine(lambda e: e.variants - OTHER_RULES))
+                    await asyncio.to_thread(self.rest, 0)  # the next game starts it again
+                except (RuntimeError, OSError) as e:
+                    self.names = set()  # without the engine program the models still play
+                    print("chess engine:", type(e).__name__, e, file=sys.stderr)
+        return self.names
 
     async def close(self, _):
         for t in self.tasks.values():
@@ -90,7 +105,7 @@ class Chess:
 
     def review_engine(self, g, fens, uci, valid, note):
         def go(e):
-            if g["variant"] not in self.names:
+            if g["variant"] not in e.variants - OTHER_RULES:
                 return None
             e.set_variant(g["variant"])
             e.send("setoption name Skill Level value 20")
@@ -341,8 +356,9 @@ class Chess:
 
     # ---------- routes ----------
     async def info(self, req):
-        return web.json_response({"variants": [{"id": v, "title": V.title(v), "rules": V.rules(v), "engine": v in self.names} for v in
-                                               sorted(VARIANTS, key=lambda v: (v != "chess", V.title(v).lower()))]})
+        names = await self.known()
+        return web.json_response({"variants": [{"id": v, "title": V.title(v), "rules": V.rules(v), "engine": v in names} for v in
+                                               sorted(variants(), key=lambda v: (v != "chess", V.title(v).lower()))]})
 
     async def games(self, req):
         out = self.db.q("select id,variant,mode,white,black,status,result,reason,created,moves from chess order by id desc limit 300")
@@ -378,10 +394,11 @@ class Chess:
         d = await req.json()
         do = d["do"]
         if do == "new":
-            if d["variant"] not in VARIANTS:
+            names = await self.known()
+            if d["variant"] not in variants():
                 raise ValueError("VOSA does not know this variant.")
             for p in (d["white"], d["black"]):
-                if p.startswith("engine:") and (p[7:] not in LEVELS or d["variant"] not in self.names):
+                if p.startswith("engine:") and (p[7:] not in LEVELS or d["variant"] not in names):
                     raise ValueError(f"The engine does not know {V.title(d['variant'])}. Pick a model as the opponent.")
                 if p != "you" and not p.startswith("engine:") and p not in self.app.models.models:
                     raise ValueError("That model is not on this SSD.")
