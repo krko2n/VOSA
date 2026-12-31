@@ -20,6 +20,7 @@ from lowrun import (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT
 from paths import CACHE, LOGS, MODELS_LLM
 
 SAVED = CACHE / "slots"
+HELD = SAVED / f"held-{os.getpid()}.bin"  # with its own number, so that a second VOSA does not touch the file of the first
 SAVED.mkdir(parents=True, exist_ok=True)
 
 PORTS = {k: p + 100 * int(os.environ.get("VOSA_TEST_SLOT") or 0) for k, p in {"main": 11710, "second": 11711, "checker": 11712}.items()}
@@ -105,9 +106,15 @@ class Manager:
     beside = False  # Jarvis is on: every model leaves room for the hearing
 
     def __init__(self, hw, emit=lambda *a: None):
+        import psutil
         self.hw, self.emit = hw, emit
         self.models = catalog.load()
-        (SAVED / "held.bin").unlink(missing_ok=True)  # left behind when VOSA was ended while it held one
+        self.held = None  # the file with the read state, while a model is loaded again with more memory
+        for old in SAVED.glob("held-*.bin"):  # left behind when VOSA was ended while it held one
+            n = old.stem[5:]
+            if not n.isdigit() or int(n) == os.getpid() or not psutil.pid_exists(int(n)):
+                with contextlib.suppress(OSError):
+                    old.unlink()
         self.slots = {n: Slot(n) for n in PORTS}
         self.history = []  # (time, event, slot, model): the tests read the order of swaps from here
         self.http, self.freed = None, 0.0
@@ -216,7 +223,7 @@ class Manager:
         s = self.slots["main"]
         if s.model != mid or s.state != "ready" or s.used_ctx < 4000:
             return None
-        f = SAVED / "held.bin"
+        f = HELD
         try:
             need = s.used_ctx * max(self.models[mid]["kv_bytes_per_token"], 1) * 1.2 + 2 * 2**30  # with room to spare for what hybrid models keep beside it
             if shutil.disk_usage(SAVED).free < need:
@@ -224,15 +231,24 @@ class Manager:
             http = await self.session()
             async with http.post(s.url + "/slots/0?action=save", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=120)) as r:
                 if r.status == 200:
+                    self.held = f
                     return f
                 print("hold:", (await r.text())[:300], file=sys.stderr, flush=True)
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
             print("hold:", type(e).__name__, e, file=sys.stderr, flush=True)
-        f.unlink(missing_ok=True)
+        finally:
+            if not self.held:  # also after Stop
+                self.drop()
         return None
 
+    def drop(self):
+        """The held file has several GB and is of no use after the moment it was made for. While the engine still has it open Windows keeps it: then it goes when the engine ends."""
+        self.held = None
+        with contextlib.suppress(OSError):
+            HELD.unlink()
+
     async def back(self, f):
-        """Give the freshly loaded model what it had read before. The file is removed in any case."""
+        """Give the freshly loaded model what it had read before."""
         try:
             http = await self.session()
             async with http.post(self.slots["main"].url + "/slots/0?action=restore", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=120)) as r:
@@ -242,9 +258,6 @@ class Manager:
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
             print("back:", type(e).__name__, e, file=sys.stderr, flush=True)
             return False
-        finally:
-            with contextlib.suppress(OSError):
-                f.unlink()
 
     async def ensure(self, mid, ctx, slot="main", gpu=True, tight=False, low=False):
         """Make sure this model is loaded with at least this context; returns its address."""
@@ -263,6 +276,8 @@ class Manager:
 
     async def _ensure(self, s, mid, ctx, slot, gpu, tight, low):
         if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:
+            if slot == "main" and not self.held:
+                self.drop()  # Stop came while it was written
             return s.url
         await self._stop(s)
         m = self.models[mid]
@@ -356,6 +371,8 @@ class Manager:
                 s.proc.kill()
                 await asyncio.to_thread(s.proc.wait)
             s.proc = s.model = None
+            if s.name == "main" and not self.held:
+                self.drop()
             self.freed = time.time()
             s.state, s.used_ctx = "empty", 0
             self.note("unloaded", s.name, mid)

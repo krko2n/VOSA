@@ -100,7 +100,10 @@ def _of_bytes(ext, b):
         return "\n\n".join(f"[page {i}]\n{pg.extract_text() or ''}" for i, pg in enumerate(PdfReader(io.BytesIO(b)).pages, 1))
     if ext == ".docx":
         from docx import Document
-        d = Document(io.BytesIO(b))
+        try:
+            d = Document(io.BytesIO(b))
+        except ValueError:  # its own words name the place of the bytes in memory, another one each time, and the model would read the whole chat again
+            raise ValueError("This is not a Word document, although its name says so.") from None
         rows = ["\t".join(c.text for c in r.cells) for t in d.tables for r in t.rows]
         return "\n".join([x.text for x in d.paragraphs] + rows)
     if ext in (".xlsx", ".xlsm"):

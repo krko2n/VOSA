@@ -1,0 +1,53 @@
+# VOSA's own tests in its real window on a Windows PC of GitHub. No graphics card there, so nothing that needs a big model.
+# Free for public repositories. By hand: Actions > Windows tests > Run workflow, with the names of the tests.
+name: Windows tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      names:
+        description: Tests to run, by name (empty = all that work without a graphics card)
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [basics, features, long, jarvis, engine]
+    defaults:
+      run:
+        working-directory: AI/VOSA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AI/VOSA
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Programs into bin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/cloud-setup.py ${{ matrix.part == 'jarvis' && 'voice' || '' }}
+      - name: A screen like the one of a PC
+        shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Tests
+        env:
+          VOSA_NO_BOARD: "1"
+          NAMES: ${{ inputs.names }}
+        run: bin/python/python.exe -X utf8 -I tools/cloud-tests.py ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.part }}
+          path: |
+            AI/VOSA/logs
+            AI/VOSA/temp/cloud-tests.txt

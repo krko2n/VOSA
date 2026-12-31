@@ -9,6 +9,7 @@ from guard import SECRET_FILE
 
 SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".in_use"}
 ONE_FILE = 1_000_000  # characters of one text file
+FRONT = 20_000  # characters of a --- header; real ones have a few hundred
 # what the tools of Claude Code are called here; a small model does not guess it
 NAMES = {"Bash": "run_command", "PowerShell": "run_command", "Read": "read_file", "Write": "write_file", "Edit": "edit_file", "MultiEdit": "edit_file", "Grep": "search_files", "Glob": "list_files",
          "Task": "subagent", "Agent": "subagent", "TodoWrite": "update_plan", "TaskCreate": "update_plan", "TaskUpdate": "update_plan", "WebSearch": "web_search", "AskUserQuestion": "ask_user", "Skill": "use_skill"}
@@ -22,19 +23,27 @@ def text_of(p):
 
 
 def front(text):
-    """The --- header of a file as a dict, and the body. A header that is not clean YAML, for example with a colon in the description, is read line by line."""
+    """The --- header of a file as a dict, and the body. A header that is not clean YAML, for example with a colon in the description, is read line by line.
+    So is one that uses *names for parts it repeats: a few hundred bytes of them can stand for more text than the memory holds."""
     m = re.match(r"\s*---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)(.*)", text, re.S)
     if not m:
         return {}, text
     import yaml
+
+    class Loader(yaml.SafeLoader):  # not the C one: a header of nothing but [ ends the whole program there, here it is only an error
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                raise yaml.YAMLError("repeated parts")
+            return super().compose_node(parent, index)
     try:
-        d = yaml.load(m[1], Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        d = yaml.load(m[1], Loader=Loader) if len(m[1]) <= FRONT else None
         if isinstance(d, dict):
+            str(d)  # what cannot be written as text, like a number with 5000 digits, must show up here
             return {str(k): v for k, v in d.items() if v is not None}, m[2]
-    except (yaml.YAMLError, ValueError):
+    except Exception:  # the loader also lets KeyError, AttributeError and RecursionError out
         pass
     out, last = {}, None
-    for line in m[1].splitlines():
+    for line in m[1][:FRONT].splitlines():
         k = re.match(r"([\w-]+):(?:\s+(.*)|$)", line)
         if k:
             last = k[1]
@@ -71,6 +80,19 @@ def inside(p, folder):
     return Path(p).resolve().is_relative_to(Path(folder).resolve())
 
 
+def far(p):
+    """A path to another PC (//host/share). Only asking whether it exists already sends the name and the password hash of the user there."""
+    return bool(re.match(r"[\\/]{2}", str(p)))
+
+
+def within(folder, x):
+    """folder/x, or None when x is not a relative path or leads out. Told from the text first, so that nothing outside is touched."""
+    if not isinstance(x, str) or re.match(r"[\\/~]|[A-Za-z]:", x) or "\0" in x:
+        return None
+    p = Path(folder) / x
+    return p if inside(p, folder) else None
+
+
 # ---------- skills ----------
 def skill(f):
     h, body = parsed(f)
@@ -79,16 +101,16 @@ def skill(f):
     return {"name": name, "about": about, "path": str(f), "body": body, "mode": words(h.get("mode")), "listed": not yes(h.get("disable-model-invocation")), "menu": yes(h.get("user-invocable"), True)}
 
 
-def skills_in(root):
-    """The skills of one folder: root/<name>/SKILL.md, or root itself."""
+def skills_in(root, bad=None):
+    """The skills of one folder: root/<name>/SKILL.md, or root itself. One that cannot be read is left out; bad(file, error) hears of it."""
     root = Path(root)
     found = [root / "SKILL.md"] if (root / "SKILL.md").is_file() else sorted(root.glob("*/SKILL.md")) if root.is_dir() else []
     out = []
     for f in found:
         try:
             out.append(skill(f))
-        except OSError:
-            continue
+        except Exception as e:
+            bad and bad(f, e)
     return out
 
 
@@ -113,16 +135,17 @@ def command(f, root=None):
     h, body = parsed(f)
     name = ":".join(Path(f).relative_to(root).with_suffix("").parts) if root else Path(f).stem
     body = re.sub(r"!`([^`\n]+)`", r"(run `\1` first and use what it shows)", body)
-    body = re.sub(r"```!\s*\n(.*?)```", r"Run this first and use what it shows:\n```\n\1```", body, flags=re.S)
+    body = re.sub(r"```![ \t]*\n(.*?)```", r"Run this first and use what it shows:\n```\n\1```", body, flags=re.S)
     return {"name": name, "about": words(h.get("description")), "text": body.strip()}
 
 
-def commands_in(root):
+def commands_in(root, bad=None):
     out = []
     for f in sorted(Path(root).rglob("*.md")) if Path(root).is_dir() else []:
         try:
             c = command(f, root)
-        except OSError:
+        except Exception as e:
+            bad and bad(f, e)
             continue
         if c["text"]:
             out.append({**c, "path": str(f)})
@@ -144,12 +167,13 @@ def helper(f):
     return {"name": words(h["name"]), "about": words(h["description"]), "text": body.strip(), "path": str(f), "can": sorted(can) if can is not None else None}
 
 
-def helpers_in(paths):
+def helpers_in(paths, bad=None):
     out = []
     for f in paths:
         try:
             a = helper(f)
-        except OSError:
+        except Exception as e:
+            bad and bad(f, e)
             continue
         if a:
             out.append(a)
@@ -166,8 +190,8 @@ def manifest(folder):
 
 def _some(folder, v, default):
     """Paths of a manifest inside the plugin; a path that leads out of it is left out."""
-    ps = [Path(folder) / x for x in ([v] if isinstance(v, str) else v if isinstance(v, list) else default) if isinstance(x, str)]
-    return [p for p in ps if p.exists() and inside(p, folder)]
+    ps = [within(folder, x) for x in ([v] if isinstance(v, str) else v if isinstance(v, list) else default)]
+    return [p for p in ps if p and p.exists()]
 
 
 def servers_of(d):
@@ -204,7 +228,7 @@ def plugin(folder):
     agents = [y for x in _some(folder, p.get("agents"), ["agents"]) for y in (sorted(x.rglob("*.md")) if x.is_dir() else [x])]
     left = [n for n, there in (("hooks", p.get("hooks") or (folder / "hooks/hooks.json").is_file()), ("language servers", p.get("lspServers") or (folder / ".lsp.json").is_file()),
                                ("workflows", (folder / "workflows").is_dir()), ("online tool servers", any(not s.get("command") for s in servers.values()))) if there]
-    return {"id": folder.name, "name": p.get("displayName") or p.get("name") or folder.name, "about": words(p.get("description")), "folder": folder, "servers": {k: s for k, s in servers.items() if s.get("command")},
+    return {"id": folder.name, "name": words(p.get("displayName") or p.get("name")) or folder.name, "about": words(p.get("description")), "folder": folder, "servers": {k: s for k, s in servers.items() if s.get("command")},
             "prompts": prompts, "skills": _some(folder, p.get("skills"), []) + _some(folder, None, ["skills"]), "agents": agents, "left": left, "default": p.get("defaultEnabled") is not False}
 
 
@@ -214,8 +238,21 @@ SECRET_TEXT = re.compile(r"\b(sk|pk|ghp|gho|ghs|github_pat|glpat|xox[abp]|AKIA|A
 SECRET_FLAG = re.compile(r"^--?[\w-]*(key|token|secret|passw|pwd|auth|credential)[\w-]*$", re.I)
 
 
+def checked(server):
+    """The server itself, or a ValueError that says what is wrong with it."""
+    args, env = server.get("args") or [], server.get("env") or {}
+    if not isinstance(server.get("command"), str):
+        raise ValueError("Its command is not a text.")
+    if not isinstance(args, list) or any(isinstance(x, (list, dict)) for x in args):
+        raise ValueError("Its args are not a list of texts.")
+    if not isinstance(env, dict) or any(isinstance(x, (list, dict)) for x in env.values()):
+        raise ValueError("Its env is not a list of names with a text each.")
+    return server
+
+
 def take_secrets(server):
     """(server with ${vault:NAME} in place of each password, {NAME: value}). What only names a variable of Windows, like ${GITHUB_TOKEN}, stays."""
+    checked(server)
     out, box = {"command": str(server["command"]), "args": [], "env": {}}, {}
     var = lambda v: re.fullmatch(r"\$\{[^}]+\}", v)
 
@@ -256,21 +293,32 @@ def expand(s, env, vault, folder):
 
 
 # ---------- CLAUDE.md ----------
+def uncommented(s):
+    """Without <!-- comments -->, in one pass: a pattern looks through the whole rest again for each one that is never closed."""
+    out, at = [], 0
+    while (a := s.find("<!--", at)) >= 0 and (b := s.find("-->", a + 4)) >= 0:
+        out.append(s[at:a])
+        at = b + 3
+    return "".join(out) + s[at:]
+
+
 def instructions(f, depth=4, seen=None):
     """A CLAUDE.md with the files it names with @path put in their place, as Claude Code does it (four levels deep, not inside code)."""
     f, seen = Path(f), seen if seen is not None else set()
     seen.add(str(f.resolve()))
     out, code = [], False
-    for line in re.sub(r"<!--.*?-->", "", front(text_of(f))[1], flags=re.S).splitlines():
+    for line in uncommented(front(text_of(f))[1]).splitlines():
         code ^= line.lstrip().startswith("```")
 
         def one(m):
             p = Path(os.path.expanduser(m[1].replace("\\ ", " ")))
-            p = p if p.is_absolute() else f.parent / p
             try:
+                if far(p):
+                    return m[0]
+                p = p if p.is_absolute() else f.parent / p
                 if depth and p.suffix.lower() in (".md", ".txt", "") and p.is_file() and str(p.resolve()) not in seen and not SECRET_FILE.search(p.name):
                     return instructions(p, depth - 1, seen)
-            except OSError:
+            except (OSError, ValueError):
                 pass
             return m[0]
         out.append(line if code else re.sub(r"(?<![\w`])@((?:~|\.{1,2}|[A-Za-z]:)?(?:\\ |[^\s`\\])+)", one, line))

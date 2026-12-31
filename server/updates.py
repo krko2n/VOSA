@@ -96,10 +96,10 @@ class Updates:
             for part in (self.engine, self.models, self.rules, *([self.fresh] if self.s["new"] else [])):
                 try:
                     found += await part(http)
-                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, OSError) as e:
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, OSError, TypeError, AttributeError) as e:  # also an answer of another shape than expected: the daily look must never end for good
                     wrong.append(f"{part.__name__}: {type(e).__name__}")
-        if len(wrong) < 2:
-            self.put(found=found, last=time.time())
+        if len([w for w in wrong if not w.startswith("rules:")]) < 2:  # the prompt is one small file: when only it could not be read, what the others found still counts
+            self.put(found=[f for f in found if not self.stale(f)], last=time.time())  # an install may have finished while the lists were fetched
         return wrong
 
     @staticmethod
@@ -155,18 +155,34 @@ class Updates:
 
     async def rules(self, http):
         """A global prompt with a higher version number. It is small, so its text comes with the look and is checked here; nothing is downloaded later."""
-        async with http.get(f"{GITHUB}/repos/{RULES}/contents/server/global-prompt.md") as r:
+        async with http.get(f"{GITHUB}/repos/{RULES}/contents/server/global-prompt.md?ref=main") as r:
             if r.status != 200:
                 return []  # no such file: nothing newer
             d = await r.json(content_type=None)
-        text = base64.b64decode(d["content"]).decode("utf8").replace("\r\n", "\n")
+        if not isinstance(d, dict) or not isinstance(d.get("content"), str):
+            raise ValueError("GitHub did not answer with the file")
+        text = base64.b64decode(d["content"]).decode("utf8").removeprefix("\ufeff").replace("\r\n", "\n")
         head, parts = prompt.check(text)
         if head["version"] <= prompt.version():
             return []
-        now = {line for s in prompt.LIMIT for line in prompt.sent(*prompt.load(), s)}
-        new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in now]
+        was = prompt.load()
+        new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in prompt.sent(*was, s)]  # per section: a rule that moves to another place counts as new there
+        gone = [line for s in prompt.LIMIT for line in prompt.sent(*was, s) if line not in prompt.sent(head, parts, s)]
+        told = "".join(f"\n{title}\n" + "\n".join("- " + line for line in lines) for title, lines in (("New or changed:", new), ("Taken out:", gone)) if lines) + "\n" if new or gone else " The rules themselves stay as they are."
+        # every rule that comes or goes in full: nothing may be installed that he could not read first
         return [{"id": "prompt", "kind": "prompt", "name": "Global prompt", "from": f"version {prompt.version()}", "to": f"version {head['version']}", "size": len(text.encode()), "files": [], "body": text,
-                 "text": "The rules every chat starts with. " + ("New or changed: " + " ".join(new)[:600] if new else "Some rules are taken out; none is new.") + " You can go back in Settings."}]
+                 "sum": hashlib.sha256(text.encode()).hexdigest()[:16], "text": f"The rules every chat starts with.{told} You can go back in Settings."}]
+
+    @staticmethod
+    def stale(f):
+        """An offered global prompt that is not newer than the one in use any more."""
+        n = re.search(r"\d+$", f.get("to") or "")
+        return f["kind"] == "prompt" and (not n or int(n[0]) <= prompt.version())
+
+    def seen(self, ids, plan):
+        """The ids without a global prompt that is another text than the one he planned: that one is not installed unseen, its card asks again."""
+        same = any(f["id"] == "prompt" and f.get("sum") == plan.get("rules") for f in self.s["found"])
+        return [i for i in ids if i != "prompt" or same]
 
     async def fresh(self, http):
         """At most one model that is new, much used, known to the engine that is installed, and fits this PC. From one careful maker of GGUF files."""
@@ -260,7 +276,7 @@ class Updates:
         finally:
             self.job = None
             ids = {u["id"] for u in done}
-            self.put(plan=None, found=[f for f in self.s["found"] if f["id"] not in ids],
+            self.put(plan=None, found=[f for f in self.s["found"] if f["id"] not in ids and not self.stale(f)],
                      result={"time": time.time(), "done": [f"{u['name']}, {u['to']}" if u["kind"] in ("engine", "prompt") else u["name"] for u in done], "bad": bad} if done or bad else None)
         for u in done:
             for x in STORE.glob(u["id"] + "-*"):
@@ -486,7 +502,11 @@ class Updates:
                 if time.time() - p["at"] > 3 * 3600:  # VOSA was closed at 3:00
                     self.put(plan={**p, "at": at_three(), "missed": True})
                 elif not self.app.agent.tasks and await asyncio.to_thread(self.free):
-                    self.start(p["ids"])
+                    ids = self.seen(p["ids"], p)
+                    if any(f["id"] in ids for f in self.s["found"]):
+                        self.start(ids)
+                    else:
+                        self.put(plan=None)
                 elif time.time() - p["at"] > 2.5 * 3600:
                     self.put(plan={**p, "at": at_three(), "missed": True})
                 else:
@@ -494,14 +514,22 @@ class Updates:
 
     async def post(self, req):
         d = await req.json()
-        do, ids = d["do"], d.get("ids") or [f["id"] for f in self.s["found"]]
+        do, ids = d["do"], d.get("ids") or self.shown()["card"]  # without a choice: what the card offers, not what he put off or took back
         if do == "look":
             wrong = await self.look()
             return web.json_response({**self.shown(), "wrong": wrong})
+        have = {f["id"] for f in self.s["found"]}
         if do == "now":
+            p = self.s["plan"]
+            if d.get("plan") and p:  # "Update now" on the planned card starts the plan, with the same care as the night does; when nothing of it is left, the card of the newer version asks again
+                ids = self.seen(p["ids"], p)
+                if not any(i in have for i in ids):
+                    self.put(plan=None)
             self.start(ids)
         elif do == "schedule":
-            self.put(plan={"ids": ids, "at": at_three()})
+            ids = [i for i in ids if i in have]
+            if ids:
+                self.put(plan={"ids": ids, "at": at_three(), "rules": next((f.get("sum") for f in self.s["found"] if f["id"] == "prompt" and "prompt" in ids), None)})  # the version of the global prompt whose rules he saw
         elif do == "unplan":
             self.put(plan=None)
         elif do == "later":  # quiet for a week, or until there is something newer
@@ -523,12 +551,15 @@ class Updates:
                 self.build = build
             self.put(found=[f for f in self.s["found"] if f["id"] != "engine"])
         elif do == "prompt_back":
-            if not prompt.can_go_back() or self.task and not self.task.done():
+            if self.task and not self.task.done():
+                raise ValueError("An update is running. Go back when it is done.")
+            if not prompt.can_go_back():
                 raise ValueError("There is no older global prompt to go back to.")
             was = prompt.version()
             async with self.app.agent.alone():
                 await asyncio.to_thread(prompt.back)
-            self.put(found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
+            plan = self.s["plan"] and {**self.s["plan"], "ids": [i for i in self.s["plan"]["ids"] if i != "prompt"]}
+            self.put(plan=plan if plan and plan["ids"] else None, found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
         return web.json_response(self.shown())
 
 

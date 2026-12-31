@@ -27,6 +27,18 @@ def label_low(folder):
     return r.returncode == 0
 
 
+_own = asyncio.Lock()
+_opened = False
+
+
+async def open_own():
+    """The folders where everything with low rights may write, opened once. Whoever starts such a program calls this first: on a fresh VOSA the browser or a plugin can come before the first command."""
+    global _opened
+    async with _own:  # several plugins start side by side
+        if not _opened:
+            _opened = all([await asyncio.to_thread(label_low, d) for d in (OUTPUT, SCRATCH, HOME / "low")])
+
+
 class Sandbox:
     def __init__(self):
         self.proc = None
@@ -36,8 +48,7 @@ class Sandbox:
         self.on_end = lambda i: None  # a program that outlived its command has ended
 
     async def start(self):
-        for d in (OUTPUT, SCRATCH, HOME / "low"):
-            await asyncio.to_thread(label_low, d)
+        await open_own()
         self.proc = await asyncio.create_subprocess_exec(
             str(PYTHON), "-I", str(HERE / "lowrun.py"), str(PYTHON), "-I", str(HERE / "worker.py"),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(LOGS / "app" / "worker.log", "wb"),
