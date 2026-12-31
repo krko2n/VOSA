@@ -12,6 +12,7 @@ from pathlib import Path
 import catalog
 import craft
 import diffs
+import folders
 import guard
 import me
 import night
@@ -24,7 +25,6 @@ from paths import BASH, OUTPUT
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
 MAX_STEPS, CODE_STEPS = 60, 400  # in Code mode 60 ended 9 of 18 runs on real projects in the middle of good work (26 Dec 2026); going in circles is noticed in other ways
 TOOL_CAP = 9000
-PHOTO = 100_000_000
 FULL = 0.82  # from here on the older steps of a running job become a summary
 FILE_WISH = re.compile(r"file|save|store|document|script|code|program|\bapp\b|page|site|html|css|json|csv|excel|word|pdf|\btable\b|folder|project|canvas|note|letter|essay|report|write|create|make|build|edit|change|fix|add|"
                        r"soubor|ulo[z\u017e]|dokument|skript|k[o\u00f3]d|str[a\u00e1]nk|slo[z\u017e]k|tabulk|pozn[a\u00e1]m|dopis|napi[s\u0161]|vytvo|ud[e\u011b]lej|postav|uprav|zm[e\u011b][n\u0148]|oprav|p[r\u0159]idej|\.\w{1,5}\b", re.I)
@@ -66,6 +66,7 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
+        self.written, self.said = {}, None  # what stands in the database already: id of a part -> (the part, a copy of it, its JSON); the text in the search index
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
     def add(self, **b):
@@ -81,8 +82,24 @@ class Turn:
 
     def save(self):
         self.saved = time.time()
-        text = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text")
-        self.agent.db.save_message(self.mid, text, self.blocks, self.llm, self.meta)
+        text, db = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text"), self.agent.db
+        was, self.written = self.written, {}
+        db.x("update messages set text=?,blocks=?,llm=?,meta=? where id=?", text, self._json(self.blocks, was), self._json(self.llm, was), json.dumps(self.meta), self.mid)
+        if text != self.said:
+            db.x("update fts set text=? where rowid=? and msg=?", text, db.rows[self.mid], self.mid)
+            self.said = text
+
+    def _json(self, parts, was):
+        """The parts as JSON. After hundreds of steps nearly all of them are as they were at the last save, and the window stood still while all of it was written out again."""
+        out = []
+        for m in parts:
+            have = was.get(id(m))
+            if not have or have[0] is not m or have[1] != m:
+                plain = parts is self.llm or all(v is None or type(v) in (str, int, float, bool) for v in m.values())  # a list inside, like the steps of a plan, could change without a trace
+                have = (m, dict(m) if plain else None, json.dumps(m))
+            self.written[id(m)] = have
+            out.append(have[2])
+        return "[" + ", ".join(out) + "]"
 
 
 class Agent:
@@ -94,7 +111,6 @@ class Agent:
         self.commands = {}    # chat id -> worker id of the running command
         self.background = {}  # chat id -> worker ids of servers it started
         self.gpu = asyncio.Lock()
-        self.photo = (None, {}, {})  # the files of a project as they were before the last command
         self.told = {}        # chat id -> folder the model was told about
         self.extra_tools = {}  # name -> (schema, module, handler), filled by the other features
         self.scripts = {}      # self-tests only: tool calls a chat's model is made to ask for (see tests/t_2_permissions.py)
@@ -292,6 +308,8 @@ class Agent:
         self.db.set_chat(chat_id, state="working")
         self.emit("chat", self.db.chat(chat_id))
         self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
+        if chat["mode"] == "code":
+            turn.early = asyncio.create_task(self._early(chat_id, chat["folder"]))
         state = "done"
         try:
             await self.gpu.acquire()
@@ -498,6 +516,7 @@ class Agent:
         budget = craft.ponder(level, pace, chat["mode"] == "code")
         wish = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
         wish = wish if isinstance(wish, str) else " ".join(p.get("text", "") for p in wish)
+        talk = False  # only words from now on. The tools stay in the request: without them its start differs, and the model would read the whole chat again
         most, base, kept = night.STEPS if turn.night else CODE_STEPS if chat["mode"] == "code" and not sub else MAX_STEPS, len(msgs), len(turn.llm)
         for _ in range(most):
             if turn.steers and not sub:
@@ -544,7 +563,7 @@ class Agent:
             if script is None:
                 room = craft.looks(budget, level, spent, turn.work.changes > seen) if early else budget  # the last look over the work has its own limit
                 turn.job = asyncio.ensure_future(self._ask(chat, turn, (mid, size), msgs, schemas, on_delta, cur, level=level, thinking_budget_tokens=room if room > 0 else None,
-                                                           chat_template_kwargs={"enable_thinking": budget != 0}, prose=chat["mode"] != "code", **extra))
+                                                           chat_template_kwargs={"enable_thinking": budget != 0}, prose=chat["mode"] != "code", tool_choice="none" if talk and schemas else None, **extra))
                 try:
                     r = await turn.job
                 except asyncio.CancelledError:
@@ -555,6 +574,11 @@ class Agent:
                 finally:
                     turn.job = None
             used = r["used"]
+            if talk and (r["calls"] or "<tool_call>" in r["text"]):  # it asks for a tool all the same
+                r["calls"], r["text"] = [], r["text"].split("<tool_call>")[0].rstrip()
+                if cur["b"]:
+                    cur["b"]["text"] = r["text"]
+                    turn.push(cur["b"])
             if "</think>" in r["text"]:  # some models close their thinking late: what stands before the mark was still thinking
                 r["text"] = r["text"].split("</think>")[-1].strip() or r["text"].replace("</think>", "").strip()
                 if cur["b"]:
@@ -616,7 +640,7 @@ class Agent:
                     turn.add(**{k: v for k, v in early.items() if k != "id"})
                 return used
             if script is None and r["calls"] and all(done_before.get((c["name"], c["arguments"]), 0) >= 3 for c in r["calls"]):
-                schemas = []  # it goes in circles: the next step has to be an answer
+                talk = True  # it goes in circles: the next step has to be an answer
             for c in r["calls"]:
                 same = (c["name"], c["arguments"])
                 done_before[same] = done_before.get(same, 0) + 1
@@ -633,7 +657,7 @@ class Agent:
                         wrote[args.get("path")] = wrote.get(args.get("path"), 0) + 1
                         if chat["mode"] == "chat" and max(wrote.values()) >= 4 or len(wrote) >= 8 and chat["mode"] == "chat":  # nobody asked for a project here
                             result += "\nThat is enough writing. Answer the user now in words."
-                            schemas = []
+                            talk = True
                 except (json.JSONDecodeError, KeyError, TypeError) as e:
                     result = f"Wrong arguments: {type(e).__name__}: {e}. {c['name']} takes {', '.join((shapes.get(c['name'], {}).get('parameters') or {}).get('properties') or ['nothing'])}."
                     turn.add(type="step", icon="hand", text=f"`{c['name']}` was called wrongly", detail=result, status="failed")
@@ -807,39 +831,22 @@ class Agent:
         return part + more
 
     def _search_files(self, path, a, folder):
-        out, needle = [], a["text"].lower()
-        for d, dirs, files in os.walk(path):
-            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
-            for f in files:
-                p = os.path.join(d, f)
-                if guard.SECRET_FILE.search(f) or os.path.getsize(p) > 2_000_000:
-                    continue
-                try:
-                    text = readers.as_text(p)
-                    if needle not in text.lower():  # most files: one look instead of one for each line
-                        continue
-                    for i, line in enumerate(text.splitlines(), 1):
-                        if needle in line.lower():
-                            out.append(f"{os.path.relpath(p, path)}:{i}: {line.strip()[:200]}")
-                except Exception:
-                    continue
-                if len(out) > 100:
-                    return "\n".join(out[:100]) + "\n... more matches"
-        return "\n".join(out) or "No matches."
+        return folders.search(path, a["text"].lower(), SKIP_DIRS, folder)
 
     async def _change(self, chat, turn, name, a, label):
         folder = await self.folder(chat)
         path = guard.norm(a["path"], folder)
-        before = None
+        before = was = None  # its text and its bytes
         if path.is_file():
             try:
-                before = readers.as_text(path) if path.stat().st_size < 3_000_000 else None
+                was = path.read_bytes() if path.stat().st_size < 3_000_000 else None
+                before = readers.of_bytes(path.suffix, was) if was is not None else None
             except ValueError:
-                before = None
+                pass
         if name == "edit_file":
             if not path.is_file():
                 return f"{a['path']} does not exist."
-            after, wrong = craft.swap(before or "", a["old_text"], a["new_text"])
+            after, wrong = await asyncio.to_thread(craft.swap, before or "", a["old_text"], a["new_text"])  # looking for the closest place takes a moment
             if after is None:
                 return f"{a['path']} was not changed. {wrong}"
         else:
@@ -852,9 +859,9 @@ class Agent:
                                              f"{who} wants to {'delete' if kind == 'delete' else 'change' if kind == 'edit' else 'create'} this.", str(path))
         if not ok:
             return why
-        if before is not None and (not path.is_file() or readers.as_text(path) != before):  # while the question was open
+        if before is not None and (not path.is_file() or path.read_bytes() != was):  # while the question was open
             return f"{a['path']} was changed by somebody else in the meantime. Read it again, then decide."
-        self.rewind.snap(chat["id"], turn.mid, path)
+        self.rewind.snap(chat["id"], turn.mid, path, was if before is not None else None)
         op, args = ("delete", {"path": str(path)}) if kind == "delete" else ("write", {"path": str(path), "text": after})
         r = await (self.sandbox.outside_once(op, "allowed by the user", **args) if outside else self.sandbox.call(op, **args))
         if not r["ok"]:
@@ -883,39 +890,18 @@ class Agent:
             self.db.x("insert into changes values(?,?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat["id"], path, before, after,
                       time.time(), "open", turn.mid)
 
-    def _scan(self, folder):
-        out = {}
-        for d, dirs, files in os.walk(folder):
-            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
-            for f in files:
-                p = os.path.join(d, f)
-                try:
-                    st = os.stat(p)
-                    out[p] = (st.st_mtime_ns, st.st_size)
-                except OSError:
-                    pass
-            if len(out) > 3000:
-                return None
-        return out
-
-    def _photo(self, cid, folder):
-        """The files of the folder as they are before a command: (what _scan says, their bytes). What has not changed since the command before is taken from memory, up to 100 MB for the last chat."""
-        now, raw, size = self._scan(folder), {}, 0
-        old, had = self.photo[1:] if self.photo[0] == cid else ({}, {})
-        for p, sign in (now or {}).items():
-            if sign[1] < 400_000:
-                try:
-                    raw[p] = had[p] if p in had and old.get(p) == sign else Path(p).read_bytes()
-                except OSError:
-                    pass
-        keep = {}
-        for p, b in raw.items():
-            size += len(b)
-            if size > PHOTO:
-                break
-            keep[p] = b
-        self.photo = (cid, now or {}, keep)
+    def _photo(self, folder):
+        """The files of the folder as they are before a command: (their signs, their bytes)."""
+        now = folders.scan(folder, SKIP_DIRS)
+        raw = folders.contents(folder, {p: s for p, s in (now or {}).items() if s[1] < 400_000})
+        folders.forget(folder, now or {})
         return now, raw
+
+    async def _early(self, cid, folder):
+        """At the start of a job in Code, while the model loads and reads: what its first command would wait for. If something goes wrong here, the command says so itself."""
+        for part in (self.sandbox.ready(), asyncio.to_thread(self._photo, folder)) if folder else (self.sandbox.ready(),):
+            with contextlib.suppress(Exception):
+                await part
 
     async def _command(self, chat, turn, a, label):
         folder = await self.folder(chat)
@@ -931,7 +917,7 @@ class Agent:
         ok, why, outside = await self.permit(turn, {"module": "commands", "kind": "command", "command": cmd}, "Run this command?", body, cmd)
         if not ok:
             return why
-        before, raw = await asyncio.to_thread(self._photo, chat["id"], folder)
+        before, raw = await asyncio.to_thread(self._photo, folder)
         b = turn.add(type="step", icon="terminal", kind="command", text=f"Running `{cmd[:160]}`", status="running", **label)
         self.emit("terminal", {"chat": chat["id"], "cmd": cmd, "cwd": folder})
         memory = max(3072, min(16384, self.models.hw["ram_mb"] // 5))
@@ -947,7 +933,8 @@ class Agent:
                     return await self.sandbox.call("stop", target=self.commands[chat["id"]])
 
         def stream(t):
-            seen.append(t)
+            if a.get("background"):
+                seen.append(t)
             said[0] = time.time()
             self.pulse.said(chat["id"])
             self.emit("terminal", {"chat": chat["id"], "text": t})
@@ -995,24 +982,7 @@ class Agent:
         b.update(text=f"Ran `{cmd[:160]}`", status="done" if r["code"] == 0 else "failed", detail=out[-4000:],
                  good=f"{n} passed" if n else None, bad=f"exit code {r['code']}" if r["code"] else None)
         turn.push(b)
-        after = await asyncio.to_thread(self._scan, folder)
-        if before is not None and after is not None:
-            for p in set(before) | set(after):
-                if before.get(p) == after.get(p):
-                    continue
-                if p not in before:
-                    turn.work.made.add(p)
-                if Path(p).suffix.lower() in craft.SOURCE:  # written with a command instead of write_file: it counts as a change too
-                    turn.work.changed = True
-                if p in raw or p not in before:
-                    self.rewind.snap(chat["id"], turn.mid, p, raw.get(p), missing=p not in before)
-                if p not in before or p in raw:
-                    try:
-                        old = readers.of_bytes(Path(p).suffix, raw[p]) if p in raw else None
-                        new = readers.as_text(p) if p in after else None
-                    except Exception:
-                        continue
-                    self.track(chat, turn, p, old, new)
+        if before is not None and await whole(self._compare, chat, turn, folder, before, raw):
             self.emit("changes", {"chat": chat["id"]})
         if r.get("full"):
             out += f"\nIt used all the memory that a command may have ({memory / 1024:.0f} GB). Mostly that is an endless loop that collects data, or a file read as a whole. Find the reason in the code."
@@ -1020,6 +990,29 @@ class Agent:
             out += (f"\nStopped, because it showed nothing for {quiet:.0f} seconds. Mostly that is an endless loop, or a program that waits for input. Find the reason in the code; only if it really needs longer, run it again with seconds, "
                     "or with background if it is a server.")
         return f"exit code {r['code']}{f' (stopped after {max(limit, quiet or 0) // 60:.0f} minutes)' if r['timeout'] else ''}\n{out}{craft.eaten(cmd) if 'bash' in sh else ''}{turn.work.ran(cmd, r['code'])}"
+
+    def _compare(self, chat, turn, folder, before, raw):
+        """What a command changed in the folder, for the review and for going back. False: too many files. Not in the event loop: a command can write a thousand files."""
+        after = folders.scan(folder, SKIP_DIRS)
+        if after is None:
+            return False
+        for p in set(before) | set(after):
+            if before.get(p) == after.get(p):
+                continue
+            if p not in before:
+                turn.work.made.add(p)
+            if Path(p).suffix.lower() in craft.SOURCE:  # written with a command instead of write_file: it counts as a change too
+                turn.work.changed = True
+            if p in raw or p not in before:
+                self.rewind.snap(chat["id"], turn.mid, p, raw.get(p), missing=p not in before)
+            if p not in before or p in raw:
+                try:
+                    old = readers.of_bytes(Path(p).suffix, raw[p]) if p in raw else None
+                    new = readers.as_text(p) if p in after else None
+                except Exception:
+                    continue
+                self.track(chat, turn, p, old, new)
+        return True
 
     async def _subagent(self, chat, turn, a, how=None, can=None):
         """how and can: the instructions and the tools of a helper of the user's own (skills.py)."""
@@ -1106,6 +1099,16 @@ class Agent:
         self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
+
+
+async def whole(f, *a):
+    """f in a thread, always to its end: Stop comes through only after it, so that nobody goes back while changes are still being written down."""
+    t = asyncio.ensure_future(asyncio.to_thread(f, *a))
+    try:
+        return await asyncio.shield(t)
+    except asyncio.CancelledError:
+        await asyncio.wait({t})
+        raise
 
 
 def size_of(m):

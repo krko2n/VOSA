@@ -35,8 +35,7 @@ class Sandbox:
         self.lock = asyncio.Lock()
 
     async def start(self):
-        for d in (OUTPUT, SCRATCH, HOME / "low"):
-            await asyncio.to_thread(label_low, d)
+        await asyncio.gather(*(asyncio.to_thread(label_low, d) for d in (OUTPUT, SCRATCH, HOME / "low")))
         self.proc = await asyncio.create_subprocess_exec(
             str(PYTHON), "-I", str(HERE / "lowrun.py"), str(PYTHON), "-I", str(HERE / "worker.py"),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(LOGS / "app" / "worker.log", "wb"),
@@ -62,10 +61,14 @@ class Sandbox:
                 f.set_result({"ok": False, "error": "The sandbox worker stopped."})
         self.wait.clear()
 
-    async def call(self, op, on_stream=None, on_start=None, **args):
+    async def ready(self):
+        """Start the worker if it does not run. Asked for when a job in Code begins: marking a big output folder takes seconds, and now they pass while the model is still reading."""
         async with self.lock:
             if self.proc is None or self.proc.returncode is not None:
                 await self.start()
+
+    async def call(self, op, on_stream=None, on_start=None, **args):
+        await self.ready()
         i = next(self.ids)
         fut = asyncio.get_running_loop().create_future()
         self.wait[i] = fut
