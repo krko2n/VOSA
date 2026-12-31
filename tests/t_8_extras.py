@@ -692,6 +692,39 @@ async def test_library(v):
     check(await p.input_value(box) == "Do not lose this" and await p.evaluate("import('/ui/core.js').then(m => m.S.text)") == "Do not lose this", "a message that did not go out stays")
     await p.unroute("**/api/chat")
     v.errors.clear()
+    # a slow answer of the server: two presses of Enter are one, each message goes to its own chat, a file that still loads comes along
+    sent, other, mine = [], await new(v, title="other"), await new(v, title="mine")
+
+    async def slow(r):
+        sent.append((r.request.url.split("/api/")[1], json.loads(r.request.post_data) if "upload" not in r.request.url else None))
+        await asyncio.sleep(.4)
+        await r.fulfill(json=[{"name": "a.txt", "path": "a.txt", "kind": "text"}] if "upload" in r.request.url else {"message": None})
+    for x in ("send", "stop", "call", "upload"):
+        await p.route(f"**/api/{x}", slow)
+    go = "import('/ui/thread.js').then(m => m.openChat('%s'))"
+    await p.evaluate(go % mine)
+    await p.fill(box, "")
+    for keys in ("one", "Enter", "two", "Enter", "Enter"):
+        await (p.keyboard.press if keys == "Enter" else p.keyboard.type)(keys)
+    await asyncio.sleep(1.2)
+    check([(x, b.get("text")) for x, b in sent] == [("send", "one"), ("send", "two")], f"{sent}")
+    sent.clear()
+    await p.keyboard.type("three")
+    await p.keyboard.press("Enter")
+    await p.keyboard.type("four")
+    await p.keyboard.press("Enter")
+    await p.evaluate(go % other)
+    await asyncio.sleep(.8)
+    check([(b["chat"], b["text"]) for _, b in sent] == [(mine, "three")] and await p.input_value(box) == "four", f"nothing goes to another chat: {sent}")
+    sent.clear()
+    await p.evaluate("import('/ui/thread.js').then(m => { m.upload([new File(['x'], 'a.txt')]); })")
+    await p.click(box)
+    await p.keyboard.press("Enter")
+    await asyncio.sleep(1.2)
+    check([x for x, _ in sent] == ["upload", "send"] and len(sent[1][1]["files"]) == 1, f"the file comes along: {sent}")
+    for x in ("send", "stop", "call", "upload"):
+        await p.unroute(f"**/api/{x}")
+    await v.home()
     await p.fill(box, "")
     # a new name for a persona reaches the chats that use it
     c = await new(v, title="who")
