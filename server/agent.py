@@ -14,6 +14,7 @@ import diffs
 import guard
 import me
 import night
+import prompt
 import readers
 import tools as toolset
 from models import LoadError, ModelGone
@@ -369,9 +370,9 @@ class Agent:
         return [{"type": "text", "text": text}, *images] if images else text
 
     def system(self, chat, mid=None, brief=False):
-        s = me.fill(BRIEF if brief else BASE)  # nothing that changes from message to message belongs here: a changed start means reading everything again
+        s = me.fill(BRIEF if brief else BASE + prompt.part("always"))  # nothing that changes from message to message belongs here: a changed start means reading everything again
         if chat["mode"] == "code":
-            s += CODE
+            s += CODE + ("" if brief else prompt.part("code"))
             if mid and craft.on("name"):  # Qwen4 thinks far less during such work when nobody tells it which model it is (found in Pi)
                 s += f"\nYou are powered by the model {self.models.models[mid]['name']}."
         if self.mode_for(chat) == "plan":
@@ -1003,7 +1004,7 @@ class Agent:
                  "tester": "You write and run tests and report the results.", "coder": "You make one change and check it."}
         sub = {"role": a["role"], "report": ""}
         b = turn.add(type="step", icon="user", text=f"{a['role'].capitalize()} started: {a['task'][:120]}", sub=a["role"], status="running")
-        msgs = [{"role": "system", "content": f"{roles[a['role']]}\nWorking folder: {await self.folder(chat)}\nEnd with a report of at most 8 lines."},
+        msgs = [{"role": "system", "content": f"{roles[a['role']]}\nWorking folder: {await self.folder(chat)}\nEnd with a report of at most 8 lines.{prompt.part('helper')}"},
                 {"role": "user", "content": a["task"]}]
         allowed = toolset.for_chat(chat["mode"], self.switches(), depth=1)
         if a["role"] in ("reviewer", "researcher"):
