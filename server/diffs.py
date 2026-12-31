@@ -88,7 +88,7 @@ def _groups(a, b, context):
         except KeyError:
             pass
     m = difflib.SequenceMatcher(None, "", "")
-    m.opcodes = ops
+    m.opcodes = list(ops)  # difflib shortens the first and the last entry of its list to the context asked for: ours has to stay whole for the next question
     return m.get_grouped_opcodes(context)
 
 
