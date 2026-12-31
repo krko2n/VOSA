@@ -147,6 +147,7 @@ async def test_updates(v):
     r = await ended()
     check("does not match its published SHA-256" in r["bad"][0] and number() == "100", str(r))
     # and one that works, by the button on the card
+    await v.post("chat", title="before the update")  # without a chat there is nothing to copy
     STATE["releases"] = [release(303)]
     await v.post("updates", do="seen")
     await v.post("updates", do="look")
