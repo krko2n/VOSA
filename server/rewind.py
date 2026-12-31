@@ -91,6 +91,9 @@ class Rewind:
         if d["do"] in ("files", "both"):
             out.update(await self.restore(chat, self.back(chat["id"], seq), keep=True))
         if d["do"] in ("chat", "both"):
+            if chat["id"] in self.app.agent.tasks:  # putting many files back takes a moment
+                raise ValueError("A new message was sent here meanwhile, so the chat stays as it is." + (" The files are back." if out["files"] else ""))
+            chat = self.app.there(chat["id"])
             out["branch"] = self.cut(chat, seq, d["do"] == "chat")
             out["text"], out["attached"] = self.said
         self.db.record("rewind", do=d["do"], files=len(out["files"]))

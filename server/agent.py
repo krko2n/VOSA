@@ -1334,6 +1334,8 @@ class Agent:
                                     "do not work through it. At most 200 words.\n\n" + body}],
                                    temperature=0, max_tokens=700, chat_template_kwargs={"enable_thinking": False})
         text = r["text"].strip() + f"\n\nWhat {me.name} wrote:\n" + "\n".join(said)
+        if not self.db.one("select 1 from messages where id=?", old[-1]["id"]):  # with this summary the model would not see the messages that follow
+            raise ValueError("The chat went back to an earlier message meanwhile, so it was not compacted.")
         used = r["timings"].get("predicted_n", 300) + sum(map(len, said)) // 3 + 600
         self.db.set_chat(chat_id, extra={**(self.db.chat(chat_id) or chat)["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
