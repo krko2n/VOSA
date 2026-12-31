@@ -1,9 +1,11 @@
 """The pages around the chat, used in a hurry: double clicks, empty fields, notes, projects and settings with odd values."""
 import asyncio
+import base64
 import json
 import sqlite3
+import time
 
-from harness import DATA, ROOT, SLOT, check, wipe
+from harness import DATA, OUT, ROOT, SLOT, check, wipe
 
 
 async def test_dialogs(v):
@@ -203,3 +205,30 @@ async def test_by_keyboard(v):
 
 
 test_by_keyboard.fresh = True
+
+
+async def test_library(v):
+    """A picture stays reachable after its chat was deleted; a file that is gone leaves a card, not a broken picture."""
+    p = v.page
+    OUT.mkdir(parents=True, exist_ok=True)
+    pic = OUT / "blue \u0161\u010d\u0159.png"
+    pic.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg=="))
+    d = sqlite3.connect(DATA / "vosa.db", timeout=20)
+    for i, f in (("t-here", pic), ("t-gone", OUT / "gone.png")):
+        d.execute("insert into library values(?,?,?,?,?,?,?)", (i, "no-such-chat", "image", str(f), i, "{}", time.time()))
+    d.commit()
+    try:
+        await v.home()
+        await p.click('[data-nav="library"]')
+        await v.until("() => [...document.querySelectorAll('.page .card')].some(e => e.innerText.includes('Cannot be shown'))", None, 10)
+        v.errors[:] = [e for e in v.errors if "404" not in e]  # the file that is gone
+        await p.click('.page button:has-text("t-here")')
+        await v.until("() => document.querySelector('#right img[src*=\"blue\"]')", None, 10)
+        check(await p.evaluate("import('/ui/core.js').then(m => m.S.view)") == "home", "beside the home screen, because its chat is gone")
+        await v.home()
+        v.errors[:] = [e for e in v.errors if "404" not in e]
+    finally:
+        d.execute("delete from library where id in ('t-here','t-gone')")
+        d.commit()
+        d.close()
+    return "opens without its chat; a missing file says so"
