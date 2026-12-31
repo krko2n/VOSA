@@ -47,6 +47,8 @@ class Chess:
     async def known(self):
         """The variants that the engine plays. It is asked when the first game is prepared, not at every start of VOSA: until then the window would wait for a program of 365 MB."""
         async with self.first:
+            if self.names is None and (e := self.eng):  # it runs already, perhaps for a review that takes half a minute: it said this when it started
+                self.names = e.variants - OTHER_RULES
             if self.names is None:
                 try:
                     self.names = await asyncio.to_thread(lambda: self.engine(lambda e: e.variants - OTHER_RULES))
