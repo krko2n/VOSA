@@ -1208,7 +1208,11 @@ class Agent:
             ids = []
             task = asyncio.create_task(self.sandbox.call("command", on_stream=stream, on_start=lambda i: (ids.append(i), self.runs(chat["id"], i)), cmd=cmd, cwd=folder, **sh))
             task.add_done_callback(lambda t: None if t.cancelled() or t.result().get("left") else self.ran(chat["id"], ids))
-            await asyncio.wait({task}, timeout=6)
+            try:
+                await asyncio.wait({task}, timeout=6)
+            except asyncio.CancelledError:  # Stop: the program goes on beside the chat, what it did so far is written down
+                await self._settle(chat, turn, place, before, raw)
+                raise
             self.pulse.phase(chat["id"], was[0], **was[1]) if was else None
             await self._settle(chat, turn, place, before, raw)
             b.update(text=f"Started `{cmd[:160]}`", status="done")
