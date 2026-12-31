@@ -221,6 +221,10 @@ async def test_mode_midway(v):
     await v.answer(q, "once")
     await v.done(30)
     check((d / "made.txt").exists(), "the command that was allowed did not run")
+    c = await scripted(v, "a name of its own", ("run_command", {"command": "ping -n 4 127.0.0.1 >nul"}), wait=False, title="", folder=str(d))
+    await v.post("chat", id=c, title="Given by hand")
+    await v.done(30)
+    check((await v.get(f"chat?id={c}"))["title"] == "Given by hand", "the name that was given while the answer ran was replaced")
     return "a running answer follows the mode under the message box"
 
 
