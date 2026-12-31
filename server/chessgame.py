@@ -31,7 +31,7 @@ class Chess:
         self.eng_timer = threading.Timer(0, print)  # not started; replaced at the first use
         r = app.web.router
         r.add_get("/api/chess", self.info)
-        r.add_get("/api/chess_game", lambda q: self.reply(int(q.query["id"])))
+        r.add_get("/api/chess_game", self.open)
         r.add_get("/api/chess_games", self.games)
         r.add_get("/api/chess_players", self.players)
         r.add_post("/api/chess", self.act)
@@ -169,6 +169,16 @@ class Chess:
                 legal = sf.legal_moves(g["variant"], g["start_fen"], moves)
                 d["legal"] = [{"uci": u, "san": u if len(legal) > 200 else sf.get_san(g["variant"], fens[-1], u)} for u in legal]
         return d
+
+    async def open(self, req):
+        """VOSA was closed while the opponent was thinking: his move comes as soon as you look at the game again."""
+        gid = int(req.query["id"])
+        g = self.row(gid)
+        if g["status"] == "active" and "you" in (g["white"], g["black"]) and gid not in self.live:
+            turn = side_to_move((await asyncio.to_thread(self.positions, g))[0][-1])
+            if (g["white"] if turn == "w" else g["black"]) != "you":  # else every look would tell the window to look again
+                self.kick(gid)
+        return await self.reply(gid)
 
     async def reply(self, gid):
         return web.json_response(await asyncio.to_thread(self.full, gid))
@@ -360,7 +370,7 @@ class Chess:
                 mine = meta[0 if side == first else 1::2]
                 s["moves"] += len(mine)
                 s["bad"] += sum(bool(m.get("i") or m.get("a") or m.get("r")) for m in mine)
-                if g["status"] != "finished":
+                if g["status"] != "finished" or g["reason"] == "stopped":  # a game that was broken off is no draw
                     continue
                 s["games"] += 1
                 s["draws" if g["result"] == "1/2-1/2" else "wins" if (g["result"] == "1-0") == (side == "w") else "losses"] += 1
@@ -402,7 +412,7 @@ class Chess:
             self.db.x("delete from chess where id=?", gid)
             return web.json_response({})
         if do == "review":
-            if gid in self.live:
+            if self.live.get(gid, {}).get("phase", "error") != "error":  # after an error you may try again
                 raise ValueError("This game is still busy.")
             self.live[gid] = {"phase": "Starting the review", "review": True}
             self.rev = asyncio.create_task(self.review(gid, d.get("model") or ""))
