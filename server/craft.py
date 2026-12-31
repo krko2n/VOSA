@@ -191,6 +191,21 @@ def plain(out):
     return "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in out.split("\n")) if "\r" in out else out
 
 
+def tested(out, code=0):
+    """(passed, failed) of the last run of tests in an output; None where no such number stands. "pytest | tail" ends with 0 whatever failed, so the words count as well."""
+    cargo = [(int(a), int(b)) for a, b in re.findall(r"(?m)^test result: \w+\. (\d+) passed; (\d+) failed", out)]
+    if cargo:  # one line for each part of the project
+        return sum(a for a, _ in cargo), sum(b for _, b in cargo)
+    bad = re.findall(r"(?m)^\s*(?:=+ |Tests:?\s+)?(\d+) (?:failed|failing)(?=,| in | \||\s*(?:$|\())|^\S fail (\d+)|^FAILED \((?:failures|errors)=(\d+)|^Failed!.*?Failed:\s+(\d+)", out)
+    err = re.findall(r"(?m)^=* ?(?:\d+ (?:failed|passed), )*(\d+) errors? in [\d.]+s", out)
+    good = re.findall(r"(\d+) pass(?:ed|ing)?\b|^\S pass (\d+)|^Ran (\d+) tests?|^(?:Passed|Failed)!.*?Passed:\s+(\d+)", out, re.M)
+    one = lambda L: int(next(x for x in L[-1] if x)) if L else None
+    n, f = one(good), (one(bad) or 0) + (int(err[-1]) if err else 0)
+    if n is not None and re.search(r"(?m)^Ran \d+ tests?", out) and f:  # unittest counts the failed ones too
+        n -= f
+    return n, f or (0 if n is not None and not code else None)
+
+
 def short(text, cap):
     """Long results keep whole lines: a third from the start, two thirds from the end, where the last error stands in 2 of 3 cases."""
     if len(text) <= cap:

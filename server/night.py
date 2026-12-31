@@ -174,7 +174,7 @@ def count(db, chat, mid, blocks):
     steps = [b for b in blocks if b["type"] == "step"]
     runs = [b for b in steps if b.get("kind") == "command"]
     files = {x["path"] for x in db.q("select path from changes where chat=? and turn=?", chat, mid)} | {b["path"] for b in steps if b.get("path") and b.get("kind") in ("create", "edit", "delete")}
-    return {"steps": len(steps), "commands": len(runs), "files": len(files), "tests": next((b["good"] for b in reversed(runs) if b.get("good")), None)}
+    return {"steps": len(steps), "commands": len(runs), "files": len(files), "tests": next((b["tests"] for b in reversed(runs) if b.get("tests")), None)}
 
 
 def morning(db):
