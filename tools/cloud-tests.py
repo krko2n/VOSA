@@ -16,7 +16,7 @@ PARTS = {
     "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room thinks-aloud bash writes-in-circles quick-settings craft "
             "grow question-waits design",
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first held-file-goes same-words-again night-stuck make-room",
-    "engine": "questions subagents search-model progress steer recovery stuck",
+    "engine": "questions subagents search-model",
 }
 
 
