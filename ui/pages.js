@@ -22,7 +22,7 @@ export const pages = {
     const list = S.chats.filter(c => c.project === id);
     return h('div.scroll', {}, h('div.column.home', { style: 'padding-top:max(44px, 12vh)!important' }, h('h1.hl', {}, p.name), h('p.lead', {}, p.folder), h('div', { style: 'margin-top:20px' }, composer(`Start a chat in ${p.name}`)),
       h('div.cont', {}, h('h2.sh', {}, 'Instructions'), h('p.t2', { style: 'white-space:pre-wrap;margin-bottom:10px' }, p.instructions || 'None yet. They apply to every chat in this project.'), h('button.btn', { onclick: () => fire('edit-project', p) }, 'Edit project'), h('button.btn.danger', { id: 'drop-project', onclick: () => dialog('Delete this project?', h('p.t2', {}, `"${p.name}" and its instructions are removed. Its chats and the files in ${p.folder} stay.`), [{ label: 'Delete project', cls: 'red', run: async () => { await post('project', { do: 'delete', id }); S.projects = S.projects.filter(x => x.id !== id); fire('home'); } }]) }, 'Delete project')),
-      list.length ? h('div.cont', {}, h('h2.sh', {}, 'Chats'), list.map(c => h('button.crow', { onclick: guardErr(() => openChat(c.id)) }, h('b', {}, c.title), h('span'), h('em', {}, when(c.updated))))) : null));
+      list.length ? h('div.cont', {}, h('h2.sh', {}, 'Chats'), list.map(c => h('button.crow', { onclick: guardErr(() => openChat(c.id)) }, h('b', {}, c.title || 'New chat'), h('span'), h('em', {}, when(c.updated))))) : null));
   },
   models() {
     const s = S.slots.main || {}, sel = S.pickModel && S.models.find(m => m.id === S.pickModel) || S.models[0];
