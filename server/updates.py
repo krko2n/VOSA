@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time
@@ -23,6 +22,7 @@ import getmodel
 import hw as hwmod
 import idle
 import prompt
+import rescue
 from paths import BIN, DATA, MODELS_LLM, ROOT
 
 GITHUB = os.environ.get("VOSA_GITHUB") or "https://api.github.com"
@@ -257,7 +257,9 @@ class Updates:
         todo = [f for f in self.s["found"] if f["id"] in ids]
         done, bad = [], []
         try:
-            await asyncio.to_thread(self.copy_db)
+            why = await asyncio.to_thread(rescue.keep)
+            if rescue.MARK.exists():  # too little room for the copy is no reason: what needs room looks for it itself
+                bad, todo = [f"Nothing was updated. {why}"], []
             for u in todo:
                 self.job["name"] = u["name"]
                 try:
@@ -281,14 +283,6 @@ class Updates:
         for u in done:
             for x in STORE.glob(u["id"] + "-*"):
                 shutil.rmtree(x, ignore_errors=True)
-
-    def copy_db(self):
-        a, b = sqlite3.connect(DATA / "vosa.db"), sqlite3.connect(DATA / "before-update.db")
-        try:
-            a.backup(b)
-        finally:
-            a.close()
-            b.close()
 
     async def fetch(self, u):
         """Into a folder of its own; goes on where it stopped; only files with the published SHA-256 get further."""

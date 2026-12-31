@@ -185,7 +185,7 @@ class App:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
         self.recovery = asyncio.create_task(asyncio.to_thread(self.agent.recover))
-
+        self.copying = asyncio.create_task(rescue.weekly(lambda: not self.agent.tasks and not self.agent.gpu.locked()))
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
 
@@ -208,6 +208,7 @@ class App:
 
     async def cleanup(self, _):
         self.ticker.cancel()
+        self.copying.cancel()
         if getattr(self, "early", None):
             self.early.cancel()
         for t in list(self.agent.tasks.values()):

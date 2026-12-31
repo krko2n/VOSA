@@ -54,7 +54,7 @@ function sidebar() {
 const flips = el => { el._flip = true; return el; };  // chats that move up the list glide there
 function chatMenu(a, c) {
   pop(a, [opt('pen', 'Rename', null, { run: () => { const i = h('input.field', { value: c.title }); dialog('Rename chat', i, [{ label: 'Rename', run: () => post('chat', { id: c.id, title: i.value.trim() || c.title }) }]); } }),
-    opt('close', 'Delete', null, { run: () => dialog('Delete this chat?', h('p.t2', {}, `"${c.title}" and its notes are removed for good. Files it made stay in their folder.`), [{ label: 'Delete chat', cls: 'red', run: () => post('delete_chat', { id: c.id }) }]) })]);
+    opt('close', 'Delete', null, { run: () => dialog('Delete this chat?', h('p.t2', {}, `"${c.title}" and its notes are removed for good. Files it made stay in their folder. The copy that VOSA keeps for emergencies forgets it with the next one, about once a week.`), [{ label: 'Delete chat', cls: 'red', run: () => post('delete_chat', { id: c.id }) }]) })]);
 }
 export function projectDialog(p) {
   const n = h('input.field', { id: 'project-name', value: p?.name || '' }), f = h('input.field', { id: 'project-folder', value: p?.folder || '', placeholder: 'empty: a new folder in ' + S.output, disabled: !!p }), t = h('textarea.field', { id: 'project-text', rows: 5, value: p?.instructions || '' });

@@ -1,27 +1,35 @@
 """Before VOSA opens: can the file with the chats be used? If not, the window says what is wrong and offers the ways on. Nothing is chosen
-by itself, and the damaged file is always kept. A file that is only busy, or an SSD that is full, is waited for."""
+by itself, and the damaged file is always kept. A file that is only busy, or an SSD that is full, is waited for.
+For that day one copy is kept beside it: about once a week, at a quiet moment, and before each update."""
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from aiohttp import web
 
 from db import SCHEMA
 from paths import DATA
 
-DB, COPY, MARK = DATA / "vosa.db", DATA / "before-update.db", DATA / "damaged-seen"  # MARK: damage was met while VOSA was running
+DB, COPY, MARK = DATA / "vosa.db", DATA / "copy.db", DATA / "damaged-seen"  # MARK: damage was met while VOSA was running
+OLD = DATA / "before-update.db"  # the name of the copy until January 2027; the next copy takes its place
+WEEK, ROOM = 7 * 86400, 2 * 2**30  # how old the copy gets; bytes that stay free on the SSD
+ONE = threading.Lock()  # one copy at a time: the weekly one and the one before an update
 QUICK = 200 * 2**20  # a file up to this size is read through at every start, which takes well under a second
 JSON = {"messages": {"blocks": "[]", "llm": "[]", "meta": "{}"}, "chats": {"extra": "{}"}}
+KEYS = {"messages": {"id": str, "chat": str, "seq": int, "role": str}, "chats": {"id": str}}
 
 
 def broken(e):
-    return "malformed" in str(e) or "not a database" in str(e) or "decode to UTF-8" in str(e)
+    return isinstance(e, UnicodeDecodeError) or any(x in str(e) for x in ("malformed", "not a database", "decode to UTF-8", "constructor failed"))  # the last one: the search index
 
 
 def met(e):
@@ -30,12 +38,19 @@ def met(e):
         MARK.touch()
 
 
+def opened(p, how):
+    """Only to read it. The name goes in as an address, so a folder like "AI #1" has to be written like one."""
+    return sqlite3.connect(f"file:{quote(p.as_posix(), safe='/:')}?{how}", uri=True, isolation_level=None)
+
+
 def look():
     """None when all is well, else (what is wrong: busy or damaged, in words)."""
     if not DB.exists() and (DATA / "rescue/new.db").exists():  # VOSA was ended between the two steps of take
+        for p in list(DATA.glob("vosa.db-*")):  # what belongs to the damaged file must not be read into the new one
+            p.replace(max(DATA.glob("damaged-*/"), default=DATA / "rescue") / p.name)
         (DATA / "rescue/new.db").replace(DB)
-    if DB.exists() and not DB.stat().st_size and COPY.exists():
-        return "damaged", "it is empty"
+    if not (DB.exists() and DB.stat().st_size) and any(count(p) for p in (COPY, OLD)):
+        return "damaged", "it is empty" if DB.exists() else "it is gone"
     c = None
     try:
         c = sqlite3.connect(DB, timeout=1)
@@ -49,14 +64,12 @@ def look():
                 c.commit()
             if bad := [x for x in bad if x != "ok" and "inverted index" not in x]:
                 return "damaged", bad[0].split("\n")[-1]
-            if MARK.exists():  # damage inside a text is only seen by reading it
-                for t in ("chats", "messages", "changes", "memory", "settings", "projects"):
-                    for _ in c.execute(f"select * from {t}"):
-                        pass
-    except sqlite3.DatabaseError as e:
-        if broken(e):
-            return "damaged", str(e)
+            if MARK.exists():
+                read_all(c)
+    except (sqlite3.DatabaseError, UnicodeDecodeError) as e:  # damage can also be in the words of the error itself
         s = str(e)
+        if broken(e) or not any(x in s for x in ("full", "locked", "busy", "readonly", "unable to open", "disk I/O")):  # nothing else gets better by waiting
+            return "damaged", s
         return "busy", ("The SSD is full. Make some room, and VOSA goes on by itself." if "full" in s or shutil.disk_usage(DATA).free < 2**22 else
                         "Another program is using the file with your chats, for example a backup, a virus scan or a second VOSA. VOSA goes on by itself as soon as it is free." if "locked" in s else
                         "The SSD is write-protected, or VOSA may not write in its folder." if "readonly" in s else f"The file with your chats cannot be opened: {s}.")
@@ -67,11 +80,83 @@ def look():
         MARK.unlink(missing_ok=True)
 
 
+def read_all(c):
+    """Damage inside a text is only seen by reading it. The bytes of files in between cannot be wrong in that way."""
+    for t, in c.execute("select name from sqlite_master where type='table' and name not like 'fts%' and name not like 'sqlite%'").fetchall():
+        names = [f'"{x[1]}"' for x in c.execute(f'pragma table_info("{t}")') if x[2].lower() != "blob"]
+        for _ in c.execute(f'select {",".join(names)} from "{t}"'):
+            pass
+
+
+def due():
+    """Is it time for a new copy? Not when damage was met: then the old one is worth more."""
+    ages = [time.time() - p.stat().st_mtime for p in (COPY, OLD) if p.exists()]
+    return not MARK.exists() and not any(0 <= a < WEEK for a in ages)
+
+
+def keep(busy=lambda: False):
+    """A copy of the file with the chats, made by SQLite itself while VOSA goes on. It takes the place of the last one only when it is complete, in order and has chats in it.
+    Returns why there is none, or an empty text. busy: somebody works with VOSA, so it goes slowly."""
+    with ONE:
+        return _keep(busy)
+
+
+def _keep(busy):
+    new = DATA / "copy.new"
+    try:
+        new.unlink(missing_ok=True)
+        if shutil.disk_usage(DATA).free < ROOM + sum(p.stat().st_size for p in DATA.glob("vosa.db*")):
+            return "There is too little room on the SSD for a copy of your chats."
+        a, b = opened(DB, "mode=ro"), sqlite3.connect(new)
+        try:
+            b.execute("pragma journal_mode=off")  # nobody needs half a copy
+            a.execute("begin")  # one state of it: else every message saved meanwhile would start the copy again
+            a.execute("select count(*) from sqlite_master").fetchone()
+            a.backup(b, pages=256, progress=lambda *_: time.sleep(.2 if busy() else .005))
+        finally:
+            a.close()
+            b.close()
+        c = opened(new, "immutable=1")
+        try:
+            if (bad := c.execute("pragma quick_check(1)").fetchone()[0]) != "ok" and "inverted index" not in bad:
+                raise sqlite3.DatabaseError(f"malformed: {bad}")
+            read_all(c)
+            chats = c.execute("select count(*) from chats").fetchone()[0]
+        finally:
+            c.close()
+        if chats:
+            new.replace(COPY)
+            OLD.unlink(missing_ok=True)
+        return ""
+    except sqlite3.DatabaseError as e:
+        print("copy:", e, flush=True)
+        if broken(e):
+            met(e)
+            return "The file with your chats is damaged. Close VOSA and open it again: it then shows what can be saved."
+        return f"No copy of your chats could be made: {e}."
+    except OSError as e:
+        print("copy:", e, flush=True)
+        return f"No copy of your chats could be made: {e.strerror or e}."
+    finally:
+        with contextlib.suppress(OSError):
+            new.unlink(missing_ok=True)
+
+
+async def weekly(quiet, first=int(os.environ.get("VOSA_COPY_AFTER") or 180), every=600):
+    """Runs while VOSA is open. quiet: no answer is written and no model works."""
+    with contextlib.suppress(OSError):
+        (DATA / "copy.new").unlink(missing_ok=True)  # VOSA was closed while it made one
+    await asyncio.sleep(first)
+    while True:
+        why = await asyncio.to_thread(keep, lambda: not quiet()) if quiet() and due() else ""
+        await asyncio.sleep(every * 36 if why else every)
+
+
 def count(p):
     """(chats, messages) of a file that is in order, else None."""
     if p.exists() and p.stat().st_size:
         with contextlib.suppress(sqlite3.DatabaseError):
-            c = sqlite3.connect(f"file:{p.as_posix()}?immutable=1", uri=True)
+            c = opened(p, "immutable=1")
             try:
                 if c.execute("pragma quick_check(1)").fetchone()[0] == "ok":
                     return tuple(c.execute(f"select count(*) from {t}").fetchone()[0] for t in ("chats", "messages"))
@@ -88,13 +173,13 @@ def rows(c, table):
                 last = r[0]
                 yield r[1:]
             return
-        except sqlite3.DatabaseError:
+        except (sqlite3.DatabaseError, UnicodeDecodeError):
             holes += 1
 
         def reach(gap):
             try:
                 return c.execute(f'select rowid, * from "{table}" where rowid>? order by rowid limit 1', (max(last, 0) + gap,)).fetchone() is not None
-            except sqlite3.DatabaseError:
+            except (sqlite3.DatabaseError, UnicodeDecodeError):
                 return False
         far = next((2**k for k in range(48) if reach(2**k)), 0)
         if not far:
@@ -107,21 +192,40 @@ def rows(c, table):
 
 
 def whole(table, names, r):
-    """A row whose lists and settings can be read, else with empty ones in their place."""
+    """A row whose lists and settings can be read, else with empty ones in their place. None for a row that is none: a damaged table can show pieces of another one."""
     r = list(r)
+    if any(k in names and not isinstance(r[names.index(k)], kind) for k, kind in KEYS.get(table, {}).items()):
+        return None
     for k, empty in JSON.get(table, {}).items():
         i = names.index(k)
         try:
-            json.loads(r[i] or empty)
-        except ValueError:
-            r[i] = json.dumps([{"id": "saved", "type": "text", "text": r[names.index("text")] or ""}]) if k == "blocks" else empty
+            r[i] = r[i] or empty
+            if type(json.loads(r[i])) is not type(json.loads(empty)):
+                raise ValueError
+        except (ValueError, TypeError):
+            r[i] = json.dumps([{"id": "saved", "type": "text", "text": str(r[names.index("text")] or "")}]) if k == "blocks" else empty
     return r
+
+
+def orphans(c):
+    """The list of chats is small, and one damaged place in it takes away many: their messages are still there, so they get a new line in it, named after their first words."""
+    for cid, first, last in c.execute("select chat, min(created), max(created) from messages where typeof(chat)='text' and chat not in (select id from chats) group by chat").fetchall():
+        t = c.execute("select text from messages where chat=? and role='user' order by seq limit 1", (cid,)).fetchone()
+        c.execute("insert into chats(id,title,mode,model,thinking,ctx,created,updated) values(?,?,'chat','auto','low',0,?,?)", (cid, " ".join(str(t and t[0] or "").split())[:60] or "Saved chat", first or 0, last or 0))
+
+
+def room(e):
+    """A full SSD is no damage: with less room, less would seem to be left of the chats."""
+    if "full" in str(e) or "disk I/O" in str(e) and shutil.disk_usage(DATA).free < 2**22:
+        raise OSError(errno.ENOSPC, "The SSD is full")
 
 
 def save(work):
     """What can still be read of the damaged file, in a new one. Works on a copy, because only looking into a damaged file can change it. Returns (chats, messages) or None."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
+    if not DB.exists():
+        return None
     for p in DATA.glob("vosa.db*"):
         shutil.copy2(p, work / p.name)
     with open(work / DB.name, "r+b") as f:  # a file whose end is missing is not opened at all: with empty pages in its place the rest can be read
@@ -140,13 +244,17 @@ def save(work):
                 names = [x[1] for x in a.execute(f'pragma table_info("{name}")')]
                 into = f'insert or ignore into "{name}"({",".join(names)}) values({",".join("?" * len(names))})'
                 for r in rows(a, name):
-                    b.execute(into, whole(name, names, r))
-            except sqlite3.DatabaseError as e:
+                    if r := whole(name, names, r):
+                        b.execute(into, r)
+            except (sqlite3.DatabaseError, UnicodeDecodeError) as e:
                 print("rescue:", name, e, flush=True)
+                room(e)
+        orphans(b)
         b.execute("insert into fts(text, msg, chat) select text, id, chat from messages")
         b.commit()
-    except sqlite3.DatabaseError as e:  # not even its list of tables
+    except (sqlite3.DatabaseError, UnicodeDecodeError) as e:  # not even its list of tables
         print("rescue:", e, flush=True)
+        room(e)
     finally:
         a.close()
         b.close()
@@ -154,13 +262,25 @@ def save(work):
     return got if got and got[0] else None
 
 
+BACK = """VOSA put these files aside because vosa.db here is damaged. copy.db or before-update.db, if there is one, is a good copy from some days before.
+To go back to one of them: close VOSA. In the folder data (one above this one) move every file whose name begins with vosa.db to another place. Copy the file you want into the folder data and call it vosa.db. Open VOSA.
+When you do not miss anything, you can delete this folder.
+"""
+
+
 def take(what, work):
-    """Go on with one of: saved, copy, empty. The new file is complete before the damaged one is put aside."""
+    """Go on with one of: saved, copy, old, empty. The new file is complete before the damaged one is put aside."""
     new = work / "new.db"
     work.mkdir(parents=True, exist_ok=True)
     new.unlink(missing_ok=True)
-    if what in ("saved", "copy"):
-        shutil.copyfile(work / "saved.db" if what == "saved" else COPY, new)
+    if what == "empty":  # also a file, else it would be missing again at the next start
+        c = sqlite3.connect(new)
+        c.executescript(SCHEMA)
+        c.close()
+    else:
+        shutil.copyfile({"saved": work / "saved.db", "copy": COPY, "old": OLD}[what], new)
+    with open(new, "r+b") as f:
+        os.fsync(f.fileno())
     aside = DATA / time.strftime("damaged-%Y-%m-%d-%H%M%S")
     aside.mkdir()
     moved = []
@@ -168,12 +288,16 @@ def take(what, work):
         for p in list(DATA.glob("vosa.db*")):
             p.replace(aside / p.name)
             moved.append(p)
-        if what != "empty":
-            new.replace(DB)
+        new.replace(DB)
     except OSError:
         for p in moved:
             (aside / p.name).replace(p)
         raise
+    with contextlib.suppress(OSError):
+        for p in (COPY, OLD) if what in ("saved", "empty") else ():  # else the next copy, made from much less, would take its place
+            if p.exists():
+                p.replace(aside / p.name)
+        (aside / "how to go back.txt").write_text(BACK, "utf8")
     shutil.rmtree(work, ignore_errors=True)
     MARK.unlink(missing_ok=True)
 
@@ -208,7 +332,7 @@ def many(n):
 class Rescue:
     def __init__(self, port, token, trouble):
         self.port, self.token, self.trouble, self.work = port, token, trouble, DATA / "rescue"
-        self.saved = self.copy = None
+        self.saved, self.copies = None, []
         self.read, self.busy, self.tight, self.seen = False, False, False, 0.0
         self.over = asyncio.Event()
 
@@ -217,21 +341,22 @@ class Rescue:
         d = {"title": "VOSA has to wait", "text": [why], "ways": [], "small": f"The file is {DB}."}
         if kind == "busy":
             return d
-        d["title"] = "The file with your chats is damaged"
-        d["text"] = ["This happens when an SSD is pulled out or the power goes while something is written. Your files in Output, your projects and your models are not touched by it."]
+        gone = why == "it is gone"
+        d["title"] = f"The file with your chats is {'gone' if gone else 'damaged'}"
+        d["text"] = [("Something moved or deleted it, perhaps an antivirus. " if gone else "This happens when an SSD is pulled out or the power goes while something is written. ") + "Your files in Output, your projects and your models are not touched by it."]
         if not self.read:
             d["text"].append("VOSA is looking for what can be saved. This can take a few minutes.")
             return d
         if self.tight:
             d["text"].append("There is too little room on the SSD to see what can be saved from it. Make some room, close VOSA and open it again.")
-        d["text"].append("Choose how to go on. Whatever you choose, the damaged file is kept.")
+        d["text"].append("Choose how to go on." + " Whatever you choose, the damaged file is kept." * (not gone))
         if self.saved:
             d["ways"].append({"id": "saved", "name": "What can still be read", "text": f"{many(self.saved)}, with your settings and notes.", "label": "Save it"})
-        if self.copy:
-            day = time.localtime(COPY.stat().st_mtime)
-            d["ways"].append({"id": "copy", "name": f"The copy of {day.tm_mday} {time.strftime('%B %Y, %H:%M', day)}", "text": f"{many(self.copy)}. VOSA made it before an update; what is newer is not in it.", "label": "Take the copy"})
+        for way, t, n in self.copies:
+            day = time.localtime(t)
+            d["ways"].append({"id": way, "name": f"The copy of {day.tm_mday} {time.strftime('%B %Y, %H:%M', day)}", "text": f"{many(n)}. VOSA made it by itself; what is newer is not in it.", "label": "Take the copy"})
         d["ways"].append({"id": "empty", "name": "Begin with no chats", "text": "Also without your settings and notes.", "label": "Begin new"})
-        d["small"] = f"{DB} ({why}). It will be moved to a folder damaged-... beside it."
+        d["small"] = f"{DB} ({why})." + " It will be moved to a folder damaged-... beside it." * (not gone)
         return d
 
     @web.middleware
@@ -264,7 +389,8 @@ class Rescue:
             return web.Response(status=400, text="This is not possible now.")
         self.busy = True
         try:
-            await asyncio.to_thread(take, what, self.work)
+            if await asyncio.to_thread(look):  # else it is in order by now, for example because a scan gave it back
+                await asyncio.to_thread(take, what, self.work)
         except OSError as e:
             return web.Response(status=400, text=f"That did not work, and nothing was changed: {e.strerror or e}. Is the SSD full, or does another program use the file?")
         finally:
@@ -278,7 +404,11 @@ class Rescue:
         except OSError as e:  # no room for a copy
             print("rescue:", e, flush=True)
             self.tight = True
-        self.copy = await asyncio.to_thread(count, COPY)
+        except Exception as e:  # whatever is in the file: the other ways must be offered
+            print("rescue:", repr(e), flush=True)
+        for way, p in (("copy", COPY), ("old", OLD)):
+            if n := await asyncio.to_thread(count, p):
+                self.copies.append((way, p.stat().st_mtime, n))
         self.read = True
 
     async def run(self, ready):
