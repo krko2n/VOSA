@@ -78,10 +78,14 @@ const file = c => h('div.dfile', { 'data-file': c.path }, h('header', {}, h('spa
 on('files', () => { const p = document.querySelector('.ptab[data-tab="changes"]'); if (p) env.render(); });
 
 // ---------- terminal ----------
+const running = {};  // chat id -> commands typed here that have not ended
 bodies.terminal = () => {
-  const id = S.chat?.id, out = h('div.term', { id: 'term' }, (S.term[id] || []).map(line)), i = h('input', { 'aria-label': 'Command', placeholder: id ? 'Type a command' : 'Start a session first', disabled: !id, onkeydown: guardErr(async e => { if (e.key === 'Enter' && i.value.trim()) { const cmd = i.value; i.value = ''; await post('terminal', { chat: id, cmd }); } }) });
+  const id = S.chat?.id, out = h('div.term', { id: 'term' }, (S.term[id] || []).map(line)), i = h('input', { 'aria-label': 'Command', placeholder: id ? 'Type a command' : 'Start a session first', disabled: !id, onkeydown: guardErr(async e => {
+    if (e.key === 'c' && e.ctrlKey && i.selectionStart === i.selectionEnd && running[id]) return stop();
+    if (e.key === 'Enter' && i.value.trim()) { const cmd = i.value; i.value = ''; running[id] = (running[id] || 0) + 1; shown(); try { await post('terminal', { chat: id, cmd }); } finally { running[id]--; shown(); } } }) });
+  const stop = guardErr(() => post('terminal', { chat: id, stop: true })), shown = () => { const b = document.getElementById('term-stop'); if (b) b.hidden = !running[S.chat?.id]; };
   setTimeout(() => { out.scrollTop = out.scrollHeight; });
-  return own(h('div', { style: 'display:contents', 'data-key': 'terminal' }, out, h('div.termin', {}, '>', i)), 'terminal ' + id);
+  return own(h('div', { style: 'display:contents', 'data-key': 'terminal' }, out, h('div.termin', {}, '>', i, h('button.btn.ghost', { id: 'term-stop', style: 'height:24px;font-size:13px', title: 'Stop what runs here (Ctrl+C)', hidden: !running[id], onclick: stop }, 'Stop'))), 'terminal ' + id);
 };
 const line = x => x.cmd ? h('div', {}, h('span.p', {}, `${x.cwd}> ${x.cmd}`)) : h('span', {}, x.text);
 on('terminal', d => { const t = S.term[d.chat] ??= []; if (d.text) d.text = d.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n/g, '\n'); t.push(d); if (t.length > 3000) t.splice(0, 1000); const el = document.getElementById('term'); if (el && d.chat === S.chat?.id) { el.append(line(d)); el.scrollTop = el.scrollHeight; } });

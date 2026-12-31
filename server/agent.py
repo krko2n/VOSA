@@ -98,6 +98,7 @@ class Agent:
         self.pending = {}     # question id -> (future, block, turn)
         self.tasks = {}       # chat id -> running turn
         self.commands = {}    # chat id -> worker id of the running command
+        self.typed = {}       # chat id -> worker ids of what the user started in the terminal pane
         self.background = {}  # chat id -> worker ids of servers it started
         self.gpu = asyncio.Lock()
         self.photo = (None, {}, {})  # the files of a project as they were before the last command
@@ -290,7 +291,7 @@ class Agent:
             t.cancel()
         self.turns.pop(chat_id, None)
         self.tasks.pop(chat_id, None)
-        for wid in self.background.pop(chat_id, []):
+        for wid in self.background.pop(chat_id, []) + self.typed.pop(chat_id, []):
             await self.sandbox.call("stop", target=wid)
 
     def steer(self, chat_id, text):

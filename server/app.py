@@ -497,10 +497,19 @@ class App:
         """A command the user types himself in the terminal pane. It runs in the sandbox like the agent's."""
         d = await req.json()
         chat = self.there(d["chat"])
-        folder = await self.agent.folder(chat)
+        runs = self.agent.typed.setdefault(chat["id"], [])
+        if d.get("stop"):  # Ctrl+C, for a server or a program that does not end
+            for i in list(runs):
+                await self.sandbox.call("stop", target=i)
+            return _json({})
+        folder, mine = await self.agent.folder(chat), []
         self.emit("terminal", {"chat": chat["id"], "cmd": d["cmd"], "cwd": folder})
-        r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}),
-                                    cmd=d["cmd"], cwd=folder, timeout=900)
+        try:
+            r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}), on_start=lambda i: (mine.append(i), runs.append(i)),
+                                        cmd=d["cmd"], cwd=folder, timeout=900)
+        finally:
+            for i in mine:
+                runs.remove(i)
         return _json({"code": r.get("code"), "error": r.get("error")})
 
     async def post_upload(self, req):
