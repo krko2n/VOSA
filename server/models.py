@@ -41,6 +41,16 @@ def adopt(proc):
     kernel32.AssignProcessToJobObject(JOB, int(proc._handle))
 
 
+def listens(port):
+    """The name of the program that already listens on this port, or None."""
+    import psutil
+    try:
+        c = next((c for c in psutil.net_connections("tcp4") if c.status == "LISTEN" and c.laddr.port == port), None)
+        return c and (psutil.Process(c.pid).name() if c.pid else "another program")
+    except (psutil.Error, OSError):
+        return None
+
+
 class LoadError(Exception):
     pass
 
@@ -234,44 +244,56 @@ class Manager:
             raise LoadError("Only the first self-test window may load a model.")
         s = self.slots[slot]
         async with s.lock:
-            if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:
-                return s.url
-            await self._stop(s)
-            m = self.models[mid]
-            s.model, s.ctx, s.state, s.speed = mid, ctx, "loading", 0.0  # the speed of the model before says nothing about this one
-            self.note("loading", slot, mid)
-            self.beat(slot, "loading", model=mid)
-            before = await self.settled() if gpu and self.hw["build"] != "cpu" else 0
-            log = open(LOGS / "app" / f"llama-{slot}.log", "w", encoding="utf8", errors="replace")
-            env = hwmod.build_env(self.hw["build"] if gpu else "cpu")
-            t0 = time.time()
-            s.proc = subprocess.Popen(self._args(s, m, ctx, gpu, tight, low), stdout=log, stderr=subprocess.STDOUT, env=env,
-                                      stdin=subprocess.DEVNULL, creationflags=hwmod.NO_WINDOW | (0x4000 if low else 0))  # below normal priority
-            adopt(s.proc)
-            log.close()
-            http = await self.session()
-            while True:
-                if s.proc.poll() is not None:
-                    tail = (LOGS / "app" / f"llama-{slot}.log").read_text("utf8", "replace")[-1500:]
-                    s.state, s.proc, s.model = "empty", None, None
-                    self.note("failed", slot, mid)
-                    raise LoadError(f"{m['name']} did not start with a context of {ctx}.\n{tail}")
-                try:
-                    async with http.get(s.url + "/health", timeout=aiohttp.ClientTimeout(total=3)) as r:
-                        if r.status == 200:
-                            break
-                except (aiohttp.ClientError, asyncio.TimeoutError):
-                    pass
-                if time.time() - t0 > self.patience:
+            try:
+                return await self._ensure(s, mid, ctx, slot, gpu, tight, low)
+            except asyncio.CancelledError:  # Stop while it loads: nobody waits for this model any more
+                if s.state == "loading":
                     await self._stop(s)
-                    raise LoadError(f"{m['name']} took more than {self.patience // 60} minutes to load.")
-                await asyncio.sleep(0.1)
-            s.state, s.loaded_at, s.used_ctx = "ready", time.time(), 0
-            after = (await asyncio.to_thread(hwmod.gpu_memory))[0] if before else 0
-            print(f"{slot}: {mid} loaded in {time.time() - t0:.0f} s, graphics memory {before} MB before, {after} MB after", file=sys.stderr, flush=True)
-            self.note("loaded", slot, mid, after - before)
-            self.beat(slot, "loaded", model=mid, seconds=time.time() - t0)
+                    s.state, s.model = "empty", None
+                    self.emit("model", self.status())
+                raise
+
+    async def _ensure(self, s, mid, ctx, slot, gpu, tight, low):
+        if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:
             return s.url
+        await self._stop(s)
+        m = self.models[mid]
+        if who := await asyncio.to_thread(listens, s.port):  # it would answer in the place of the model
+            raise LoadError(f"{m['name']} cannot start, because {who} uses its port {s.port}. Is VOSA open twice? Close that program and try again.")
+        s.model, s.ctx, s.state, s.speed = mid, ctx, "loading", 0.0  # the speed of the model before says nothing about this one
+        self.note("loading", slot, mid)
+        self.beat(slot, "loading", model=mid)
+        before = await self.settled() if gpu and self.hw["build"] != "cpu" else 0
+        log = open(LOGS / "app" / f"llama-{slot}.log", "w", encoding="utf8", errors="replace")
+        env = hwmod.build_env(self.hw["build"] if gpu else "cpu")
+        t0 = time.time()
+        s.proc = subprocess.Popen(self._args(s, m, ctx, gpu, tight, low), stdout=log, stderr=subprocess.STDOUT, env=env,
+                                  stdin=subprocess.DEVNULL, creationflags=hwmod.NO_WINDOW | (0x4000 if low else 0))  # below normal priority
+        adopt(s.proc)
+        log.close()
+        http = await self.session()
+        while True:
+            if s.proc.poll() is not None:
+                tail = (LOGS / "app" / f"llama-{slot}.log").read_text("utf8", "replace")[-1500:]
+                s.state, s.proc, s.model = "empty", None, None
+                self.note("failed", slot, mid)
+                raise LoadError(f"{m['name']} did not start with a context of {ctx}.\n{tail}")
+            try:
+                async with http.get(s.url + "/health", timeout=aiohttp.ClientTimeout(total=3)) as r:
+                    if r.status == 200:
+                        break
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                pass
+            if time.time() - t0 > self.patience:
+                await self._stop(s)
+                raise LoadError(f"{m['name']} took more than {self.patience // 60} minutes to load.")
+            await asyncio.sleep(0.1)
+        s.state, s.loaded_at, s.used_ctx = "ready", time.time(), 0
+        after = (await asyncio.to_thread(hwmod.gpu_memory))[0] if before else 0
+        print(f"{slot}: {mid} loaded in {time.time() - t0:.0f} s, graphics memory {before} MB before, {after} MB after", file=sys.stderr, flush=True)
+        self.note("loaded", slot, mid, after - before)
+        self.beat(slot, "loaded", model=mid, seconds=time.time() - t0)
+        return s.url
 
     async def settled(self):
         """Used graphics memory in MB, once it no longer falls. After a program ends, Windows gives it back in pieces, and the engine fits a model into what is free at that moment."""
