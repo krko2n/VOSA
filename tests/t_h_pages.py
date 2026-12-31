@@ -346,7 +346,12 @@ test_copy_of_chats.fresh = True
 
 async def test_copy_switched_off(v):
     """The switch in Settings: off deletes the copy and makes no new one, also not one that is just being made; on brings it back. One from before an update goes after a week."""
-    import rescue
+    import subprocess
+    import sys
+
+    def alone(code):
+        r = subprocess.run([sys.executable, "-X", "utf8", "-c", f"import sys; sys.path.insert(0, r'{ROOT / 'server'}'); import rescue; {code}"], env={**os.environ, "VOSA_DATA": str(DATA)}, capture_output=True, text=True)
+        return r.stdout.strip() or r.stderr[-300:]
     c = (await v.post("chat", title="kept"))["id"]
     await v.post("test_script", chat=c, calls=[], say="word")
     await v.post("send", chat=c, text="Hello")
@@ -371,8 +376,8 @@ async def test_copy_switched_off(v):
         await v.restart()
         await asyncio.sleep(3)
         check(not (DATA / "copy.zip").exists(), "a copy was made although it is off")
-        check(rescue.keep(wanted=lambda: False) == "" and not list(DATA.glob("copy.*")), "switched off while one was made: it was kept")
-        check(rescue.keep() == "" and rescue.count(rescue.COPY)[0] == 1, "no copy before an update")
+        check((r := alone("print([rescue.keep(wanted=lambda: False)])")) == "['']" and not list(DATA.glob("copy.*")), f"{r}: switched off while one was made: it was kept")
+        check((r := alone("print([rescue.keep(), rescue.count(rescue.COPY)])")) == "['', (1, 2)]", f"{r}: no copy before an update")
         os.utime(DATA / "copy.zip", (time.time() - 8 * 86400,) * 2)
         await v.restart()
         await asyncio.sleep(3)
@@ -385,7 +390,7 @@ async def test_copy_switched_off(v):
         check((DATA / "copy.zip").exists(), "switched on again, and there is no copy")
         raw = (DATA / "copy.zip").read_bytes()
         (DATA / "copy.zip").write_bytes(raw[:len(raw) // 2] + b"\0" * 50 + raw[len(raw) // 2 + 50:])
-        check(rescue.count(rescue.COPY) is None, "a damaged copy counts as a good one")
+        check((r := alone("print(rescue.count(rescue.COPY))")) == "None", f"{r}: a damaged copy counts as a good one")
     finally:
         v.env.pop("VOSA_COPY_AFTER")
     return "deleted, not made again, back when it is on"

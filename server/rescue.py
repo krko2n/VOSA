@@ -183,7 +183,7 @@ def pack(f, to, facts, busy):
     """Packed it takes about a fifth: the same words stand in it several times. A zip, so that Windows can open it without VOSA."""
     with zipfile.ZipFile(to, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         z.writestr("about.json", json.dumps(facts))
-        with open(f, "rb") as a, z.open(zipfile.ZipInfo("vosa.db", time.localtime()[:6]), "w", force_zip64=True) as b:
+        with open(f, "rb") as a, z.open("vosa.db", "w", force_zip64=True) as b:
             while part := a.read(2**20):
                 b.write(part)
                 time.sleep(.2 if busy() else .001)
