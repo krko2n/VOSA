@@ -6,7 +6,7 @@ from functools import lru_cache
 
 from paths import ROOT
 
-COLUMNS = (("chats", "folder"), ("projects", "folder"), ("project_files", "path"), ("changes", "path"), ("snaps", "path"), ("library", "path"))
+COLUMNS = (("chats", "folder"), ("projects", "folder"), ("project_files", "path"), ("changes", "path"), ("snaps", "path"), ("undos", "path"), ("byhand", "path"), ("library", "path"))
 INSIDE = (("messages", "blocks"), ("messages", "meta"), ("waiting", "files"), ("films", "data"))  # lists and forms with paths in them
 WORDS = {"text", "detail", "body", "mono", "title", "transcript"}  # what somebody wrote stays as it was written
 

@@ -181,6 +181,7 @@ class App:
             if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
+        self.recovery = asyncio.create_task(asyncio.to_thread(self.agent.recover))
 
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
@@ -516,6 +517,8 @@ class App:
                 if ext.lower() in readers.DOCS or raw is not None and not readers.whole(ext, raw):
                     raise ValueError("This file is no plain text, so it can only go back as a whole. " + ("Press Reject all." if d.get("hunk") is not None else "Go back to an earlier message to restore it."))
                 data = readers.alike(raw, new)
+            self.db.x("delete from undos where chat=? and kind='reject'", c["chat"])
+            self.agent.rewind.remember(c["chat"], "reject", c["path"], raw, data)
             r = await (self.sandbox.call("delete", path=c["path"]) if new is None else self.sandbox.call("write", path=c["path"], hex=data.hex()))
             if not r["ok"]:
                 raise RuntimeError(r["error"])
@@ -545,7 +548,9 @@ class App:
         if not r["ok"]:
             raise RuntimeError(r["error"])
         self.by_hand(p)
-        self.db.x("update changes set before=case when before=? then before else before end, after=? where path=? and status='open'", before, d["text"], str(p))
+        self.agent.rewind.by_hand(p)
+        self.db.x("update changes set after=? where path=? and status='open'", d["text"], str(p))
+        self.db.x("delete from changes where path=? and status='open' and before=after", str(p))  # put back by hand: nothing is left to review
         return _json({})
 
     async def post_terminal(self, req):

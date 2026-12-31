@@ -1,6 +1,7 @@
 // Right-hand panes: every tab and every pane closes on its own, all of them resize, one can fill the window.
 import { markdown } from './blocks.js';
 import { patch, own } from './smooth.js';
+import { undo } from './live.js';
 import { S, h, icon, get, post, on, fire, toast, guardErr, pop, opt, gb, K, model, dialog } from './core.js';
 
 export const TABS = { status: 'Status', preview: 'Preview', changes: 'Changes', files: 'File', browser: 'Browser', terminal: 'Terminal' };
@@ -54,7 +55,8 @@ bodies.status = () => {
 on('status', refresh('status'));
 
 // ---------- changes: line by line, keep or reject each piece ----------
-bodies.changes = () => h('div.pbody', { id: 'changes' }, S.changes.length ? [h('div', { style: 'display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap' }, said().length ? h('button.btn.primary', { id: 'send-comments', onclick: sendSaid }, said().length === 1 ? 'Send 1 comment' : `Send ${said().length} comments`) : null, h('button.btn', { id: 'commit', onclick: commit }, 'Commit'), h('button.btn', { onclick: guardErr(async () => { for (const c of S.changes) await post('review', { id: c.id, do: 'keep' }); }) }, 'Keep all')), S.changes.map(file)] : h('p.empty', {}, 'No changes to review. Files the agent changes appear here line by line.'), S.changes.length ? h('p.empty', { style: 'margin-top:4px' }, 'Click a line to comment on it.') : null);
+const wentBack = () => S.undo?.files ? h('div', { id: 'undo-back', style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, h('span.t2', {}, `You went back at ${new Date(S.undo.at * 1000).toTimeString().slice(0, 5)}, which changed ${S.undo.files} ${S.undo.files === 1 ? 'file' : 'files'}.`), h('button.btn', { onclick: () => undo(S.chat.id) }, 'Undo'), h('button.btn.ghost', { 'aria-label': 'Do not offer this any more', onclick: guardErr(async () => { await post('rewind', { chat: S.chat.id, do: 'forget' }); fire('chat-open'); }) }, icon('close', 'xs'))) : null;
+bodies.changes = () => h('div.pbody', { id: 'changes' }, wentBack(), S.changes.length ? [h('div', { style: 'display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap' }, said().length ? h('button.btn.primary', { id: 'send-comments', onclick: sendSaid }, said().length === 1 ? 'Send 1 comment' : `Send ${said().length} comments`) : null, h('button.btn', { id: 'commit', onclick: commit }, 'Commit'), h('button.btn', { onclick: guardErr(async () => { for (const c of S.changes) await post('review', { id: c.id, do: 'keep' }); }) }, 'Keep all')), S.changes.map(file)] : h('p.empty', {}, 'No changes to review. Files the agent changes appear here line by line.'), S.changes.length ? h('p.empty', { style: 'margin-top:4px' }, 'Click a line to comment on it.') : null);
 // comments on single lines, sent together; the agent then changes the files
 S.said = {}; const said = () => S.said[S.chat?.id] ??= [];
 const sendSaid = guardErr(async () => { const s = said(), t = 'Please change this:\n' + s.map(x => `- ${x.name}, line ${x.line}, \`${x.code.trim().slice(0, 160)}\`: ${x.text}`).join('\n'); S.said[S.chat.id] = []; refresh('changes')(); fire('say', t); });
@@ -70,7 +72,7 @@ const commit = () => {
   dialog('Commit these changes', [h('p.t2', {}, `${S.changes.length} ${S.changes.length === 1 ? 'file' : 'files'} from this session. Other changes in the folder stay out of it. Nothing is sent anywhere.` + (first ? ' This folder has no version control yet, so VOSA starts it here with git.' : ` Branch: ${S.tree.branch}.`)), h('label', {}, 'What changed'), i],
     [{ label: first ? 'Start git and commit' : 'Commit', run: async () => { const r = await post('commit', { chat: S.chat.id, message: i.value, init: first }); toast(`${r.files} ${r.files === 1 ? 'file' : 'files'} committed as ${r.commit}` + (r.left ? `. ${r.left} ${r.left === 1 ? 'is' : 'are'} ignored by git or unknown to it and stayed out` : '')); fire('chat-open'); } }]);
 };
-const review = (c, what, hunk) => guardErr(() => post('review', { id: c.id, do: what, hunk, rev: c.rev }));
+const review = (c, what, hunk) => guardErr(async () => { const id = S.chat.id, r = await post('review', { id: c.id, do: what, hunk, rev: c.rev }); if (what === 'reject' && r.ok !== false) toast(c.new ? 'File removed' : c.gone ? 'File restored' : 'Rejected', false, ['Undo', () => undo(id, 'reject')]); });
 const file = c => h('div.dfile', { 'data-file': c.path }, h('header', {}, h('span', { style: 'overflow:hidden;text-overflow:ellipsis' }, c.path.split('\\').slice(-2).join('\\')), h('span.add', {}, '+' + c.add), h('span.del', {}, '\u2212' + c.rem), h('span.spacer'),
   h('button.btn', { 'data-do': 'reject', onclick: review(c, 'reject') }, c.new ? 'Remove file' : c.gone ? 'Restore file' : 'Reject all'), h('button.btn', { 'data-do': 'keep', onclick: review(c, 'keep') }, 'Keep')),
   c.hunks.map(k => h('div.hunk', { 'data-hunk': k.id }, h('header', {}, 'Line ' + k.at, h('span.spacer'), !c.new && !c.gone && h('button.btn.ghost', { 'data-do': 'reject-hunk', onclick: review(c, 'reject', k.id) }, 'Reject this part')),
