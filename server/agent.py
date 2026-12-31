@@ -1355,7 +1355,7 @@ def at_rest(blocks):
         elif b.get("state") in BUSY:
             b = {**b, "state": "failed", "note": b.get("note") or "stopped"}
         for k in ("cols", "steps") if kind != "plan" else ():  # two models side by side, the steps of a picture; a plan may end with an open step
-            if any(isinstance(x, dict) and x.get("state") in BUSY for x in b.get(k) or []):
+            if any(isinstance(x, dict) and x.get("state") in BUSY for x in (b[k] if isinstance(b.get(k), list) else [])):
                 b = {**b, k: [{**x, "state": "failed"} if x.get("state") in BUSY else x for x in b[k]]}
         out.append(b)
     return out
