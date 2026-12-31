@@ -36,10 +36,12 @@ function turn(m) {
     const e = withSources(t.sources, () => block(b, { message: m }));
     if (b.type === 'step' || b.type === 'saved') { if (!steps) el.append(steps = h('div.steps')); steps.append(e); } else { steps = null; el.append(e); }
   }
+  const again = act('refresh', 'Answer again', () => { const q = [...S.msgs].reverse().find(x => x.role === 'user' && x.seq < m.seq); if (m.text) post('feedback', { message: m.id, again: true, model: t.model }); const w = q?.blocks.find(b => b.type === 'flow'); if (q) send(q.text, q.blocks.filter(b => b.type === 'file'), w ? { ...w, type: undefined } : null); });
+  if (!live && !m.text && m.seq === S.msgs.at(-1)?.seq && m.blocks.every(b => ['think', 'step', 'note', 'error'].includes(b.type))) el.append(h('div.msg-acts', {}, again));  // it failed, was stopped or came out empty
   if (!live && m.text) el.append(h('div.msg-acts', {},
     act('clip', 'Copy', () => { navigator.clipboard.writeText(m.text); toast('Copied'); }),
     [[true, 'Good answer'], [false, 'Bad answer']].map(([v, label]) => { const b = act('thumbup', label, () => { t.rated = m.meta.rated = t.rated === v ? null : v; post('feedback', { message: m.id, good: t.rated, model: t.model }); redraw(m.id); }); b.setAttribute('aria-pressed', t.rated === v); b.classList.toggle('on', t.rated === v); if (!v) b.classList.add('down'); return b; }),
-    act('refresh', 'Answer again', () => { const q = [...S.msgs].reverse().find(x => x.role === 'user' && x.seq < m.seq); post('feedback', { message: m.id, again: true, model: t.model }); if (q) send(q.text, q.blocks.filter(b => b.type === 'file')); }),
+    again,
     act('branch', 'Branch from here', guardErr(async () => { const c = await post('branch', { chat: S.chat.id, seq: m.seq }); openChat(c.id); toast('New branch. The first chat is unchanged.'); })),
     act('wave', 'Read aloud', () => fire('speak', m))));
   if (live) el.append(pulse(m));

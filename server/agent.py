@@ -18,7 +18,7 @@ import night
 import prompt
 import readers
 import tools as toolset
-from models import LoadError, ModelGone
+from models import LoadError, ModelGone, TooLong
 from paths import BASH, OUTPUT
 
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
@@ -243,19 +243,22 @@ class Agent:
         self.emit("chat", self.db.chat(chat["id"]))
         return chat["folder"]
 
-    async def name_chat(self, chat):
+    async def name_chat(self, chat, ask=True):
         if chat["title"]:
             return
-        first = next((m["text"] for m in self.db.messages(chat["id"]) if m["role"] == "user"), "")
+        m = next((m for m in self.db.messages(chat["id"]) if m["role"] == "user"), None)
+        first = m and (m["text"] or ", ".join(b["name"] for b in m["blocks"] if b["type"] == "file")) or ""
         title = ""
         try:
+            if not ask:
+                raise LookupError
             r = await self.models.chat("main", [{"role": "user", "content": "Write a title of 2 to 5 words for a chat that starts with the "
                                         "message below. Only the title, no quotes, sentence case.\n\n" + first[:1500]}],
                                        temperature=0, max_tokens=24, chat_template_kwargs={"enable_thinking": False})
             title = r["text"].strip().strip('"').splitlines()[0][:60] if r["text"].strip() else ""
         except Exception:
             pass
-        chat["title"] = title or " ".join(first.split()[:6]) or "New chat"
+        chat["title"] = title or " ".join(first.split()[:6])[:60] or "New chat"
         self.db.set_chat(chat["id"], title=chat["title"])
         self.emit("chat", self.db.chat(chat["id"]))
 
@@ -324,6 +327,8 @@ class Agent:
             if turn.night:
                 turn.night.close(state)
             turn.save()
+            if chat := self.db.chat(chat_id):
+                await self.name_chat(chat, ask=False)  # stopped or failed before it had a name: its first words are better than ten chats called "New chat"
             self.pulse.close(chat_id)
             self.turns.pop(chat_id, None)
             self.tasks.pop(chat_id, None)
@@ -502,7 +507,7 @@ class Agent:
     async def loop(self, chat, turn, msgs, schemas, ctx, sub=None):
         """Model, tools, model, until it answers without a tool. Returns the tokens in use."""
         level = chat["thinking"] or "low"
-        used, done_before, wrote, stuck, early, fresh, spent, seen = 0, {}, {}, 0, None, 0, 0, 0  # fresh: about so many tokens came in since the model last counted them
+        mute, used, done_before, wrote, stuck, early, fresh, spent, seen = False, 0, {}, {}, 0, None, 0, 0, 0  # mute: it gave an empty answer once; fresh: about so many tokens came in since the model last counted them
         checks = chat["mode"] == "code" and not sub and self.mode_for(chat) != "plan" and (chat["id"] not in self.scripts or self.scripts[chat["id"]].get("check"))
         shapes = {s["function"]["name"]: s["function"] for s in schemas}
         main = self.models.slots["main"]
@@ -563,6 +568,17 @@ class Agent:
                         raise  # Stop
                     self._take(turn, msgs, cur["b"]["text"] if cur["b"] else "")
                     continue
+                except TooLong as e:  # a long paste or big files: the same question again with more room, as far as this PC goes
+                    top = self.models.limits(mid)
+                    more = min(-(-int(e.need * 1.25) // 16384) * 16384, top["max"] // 1024 * 1024)
+                    if more <= max(ctx, e.need) or await self.grow(chat, turn, mid, ctx, more, msgs[0]["content"], schemas) != more:
+                        raise RuntimeError(f"This is too long for {self.models.models[mid]['name']}: about {-(-e.need // 1024)}K are needed, and {max(ctx, top['max']) // 1024}K fit on this PC. "
+                                           "Press Context under the message box to compact the older messages, or send a shorter text or fewer files.") from e
+                    ctx = size = more
+                    if chat["ctx"] or more > top["fast"]:  # else the next message would start with less again
+                        chat["ctx"] = more
+                        self.db.set_chat(chat["id"], ctx=more)
+                    continue
                 finally:
                     turn.job = None
             used = r["used"]
@@ -587,6 +603,12 @@ class Agent:
                     turn.push(cur["b"])
                 if not sub:
                     turn.add(type="note", text="The model began to repeat itself, so I stopped it here. Another model may do better.")
+            if not r["calls"] and not r["text"].strip() and not r.get("loop") and script is None:
+                if not mute and used < 0.95 * ctx:  # once more, straight to the answer
+                    mute, budget = True, 0
+                    continue
+                if not sub:
+                    turn.add(type="note", text="The model gave no answer. Try it again, or ask in other words.")
             m = {"role": "assistant", "content": r["text"]}
             if r["calls"]:
                 for c in r["calls"]:
@@ -606,6 +628,8 @@ class Agent:
                     if budget > 0:
                         budget = craft.ponder(level, pace, chat["mode"] == "code")
                 turn.save()
+            if not r["calls"] and not sub and r["text"].strip() and r.get("finish", "stop") in (None, "length"):
+                turn.add(type="note", text="The room of this chat is full, so the answer ends here." if r["finish"] else "The answer broke off here. Say 'continue' to go on.")
             if not r["calls"]:
                 if sub:
                     sub["report"] = r["text"]

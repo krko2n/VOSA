@@ -71,6 +71,14 @@ class ModelGone(RuntimeError):
     """The model server ended in the middle of an answer."""
 
 
+class TooLong(RuntimeError):
+    """The request does not fit into the memory the model was loaded with."""
+
+    def __init__(self, need):
+        super().__init__(f"This needs {need:,} tokens, more than the model has room for.")
+        self.need = need
+
+
 class Slot:
     def __init__(self, name):
         self.name, self.port = name, PORTS[name]
@@ -374,7 +382,15 @@ class Manager:
             raise await self._gone(slot, proc, e) from e
         async with r:
             if r.status != 200:
-                raise RuntimeError(f"The model server answered {r.status}: {(await r.text())[:600]}")
+                said = await r.text()
+                try:
+                    e = json.loads(said)["error"]
+                    if e.get("type") == "exceed_context_size_error":
+                        raise TooLong(e.get("n_prompt_tokens") or 0)
+                    said = e.get("message") or said
+                except (ValueError, KeyError, TypeError, AttributeError):  # not the usual form: then as it came
+                    pass
+                raise RuntimeError(f"The model server answered {r.status}: {said[:600]}")
             async for raw in self.lines(r, slot, proc):
                 line = raw.decode("utf8", "replace").strip()
                 if not line.startswith("data:") or line.endswith("[DONE]"):
