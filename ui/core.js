@@ -31,14 +31,15 @@ export function icon(name, size = '') {
 let open = 0;
 /** When every answer that a new page waits for has arrived (or after 0.6 s). */
 export const settled = async () => { const t = Date.now(); do await new Promise(r => setTimeout(r, 16)); while (open && Date.now() - t < 600); await new Promise(r => setTimeout(r)); };
+const ask = (...a) => fetch(...a).catch(() => { throw new Error('VOSA does not answer. Try it again; if that does not help, close VOSA and open it again.'); });
 export async function get(path, q) {
-  open++; let r; try { r = await fetch('/api/' + path + (q ? '?' + new URLSearchParams(q) : '')); } finally { open--; }
+  open++; let r; try { r = await ask('/api/' + path + (q ? '?' + new URLSearchParams(q) : '')); } finally { open--; }
   const d = await r.json().catch(() => ({ error: 'VOSA did not answer.' }));
   if (!r.ok) throw new Error(d.error || r.status);
   return d;
 }
 export async function post(path, body) {
-  const r = await fetch('/api/' + path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) });
+  const r = await ask('/api/' + path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) });
   const d = await r.json().catch(() => ({ error: 'VOSA did not answer.' }));
   if (!r.ok) throw new Error(d.error || r.status);
   return d;
@@ -106,8 +107,9 @@ export function opt(ic, label, small, props = {}) {
     h('div', {}, label, tag && h('span.tag2', {}, tag), small && h('small', {}, small)), sel && h('span.tick', {}, icon('check', 'sm')));
 }
 export function dialog(title, body, acts) {
-  const d = h('div.dlg', { role: 'dialog', 'aria-label': title }, h('div', {}, h('h3', {}, title), body,
-    h('div.acts', {}, h('button.btn', { onclick: () => d.remove() }, 'Cancel'), acts.map(a => h('button.btn', { class: a.cls || 'primary', onclick: guardErr(async () => { if (await a.run() !== false) d.remove(); }) }, a.label)))));
+  let busy = false; const run = guardErr(async a => { if (busy) return; busy = true; try { if (await a.run() !== false) d.remove(); } finally { busy = false; } });  // a double click does it once
+  const d = h('div.dlg', { role: 'dialog', 'aria-label': title, onkeydown: e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !/checkbox|radio|range/.test(e.target.type) && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); run(acts.at(-1)); } } }, h('div', {}, h('h3', {}, title), body,
+    h('div.acts', {}, h('button.btn', { onclick: () => d.remove() }, 'Cancel'), acts.map(a => h('button.btn', { class: a.cls || 'primary', onclick: () => run(a) }, a.label)))));
   document.getElementById('float').append(d);
   d.querySelector('input,textarea,button')?.focus();
   return d;
