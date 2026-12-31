@@ -36,13 +36,14 @@ on('waiting', d => { if (d.chat === S.chat?.id) { S.waiting = d.items; showLine(
 on('chat-open', guardErr(async () => { const id = S.chat?.id; if (!id) return; const w = await get('waiting', { chat: id }); if (S.chat?.id === id) { S.waiting = w; showLine(); } }));
 
 // ---------- go back to an earlier message ----------
-const DO = { restore: 'goes back to its earlier text', remove: 'did not exist yet and is removed', 'bring back': 'comes back', cannot: 'is too big to be kept, so it stays as it is' };
+const BESIDE = 'What was typed in the terminal, or written by a program in the background, stays as it is.';
+const DO = { restore: 'goes back to its earlier text', remove: 'did not exist yet and is removed', 'bring back': 'comes back', cannot: 'is too big to be kept, so it stays as it is', held: 'is open in another program; close it there first, or it stays as it is' };
 export const goBack = guardErr(async m => {
   if (S.live) return toast('Stop the answer first.', true);
-  const id = S.chat.id, { files } = await get('rewind', { chat: id, seq: m.seq }), some = files.some(f => f.do !== 'cannot'); let what = some ? 'both' : 'chat';
+  const id = S.chat.id, { files, beside } = await get('rewind', { chat: id, seq: m.seq }), some = files.some(f => f.do !== 'cannot'); let what = some ? 'both' : 'chat';
   const list = h('div', { id: 'rewind-files', style: 'margin-top:12px;max-height:180px;overflow:auto;font-size:14px' }, files.map(f => h('div', { style: 'padding:3px 0;overflow-wrap:anywhere' }, h('b', {}, f.path.split('\\').slice(-2).join('\\')), ' ', DO[f.do], f.hand && h('span', { style: 'color:var(--orange)' }, ', changed since by you or another program'))));
   const box = h('div', { style: 'display:grid;gap:8px;margin-top:10px' }), draw = () => box.replaceChildren(...[['both', 'Files and chat', 'as if this message was never sent'], ['files', 'Only the files', 'the chat stays as it is'], ['chat', 'Only the chat', 'the files stay as they are']].map(([k, t, s]) => h('button.choice', { class: what === k ? 'sel' : '', 'data-rewind': k, disabled: k !== 'chat' && !some, onclick: () => { what = k; draw(); } }, h('span.rd'), h('div', {}, t, h('small', {}, s))))); draw();
-  dialog('Go back to before this message', [h('p.t2', {}, 'The chat as it is now stays in the sidebar as a copy.'), box, files.length ? list : h('p.t3', { style: 'margin-top:12px;font-size:14px' }, 'No files were changed after this message.')], [{ label: 'Go back', run: async () => {
+  dialog('Go back to before this message', [h('p.t2', {}, 'The chat as it is now stays in the sidebar as a copy.'), box, files.length ? list : h('p.t3', { style: 'margin-top:12px;font-size:14px' }, 'No files were changed after this message.'), beside && h('p.t3', { id: 'beside', style: 'margin-top:12px;font-size:14px' }, BESIDE)], [{ label: 'Go back', run: async () => {
     const r = await post('rewind', { chat: id, seq: m.seq, do: what });
     if (what !== 'files') { S.text = r.text; S.files = r.attached; S.chats = (await get('state')).chats; fire('open-chat', id); setTimeout(() => document.querySelector('.composer textarea')?.focus()); }
     const say = [r.files.length ? `${r.files.length} ${r.files.length === 1 ? 'file is' : 'files are'} back` : '', r.failed.length ? `${r.failed.length} could not be changed` : ''].filter(Boolean).join(', ') || 'Done';

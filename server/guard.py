@@ -184,8 +184,16 @@ def plain(cmd):
     return re.sub(r"\s*\d?>{1,2}\s*(/dev/null|nul\b|&\d)|\s*&>\s*/dev/null", "", cmd, flags=re.I)
 
 
-def norm(p, base=None):
-    p = os.path.expandvars(str(p)).strip().strip('"').replace("/", "\\")
+VARIABLE = re.compile(r"(%\w+%|\$\w+|\$\{\w+\})(?=[\\/]|$)")
+
+
+def norm(p, base=None, command=False):
+    p = str(p).strip().strip('"')
+    if command:
+        p = os.path.expandvars(p)
+    elif m := VARIABLE.match(p):  # only a whole folder at the start: "$path.tsx" and "100%.txt" are names of files
+        p = os.path.expandvars(m[0]) + p[m.end():]
+    p = p.replace("/", "\\")
     if "\0" in p:
         raise ValueError("This is not a file name.")
     if re.match(r"\\\\[?.]\\", p):  # the long way to write a path: \\\\?\\E:\\x
@@ -200,6 +208,13 @@ def norm(p, base=None):
     if re.match(r"\\\\[?.]\\", str(p)):
         raise ValueError("This is a device, not a file.")
     return p
+
+
+def link(p, base):
+    """The place of a folder or file that is only a link (a symlink or a junction), or None. norm() gives the place it leads to."""
+    p = str(p).strip().strip('"').replace("/", "\\").rstrip("\\")
+    p = Path(norm(os.path.dirname(p) or base, base)) / os.path.basename(p)
+    return p if p.name not in ("", ".", "..") and (os.path.islink(p) or os.path.isjunction(p)) else None
 
 
 def secret(name):
@@ -313,7 +328,7 @@ def describe(action, project):
             out["protected"], out["why"] = "c-drive", "It names a place on the C: drive."
         found = [m[2] or m[0] for m in ANY_PATH.finditer(cmd)]
         out["share"] = any(not inside(re.sub(r"/", r"\\", m[0].strip(" \"'=(,>@")), project) for m in SHARE.finditer(cmd))
-        out["outside"] = out["share"] or c != "read" and (any(not inside(norm(p), project) for p in found) or leaves(cmd))
+        out["outside"] = out["share"] or c != "read" and (any(not inside(norm(p, command=True), project) for p in found) or leaves(cmd))
         out["secret"] = bool(SECRET_WORD.search(cmd)) or hidden_secret(cmd)
     elif module in ("browser", "desktop"):
         out["protected"] = url_risk(action.get("url", ""), action.get("title", ""), action.get("text", "")) if kind != "look" else None

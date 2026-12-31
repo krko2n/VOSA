@@ -70,6 +70,7 @@ class Turn:
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
         self.long = {}  # block id -> how long its text is, as the window counts
+        self.open = None  # the command that runs: the files as they were before it, until its changes are in the review
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
     def add(self, **b):
@@ -115,7 +116,9 @@ class Agent:
         self.gpu = asyncio.Lock()
         self.photo = (None, {}, {})  # the files of a project as they were before the last command
         self.journal = journal.Journal(DATA / "running.db")  # the same on the SSD, while a command runs
-        self.wide = set()      # chats whose folder is too big for that; said once
+        self.wide = set()      # chats whose folder is too big for that, and (chat, folder) for changes in a folder that is left out; said once
+        self.recovery, self.moved = None, False  # the work of recover(), which goes on beside the start; what turns a path with the old drive letter into the new one
+        self.beside = set()    # chats where a program in the background or a command typed in the terminal may have changed files
         self.told = {}        # chat id -> folder the model was told about
         self.extra_tools = {}  # name -> (schema, module, handler), filled by the other features
         self.scripts = {}      # self-tests only: tool calls a chat's model is made to ask for (see tests/t_2_permissions.py)
@@ -301,6 +304,7 @@ class Agent:
 
     # ---------- what runs beside a chat ----------
     def runs(self, chat_id, i):
+        self.beside.add(chat_id)
         self.background.setdefault(chat_id, []).append(i)
         self.emit("running", {"chat": chat_id, "n": len(self.background[chat_id])})
 
@@ -356,6 +360,7 @@ class Agent:
             self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
             await self.gpu.acquire()
             turn.holds = True
+            await self.recovered()
             chat.update(self.db.chat(chat_id) or {})  # it may have waited long behind another chat: what was chosen under the message box meanwhile counts
             self.pulse.main = chat_id
             turn.began = time.time()
@@ -969,7 +974,8 @@ class Agent:
             return f"{a['path']} is on another computer. Files there are only changed when their folder is the working folder of this chat."
         before = raw = None
         there = path.is_file()
-        if name == "delete_file" and guard.inside(guard.norm(folder), path):  # everything the user has there, with its history
+        link = guard.link(a["path"], folder) if name == "delete_file" else None
+        if link and (os.path.normpath(folder).lower() + "\\").startswith(str(link).lower() + "\\") or not link and name == "delete_file" and guard.inside(guard.norm(folder), path):  # everything the user has there, with its history
             return "This is the working folder itself, or a folder around it. It is not deleted. Name the files or folders inside it that should go."
         if name != "delete_file" and path.is_dir():
             return f"{a['path']} is a folder, not a file."
@@ -1004,15 +1010,19 @@ class Agent:
                 raise ValueError("content must be a text.")
             if after is not None and before is not None:  # the encoding and the line ends of the file stay as they are
                 after = readers.ends(before, after)
-        if name == "delete_file" and not path.exists():
+        if name == "delete_file" and not link and not path.exists():
             return f"{a['path']} does not exist."
         kind = "delete" if name == "delete_file" else "edit" if path.exists() else "create"
         who = turn.meta.get("name", "The model")
-        forever = await asyncio.to_thread(self.rewind.forever, path) if kind == "delete" else ""
+        forever = f"It is only a link to {path}. The link goes, what it leads to stays; going back does not bring the link back." if link else await asyncio.to_thread(self.rewind.forever, path) if kind == "delete" else ""
         ok, why, outside = await self.permit(turn, {"module": "files", "kind": kind, "paths": [str(path)], "forever": forever}, ACTION_NAMES[kind],
-                                             f"{who} wants to {'delete' if kind == 'delete' else 'change' if kind == 'edit' else 'create'} this.", str(path))
+                                             f"{who} wants to {'delete' if kind == 'delete' else 'change' if kind == 'edit' else 'create'} this.", str(link or path))
         if not ok:
             return why
+        if link:
+            r = await (self.sandbox.outside_once("delete", "allowed by the user", path=str(link)) if outside else self.sandbox.call("delete", path=str(link)))
+            turn.add(type="step", icon="close" if r["ok"] else "hand", kind="delete", text=f"{'Deleted the link' if r['ok'] else 'Could not delete the link'} `{rel(link, folder)}`", detail=r.get("error", ""), status="done" if r["ok"] else "failed", **label)
+            return f"Deleted the link {rel(link, folder)}. What it led to is still there.{turn.work.edit(str(link), kind)}" if r["ok"] else "Error: " + r["error"]
         if path.is_file() != there or raw is not None and path.read_bytes() != raw:  # while the question was open
             return f"{a['path']} was changed by somebody else in the meantime. Read it again, then decide."
         inner = await asyncio.to_thread(self._texts, path) if path.is_dir() else {}
@@ -1055,11 +1065,11 @@ class Agent:
         """The texts of a folder that is about to be deleted, for the review. What a program can make again is left out."""
         out = {}
         for d, dirs, files in os.walk(folder):
-            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not os.path.isjunction(os.path.join(d, x))]
             for f in files:
                 p = os.path.join(d, f)
                 try:
-                    if len(out) < 300 and os.path.getsize(p) < 400_000 and Path(f).suffix.lower() not in readers.DOCS:
+                    if len(out) < 300 and not os.path.islink(p) and os.path.getsize(p) < 400_000 and Path(f).suffix.lower() not in readers.DOCS:
                         out[p] = readers.as_text(p)
                 except (OSError, ValueError):
                     pass
@@ -1079,8 +1089,8 @@ class Agent:
             self.db.x("insert into changes values(?,?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], chat["id"], path, before, after,
                       time.time(), "open", turn.mid)
 
-    def _scan(self, folder):
-        """Every file with its time and size. Windows gives these with the names, so no file is asked by itself: that took seconds in a folder with thousands."""
+    def _scan(self, folder, aside=None):
+        """Every file with its time and size. Windows gives these with the names, so no file is asked by itself: that took seconds in a folder with thousands. aside: takes a sign of the folders with results and history that are left out."""
         out, todo = {}, [str(folder)]
         while todo:
             try:
@@ -1089,6 +1099,8 @@ class Agent:
                         if e.is_dir(follow_symlinks=False):
                             if e.name not in SKIP_DIRS and not e.is_junction():
                                 todo.append(e.path)
+                            elif e.name in ("build", "dist", ".git") and aside is not None:
+                                aside[e.path] = self._sign(e.path)
                         elif not e.is_symlink():
                             st = e.stat()
                             out[e.path] = (st.st_mtime_ns, st.st_size)
@@ -1098,9 +1110,17 @@ class Agent:
                 return None
         return out
 
-    def _photo(self, cid, folder):
+    def _sign(self, folder):
+        """Something that is different after most changes in this folder, without looking at all of it. Of .git what a commit, a switch or a stash changes; a mere git status writes there too."""
+        with contextlib.suppress(OSError):
+            if os.path.basename(folder) == ".git":
+                return [os.path.getmtime(p) for x in ("HEAD", "logs/HEAD", "refs/stash", "config") if os.path.exists(p := os.path.join(folder, x))]
+            with os.scandir(folder) as here:
+                return sorted((e.name, e.stat(follow_symlinks=False).st_mtime_ns) for e in here)
+
+    def _photo(self, cid, folder, aside=None):
         """The files of the folder as they are before a command: (what _scan says, their bytes). What has not changed since the command before is taken from memory, up to 200 MB for the last chat."""
-        now, raw, size = self._scan(folder), {}, 0
+        now, raw, size = self._scan(folder, aside), {}, 0
         old, had = self.photo[1:] if self.photo[0] == cid else ({}, {})
         for p, sign in sorted((now or {}).items(), key=lambda x: x[1][1]):  # the small ones first; big ones as long as there is room
             size += sign[1]
@@ -1113,11 +1133,15 @@ class Agent:
         self.photo = (cid, now or {}, raw)
         return now, raw
 
-    def _compare(self, chat, turn, folder, before, raw, until=None):
-        """What a command changed in the folder goes into the review, and can be undone. until: what is newer than this was not the command."""
-        after = self._scan(folder)
+    def _compare(self, chat, turn, folder, before, raw, until=None, at=None, aside=None):
+        """What a command changed in the folder goes into the review, and can be undone. until: what is newer than this was not the command. at: when it began."""
+        now = {}
+        after = self._scan(folder, now)
         if before is None or after is None:
             return
+        if aside is not None and (names := sorted({n for p in {*aside, *now} if aside.get(p) != now.get(p) and (chat["id"], n := os.path.basename(p)) not in self.wide})):
+            self.wide.update((chat["id"], n) for n in names)
+            turn.add(type="note", text=f"The command also changed {' and '.join(f'`{n}`' for n in names)}. {'Folders' if len(names) > 1 else 'A folder'} like this {'are' if len(names) > 1 else 'is'} not in the review, and going back does not undo {'them' if len(names) > 1 else 'it'}.")
         names = {p.lower(): p for p in before}
         for p in [p for p in after if p not in before]:  # readme.md is README.md now: the same file for Windows. As one deleted and one new file, removing the "new" one would delete it
             if (old := names.get(p.lower())) and old not in after:
@@ -1133,7 +1157,7 @@ class Agent:
             if p in before and p not in raw:
                 self.rewind.lost(chat["id"], turn.mid, p)
                 continue
-            self.rewind.snap(chat["id"], turn.mid, p, raw.get(p), missing=p not in before)
+            self.rewind.snap(chat["id"], turn.mid, p, raw.get(p), missing=p not in before, at=at)
             if max(before.get(p, (0, 0))[1], after.get(p, (0, 0))[1]) > (400_000 if p in before else 3_000_000):  # too long to look at line by line
                 continue
             try:
@@ -1146,15 +1170,30 @@ class Agent:
 
     async def _settle(self, *a):
         """Also when the answer is stopped just now: what the command did until then must not get lost."""
-        def work():
-            self._compare(*a)
-            self.journal.end()
-        t = asyncio.ensure_future(asyncio.to_thread(work))
+        turn = a[1]
+        if turn.open:
+            turn.open = None
+
+            def work():
+                try:
+                    self._compare(*a)
+                finally:
+                    self.journal.end()
+            await self._whole(work)
+
+    async def _whole(self, f, *a):
+        """Work in a thread that comes to its end also when the answer is stopped meanwhile."""
+        t = asyncio.ensure_future(asyncio.to_thread(f, *a))
         try:
-            await asyncio.shield(t)
+            return await asyncio.shield(t)
         except asyncio.CancelledError:
             await t
             raise
+
+    async def recovered(self):
+        """recover() has done its work. Nobody changes files or goes back before: it would take that for the work of the command."""
+        if self.recovery:
+            await asyncio.shield(self.recovery)
 
     def recover(self):
         """At the start: VOSA ended while a command ran. What it had changed until then goes into the review now."""
@@ -1162,6 +1201,8 @@ class Agent:
             job = self.journal.left()
             if job:
                 cid, mid, folder, alive, before, raw = job
+                if self.moved:  # the SSD was pulled out in the middle of it, and has another drive letter here
+                    folder, before, raw = self.moved(folder), {self.moved(p): x for p, x in before.items()}, {self.moved(p): x for p, x in raw.items()}
                 if (chat := self.db.chat(cid)) and self.db.one("select 1 from messages where id=?", mid) and os.path.isdir(folder):
                     self._compare(chat, SimpleNamespace(mid=mid, work=craft.Work()), folder, before, raw, alive + journal.SLACK)
         except Exception as e:  # never a reason not to open
@@ -1169,6 +1210,13 @@ class Agent:
         self.journal.clear()
 
     async def _command(self, chat, turn, a, label):
+        try:
+            return await self._run_command(chat, turn, a, label)
+        finally:  # whatever ended it: what it did is written down, and the next start does not take it for unfinished
+            if turn.open:
+                await self._settle(chat, turn, *turn.open)
+
+    async def _run_command(self, chat, turn, a, label):
         folder = await self.folder(chat)
         typed = cmd = a["command"].strip()
         if not os.path.isdir(folder):
@@ -1185,9 +1233,11 @@ class Agent:
         if not ok:
             return why
         place = str(guard.norm(folder, folder))  # as Windows writes it, like the paths of edit_file: d:\work and D:\Work are one folder, and each file has one history
-        before, raw = await asyncio.to_thread(self._photo, chat["id"], place)
+        aside, at = {}, time.time()
+        before, raw = await asyncio.to_thread(self._photo, chat["id"], place, aside)
+        photo = turn.open = place, before, raw, None, at, aside
         if before is not None and d != "read":
-            await asyncio.to_thread(self.journal.begin, chat["id"], turn.mid, place, before, raw)
+            await self._whole(self.journal.begin, chat["id"], turn.mid, place, before, raw)
         if before is None and chat["id"] not in self.wide:
             self.wide.add(chat["id"])
             turn.add(type="note", text=f"This folder has more than {MANY:,} files. What commands change here is not in the review, and going back does not undo it.")
@@ -1217,13 +1267,9 @@ class Agent:
             ids = []
             task = asyncio.create_task(self.sandbox.call("command", on_stream=stream, on_start=lambda i: (ids.append(i), self.runs(chat["id"], i)), cmd=cmd, cwd=folder, **sh))
             task.add_done_callback(lambda t: None if t.cancelled() or t.result().get("left") else self.ran(chat["id"], ids))
-            try:
-                await asyncio.wait({task}, timeout=6)
-            except asyncio.CancelledError:  # Stop: the program goes on beside the chat, what it did so far is written down
-                await self._settle(chat, turn, place, before, raw)
-                raise
+            await asyncio.wait({task}, timeout=6)  # Stop in this time: the program goes on beside the chat, what it did so far is written down
             self.pulse.phase(chat["id"], was[0], **was[1]) if was else None
-            await self._settle(chat, turn, place, before, raw)
+            await self._settle(chat, turn, *photo)
             b.update(text=f"Started `{cmd[:160]}`", status="done")
             turn.push(b)
             url = re.search(r"http://(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\])((?::\d+)?[^\s)>\"']*)", craft.plain("".join(seen)))
@@ -1241,7 +1287,6 @@ class Agent:
             except asyncio.CancelledError:
                 b.update(text=f"Stopped `{cmd[:160]}`", status="failed")
                 self.commands.pop(chat["id"], None)
-                await self._settle(chat, turn, place, before, raw)
                 raise
             finally:
                 guardian.cancel()
@@ -1265,7 +1310,7 @@ class Agent:
         b.update(text=f"Ran `{cmd[:160]}`", status="done" if r["code"] == 0 else "failed", detail=out[-4000:],
                  good=f"{n} passed" if n else None, bad=f"exit code {r['code']}" if r["code"] else None)
         turn.push(b)
-        await self._settle(chat, turn, place, before, raw)
+        await self._settle(chat, turn, *photo)
         if r.get("left") and not hung:
             out += "\nThe command ended, but a program it started still runs in the background."
         if r.get("full"):

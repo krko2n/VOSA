@@ -51,7 +51,7 @@ def delete(r):
     def again(f, path, _):  # git marks its own files read-only; without this half of the folder would stay
         os.chmod(path, 0o600)
         f(path)
-    shutil.rmtree(p, onexc=again) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+    shutil.rmtree(p, onexc=again) if os.path.isdir(p) and not os.path.islink(p) and not os.path.isjunction(p) else os.remove(p)  # of a link only the link goes, never what it leads to
     return {}
 
 
