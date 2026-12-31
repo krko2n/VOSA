@@ -568,6 +568,40 @@ async def attach(v, *names):
     await v.until("n => document.querySelectorAll('#files .fchip').length === n", len(names), 20)
 
 
+async def test_attach_odd(v):
+    """A recording of a browser does not say how long it is, and a damaged file is told in words instead of an error number."""
+    import av
+    import numpy as np
+    T.mkdir(parents=True, exist_ok=True)
+
+    class Pipe:  # cannot go back to write the length
+        def __init__(self):
+            self.b = b""
+
+        def write(self, x):
+            self.b += bytes(x)
+            return len(x)
+    out = Pipe()
+    with av.open(out, "w", format="matroska") as c:
+        s = c.add_stream("mpeg4", rate=10)
+        s.width, s.height, s.pix_fmt = 160, 120, "yuv420p"
+        for i in range(120):
+            for q in s.encode(av.VideoFrame.from_ndarray(np.full((120, 160, 3), i * 2, np.uint8), format="rgb24")):
+                c.mux(q)
+        for q in s.encode():
+            c.mux(q)
+    (T / "live.webm").write_bytes(out.b)
+    (T / "damaged.mp4").write_bytes(b"nothing of a video")
+    await v.home()
+    await attach(v, "live.webm", "damaged.mp4")
+    await v.say("What is in these files?")
+    m = await v.done(120)
+    a, b = [next(x.get("detail", "") for x in m["blocks"] if n in x.get("text", "")) for n in ("live.webm", "damaged.mp4")]
+    check("A video of 12 s" in a and "9.0 s" in a, f"the length and the frames: {a}")
+    check("cannot be opened" in b and not any(x["type"] == "error" for x in m["blocks"]), f"the damaged file: {b}")
+    return a[:60]
+
+
 async def test_understand(v):
     attachments()
     import urllib.request
