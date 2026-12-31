@@ -20,9 +20,15 @@ def save(agent, chat, turn, text, scope):
     mid = uuid.uuid4().hex[:10]
     db.x("insert into memory values(?,?,?,?,0,?)", mid, scope, chat["id"], text, time.time())
     moved = shrink(agent) if scope == "global" else 0
+    count(agent)
     if turn:
         turn.add(type="saved", text=text, scope=scope, memory=mid)
     return "Saved." + (f" The global memory was full, so {moved} older facts moved to their chats." if moved else "")
+
+
+def count(agent):
+    """The window shows how many notes there are."""
+    agent.emit("notes", {"n": agent.db.one("select count(*) n from memory")["n"]})
 
 
 def shrink(agent):

@@ -43,16 +43,16 @@ const refresh = k => () => { const p = document.querySelector(`.ptab.on[data-tab
 // ---------- status: always shows what is running and what is switched on ----------
 const row = (a, b) => h('div.row', {}, h('span', {}, a), h('span', {}, b));
 const meter = p => h('div.meter', {}, h('i', { style: `width:${Math.min(100, p)}%` }));
-export const switchRows = [['desktop', 'Desktop control'], ['browser', 'Built-in browser'], ['memory', 'Memory', () => `${S.notes} notes`], ['files', 'File tree'], ['rules', 'Project rules', () => 'AGENTS.md, CLAUDE.md'], ['web', 'Web search', () => navigator.onLine ? '' : 'offline'], ['connectors', 'Connectors', () => S.locked === false ? 'unlocked' : 'locked']];
+export const switchRows = [['desktop', 'Desktop control'], ['browser', 'Built-in browser'], ['memory', 'Memory', () => `${S.notes} ${S.notes === 1 ? 'note' : 'notes'}`], ['files', 'File tree'], ['rules', 'Project rules', () => 'AGENTS.md, CLAUDE.md'], ['web', 'Web search', () => navigator.onLine ? '' : 'offline'], ['connectors', 'Connectors', () => S.locked === false ? 'unlocked' : 'locked']];
 bodies.status = () => {
   const m = S.mem, s = S.slots.main || {}, c = S.chat, used = c?.extra?.used || 0, size = c?.ctx || s.ctx || 0;
   return h('div.pbody', { id: 'status' }, h('h2.sh', {}, 'Running now'), row('Model', s.model ? (s.state === 'loading' ? 'Loading ' : '') + s.name : 'none loaded'), row('Speed', s.speed ? `${s.speed} tokens/s` : '-'),
     m.vram_total_mb ? [row('Graphics memory', `${gb(m.vram_used_mb)} of ${gb(m.vram_total_mb)} GB`), meter(100 * m.vram_used_mb / m.vram_total_mb)] : row('Graphics memory', 'no card, runs on the CPU'),
     row('RAM', `${gb(m.ram_used_mb)} of ${gb(m.ram_total_mb)} GB`), meter(100 * m.ram_used_mb / m.ram_total_mb), size ? [row('Context', `${Math.round(100 * used / size)}% of ${K(size)}`), meter(100 * used / size)] : null,
     row('Working folder', h('span', { style: 'overflow-wrap:anywhere' }, c?.folder || S.output)), h('div.sep'), h('h2.sh', {}, 'Switched on'),
-    switchRows.map(([k, t, n]) => h('div.toggle', {}, h('button.switch', { class: S.switches[k] ?? k === 'files' ? 'on' : '', role: 'switch', 'aria-checked': !!(S.switches[k] ?? k === 'files'), 'aria-label': t, 'data-switch': k, onclick: () => { S.switches[k] = !(S.switches[k] ?? k === 'files'); post('settings', { switches: S.switches }); env.render(); } }), t, n && h('small', {}, n()))));
+    switchRows.map(([k, t, n]) => h('div.toggle', {}, h('button.switch', { class: S.switches[k] ?? k === 'files' ? 'on' : '', role: 'switch', 'aria-checked': !!(S.switches[k] ?? k === 'files'), 'aria-label': t, 'data-switch': k, onclick: () => { S.switches[k] = !(S.switches[k] ?? k === 'files'); post('settings', { switch: { [k]: S.switches[k] } }); env.render(); } }), t, n && h('small', {}, n()))));
 };
-on('status', refresh('status'));
+on('status', refresh('status')); on('notes', d => { S.notes = d.n; refresh('status')(); });
 
 // ---------- changes: line by line, keep or reject each piece ----------
 const wentBack = () => S.undo?.files ? h('div', { id: 'undo-back', style: 'display:flex;gap:8px;align-items:center;margin-bottom:12px' }, h('span.t2', {}, `You went back at ${new Date(S.undo.at * 1000).toTimeString().slice(0, 5)}, which changed ${S.undo.files} ${S.undo.files === 1 ? 'file' : 'files'}.`), h('button.btn', { onclick: () => undo(S.chat.id) }, 'Undo'), h('button.btn.ghost', { 'aria-label': 'Do not offer this any more', onclick: guardErr(async () => { await post('rewind', { chat: S.chat.id, do: 'forget' }); fire('chat-open'); }) }, icon('close', 'xs'))) : null;

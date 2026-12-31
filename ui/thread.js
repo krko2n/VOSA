@@ -138,7 +138,9 @@ on('say', text => send(text));
 const deliver = async (text, files = [], flow = null, now = false, night) => {
   let chat = S.view === 'chat' && S.chat;
   if (!chat) {
-    const d = S.draft, v = S.view, c = chat = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
+    const pick = d => ({ mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null, persona: d.persona || null });
+    const v = S.view, was = pick(S.draft); let c = chat = await post('chat', was);
+    if (S.view === v) { const now = pick(S.draft), late = Object.keys(now).filter(k => now[k] !== was[k]); if (late.length) c = chat = await post('chat', { id: c.id, ...Object.fromEntries(late.map(k => [k, now[k]])) }); }  // chosen while the chat was made
     if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
     if (S.view === v) { S.chat = c; S.view = 'chat'; S.msgs = []; S.live = null; S.draft = {}; }  // else the user went on to another page or chat, which stays
   }
@@ -161,14 +163,14 @@ export function composer(ph) {
   const box = h('div.composer', {},
     h('div.files-row', { id: 'files', hidden: !S.files.length && !S.adding }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); })), S.adding ? h('span.fchip', { id: 'adding' }, h('span.spin'), h('span', {}, S.adding)) : null), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
     h('div.bar', {}, h('button.round', { title: 'Attach files', 'aria-label': 'Attach files', onclick: () => { const i = h('input', { type: 'file', multiple: true, id: 'filepick', onchange: () => { upload([...i.files]); i.remove(); }, style: 'display:none' }); document.body.append(i); i.click(); } }, icon('plus')),
-      S.mode === 'chat' ? [tool('web', 'globe', 'Web'), tool('desktop', 'desktop', 'Desktop')] : h('button.tool', { id: 'planfirst', class: permOf(S.chat) === 'plan' ? 'on' : '', onclick: () => setChat({ perm: permOf(S.chat) === 'plan' ? null : 'plan' }) }, 'Plan first'),
+      S.mode === 'chat' ? [tool('web', 'globe', 'Web'), tool('desktop', 'desktop', 'Desktop')] : h('button.tool', { id: 'planfirst', class: permOf(cur()) === 'plan' ? 'on' : '', 'aria-pressed': permOf(cur()) === 'plan', onclick: () => flip('plan') }, 'Plan first'),
       S.mode === 'code' && h('button.tool', { id: 'night', class: S.night ? 'on' : '', 'aria-pressed': !!S.night, title: 'A long job without you: no time limit, and every permission is given before it starts', onclick: () => { S.night = !S.night; fire('render'); } }, icon('clock', 'sm'), 'Night job'),
       h('div.spacer'), h('button.round', { id: 'dictate', title: 'Dictate', 'aria-label': 'Dictate', onclick: () => fire('dictate') }, icon('mic')), h('button.round', { id: 'halt', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => post('stop', { chat: S.chat.id }) }, icon('stop')), h('button.round.fill', { id: 'send', onclick: e => { if (e.detail < 2) go(e.ctrlKey); } })));
   setTimeout(sendButton);
-  own(box, [ph, S.mode, S.night, S.files, S.adding, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
+  own(box, [ph, S.mode, S.night, S.files, S.adding, S.flow, S.switches.web, S.switches.desktop, permOf(cur())], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
   return [box, h('div.under', { id: 'under' }, pickers())];
 }
-const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switches: S.switches }); fire('render'); } }, icon(ic, 'sm'), label);
+const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switch: { [key]: S.switches[key] } }); fire('render'); } }, icon(ic, 'sm'), label);
 function sendButton() {
   const b = document.getElementById('send'); if (!b) return;
   const busy = S.live && S.view === 'chat', has = (S.text || '').trim() || S.files.length;
@@ -206,10 +208,15 @@ addEventListener('drop', e => {
 
 // ---------- pickers under the message box ----------
 export const setChat = guardErr(async f => {
-  if (S.view === 'chat' && S.chat) Object.assign(S.chat, await post('chat', { id: S.chat.id, ...f })); else Object.assign(S.draft, f);
+  if (S.view === 'chat' && S.chat) {
+    const c = S.chat, began = S.msgs.find(m => m.id === S.live)?.meta?.model, later = ['model', 'thinking', 'ctx', 'persona'].some(k => k in f) || 'folder' in f && c.folder && f.folder !== c.folder;
+    Object.assign(c, await post('chat', { id: c.id, ...f })); if (began && later) toast('This counts from your next message. The running answer goes on as it began.');
+  } else Object.assign(S.draft, f);
   fire('render');
 });
 const cur = () => S.view === 'chat' && S.chat ? S.chat : { ...S.draft, mode: S.mode, extra: {} };
+/** Plan first and YOLO on and off again: back to the mode that was there before, not to the one Code starts in. */
+const before = {}, flip = m => { const c = cur(), k = c.id || ''; if (permOf(c) === m) return setChat({ perm: before[k] || null }); before[k] = c.perm; return setChat({ perm: m }); };
 function pickers() {
   const c = cur(), auto = !c.model || c.model === 'auto', last = [...S.msgs].reverse().find(m => m.meta?.model), id = auto ? (S.view === 'chat' && last?.meta.model) || S.auto[S.mode] : c.model;
   const p = PERMS.find(x => x[0] === permOf(c)), used = c.extra?.used || 0, size = c.ctx || c.extra?.ctx_now || S.ctxFor?.[c.model] || S.ctx, pc = Math.round(100 * used / size);
@@ -217,7 +224,7 @@ function pickers() {
   const folder = c.folder || S.output + '\\';
   return [h('button.pick', { id: 'pick-model', onclick: e => modelMenu(e.currentTarget, c, auto, id) }, auto && 'Auto ', h('b', {}, short), c.thinking && c.thinking !== 'low' ? ', thinking ' + c.thinking : '', icon('down', 'xs')),
     h('button.pick', { id: 'pick-perm', class: p[0] === 'yolo' ? 'yolo' : '', 'data-mode': p[0], onclick: e => permMenu(e.currentTarget, c) }, icon(p[3], 'sm'), h('b', {}, p[1]), icon('down', 'xs')),
-    S.mode === 'code' && h('button.pick', { id: 'yolo', role: 'switch', 'aria-checked': p[0] === 'yolo', onclick: () => setChat({ perm: p[0] === 'yolo' ? null : 'yolo' }) }, 'YOLO', h('span.switch', { class: p[0] === 'yolo' ? 'orange' : '' })),
+    S.mode === 'code' && h('button.pick', { id: 'yolo', role: 'switch', 'aria-checked': p[0] === 'yolo', onclick: () => flip('yolo') }, 'YOLO', h('span.switch', { class: p[0] === 'yolo' ? 'orange' : '' })),
     S.mode === 'code' && h('span.pick', {}, 'Subagents ', h('b', {}, S.msgs.flatMap(m => m.blocks).filter(b => b.sub).length)),
     h('button.pick', { id: 'pick-ctx', class: pc >= 90 ? 'warn' : '', onclick: e => ctxMenu(e.currentTarget, c, id, size) }, 'Context ', pc >= 90 ? h('b', {}, pc + '%') : pc + '%', ` of ${K(size)}`), h('span.spacer'),
     S.mode === 'chat' && h('button.pick', { id: 'pick-visual', onclick: e => pop(e.currentTarget, [['rich', 'Rich', 'charts, sliders, quizzes and checklists where they help'], ['simple', 'Simple', 'mostly plain text']].map(([v, t, n]) => opt(null, t, n, { on: S.visual === v, run: () => { S.visual = v; post('settings', { visual: v }); fire('pickers'); } })), 320) }, 'Visual answers ', h('b', {}, S.visual === 'simple' ? 'Simple' : 'Rich'), icon('down', 'xs')),

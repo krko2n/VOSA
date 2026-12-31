@@ -368,6 +368,8 @@ class App:
             raise ValueError("Unknown permission mode.")
         if f.get("model") and f["model"] != "auto" and f["model"] not in self.models.models:
             raise ValueError("That model is not on this SSD.")
+        if f.get("project") and not self.db.one("select 1 from projects where id=?", f["project"]):
+            raise ValueError("This project is not there any more.")
         if f.get("project") and "folder" not in f:  # none on purpose: a new folder of its own
             f["folder"] = (self.db.one("select folder from projects where id=?", f["project"]) or {}).get("folder")
         if f.get("folder"):
@@ -380,8 +382,8 @@ class App:
             if f:
                 self.db.set_chat(d["id"], **f)
             c = self.db.chat(d["id"])
-            if "perm" in f and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to it from its next step on
-                turn.chat["perm"] = f["perm"]
+            if ("perm" in f or "mode" in f) and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to what the window shows from its next step on; Chat and Code start in different modes
+                turn.chat["perm"] = self.agent.mode_for(c)
         else:
             c = self.db.new_chat(**f)
             if d.get("persona"):
@@ -460,12 +462,14 @@ class App:
 
     async def post_settings(self, req):
         d = await req.json()
+        if "switch" in d:  # only the ones that were clicked: another window may have changed others
+            d["switches"] = {**(self.db.get("switches") or {}), **d.pop("switch")}
         for k, v in d.items():
             if k.startswith("perm.") and v not in (guard.MODES if k.count(".") == 1 else guard.VALUES):
                 raise ValueError("Unknown permission mode.")
             self.db.set(k, v)
         me.load(self.db)
-        self.emit("settings", d)
+        self.emit("settings", {**d, "switches": self.agent.switches()} if "switches" in d else d)
         return _json({})
 
     async def post_memory(self, req):
@@ -487,6 +491,7 @@ class App:
         elif d["do"] == "add":
             mem.save(self.agent, {"id": d.get("chat")}, None, d["text"], "global")
         mem.shrink(self.agent)
+        mem.count(self.agent)
         return _json({})
 
     async def post_review(self, req):
@@ -609,6 +614,7 @@ class App:
             raise ValueError("Give the project a name.")
         if d.get("id"):
             self.db.x("update projects set name=?, instructions=? where id=?", name, d.get("instructions", ""), d["id"])
+            self.emit("project", {"id": d["id"]})
             return _json(self.db.one("select * from projects where id=?", d["id"]))
         folder, n = _folder(d["folder"]) if (d.get("folder") or "").strip() else "", 1
         if not folder:
