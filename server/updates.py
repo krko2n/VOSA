@@ -98,7 +98,7 @@ class Updates:
                     found += await part(http)
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, OSError) as e:
                     wrong.append(f"{part.__name__}: {type(e).__name__}")
-        if len(wrong) < 2:
+        if len([w for w in wrong if not w.startswith("rules:")]) < 2:  # the prompt is one small file: when only it could not be read, what the others found still counts
             self.put(found=found, last=time.time())
         return wrong
 
@@ -155,18 +155,27 @@ class Updates:
 
     async def rules(self, http):
         """A global prompt with a higher version number. It is small, so its text comes with the look and is checked here; nothing is downloaded later."""
-        async with http.get(f"{GITHUB}/repos/{RULES}/contents/server/global-prompt.md") as r:
+        async with http.get(f"{GITHUB}/repos/{RULES}/contents/server/global-prompt.md?ref=main") as r:
             if r.status != 200:
                 return []  # no such file: nothing newer
             d = await r.json(content_type=None)
+        if not isinstance(d, dict) or not isinstance(d.get("content"), str):
+            raise ValueError("GitHub did not answer with the file")
         text = base64.b64decode(d["content"]).decode("utf8").replace("\r\n", "\n")
         head, parts = prompt.check(text)
         if head["version"] <= prompt.version():
             return []
-        now = {line for s in prompt.LIMIT for line in prompt.sent(*prompt.load(), s)}
-        new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in now]
+        now = [line for s in prompt.LIMIT for line in prompt.sent(*prompt.load(), s)]
+        after = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s)]
+        new = [line for line in after if line not in now]
+        same = "The rules themselves stay as they are." if now == after else "Some rules are taken out; none is new."
         return [{"id": "prompt", "kind": "prompt", "name": "Global prompt", "from": f"version {prompt.version()}", "to": f"version {head['version']}", "size": len(text.encode()), "files": [], "body": text,
-                 "text": "The rules every chat starts with. " + (self.told(new) if new else "Some rules are taken out; none is new.") + " You can go back in Settings."}]
+                 "text": "The rules every chat starts with. " + (self.told(new) if new else same) + " You can go back in Settings."}]
+
+    @staticmethod
+    def stale(f):
+        """An offered global prompt that is not newer than the one in use any more."""
+        return f["kind"] == "prompt" and int(f["to"].split()[-1]) <= prompt.version()
 
     @staticmethod
     def told(new, room=600):
@@ -251,7 +260,7 @@ class Updates:
         finally:
             self.job = None
             ids = {u["id"] for u in done}
-            self.put(plan=None, found=[f for f in self.s["found"] if f["id"] not in ids],
+            self.put(plan=None, found=[f for f in self.s["found"] if f["id"] not in ids and not self.stale(f)],
                      result={"time": time.time(), "done": [f"{u['name']}, {u['to']}" if u["kind"] in ("engine", "prompt") else u["name"] for u in done], "bad": bad} if done or bad else None)
         for u in done:
             for x in STORE.glob(u["id"] + "-*"):
@@ -516,7 +525,8 @@ class Updates:
             was = prompt.version()
             async with self.app.agent.alone():
                 await asyncio.to_thread(prompt.back)
-            self.put(found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
+            plan = self.s["plan"] and {**self.s["plan"], "ids": [i for i in self.s["plan"]["ids"] if i != "prompt"]}
+            self.put(plan=plan if plan and plan["ids"] else None, found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
         return web.json_response(self.shown())
 
 

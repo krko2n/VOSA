@@ -22,6 +22,8 @@ served = {"text": None}
 async def contents(req):
     if served["text"] is None:
         return web.Response(status=404)
+    if served.get("raw"):
+        return web.Response(text=served["raw"], content_type="application/json")
     return web.json_response({"content": base64.encodebytes(served["text"].encode()).decode(), "encoding": "base64"})
 
 class Agent:
@@ -91,10 +93,31 @@ async def main():
                 ok(True, f"refused: {why} ({str(e)[:60]})")
         served["text"] = v2.replace("version: 2", "version: 9").replace("pending: sources, parallel", "pending: sources, parallel, helper-x").replace("## helper\nName", "## helper\n[helper-x] Name")
         f = await u.rules(http)
-        ok("Name the file" not in f[0]["text"] and "none is new" in f[0]["text"], "an idea that still waits is not announced")
+        ok("Name the file" not in f[0]["text"] and "stay as they are" in f[0]["text"], "an idea that still waits is not announced")
         u.put(found=f); u.job = {}; await u.run(["prompt"])
         ok(prompt.version() == 9 and "Name the file" not in prompt.part("helper"), "and not sent after the install")
         u.build = 100
+        for shape in ("[]", "null", '"text"', '{"content": null}', '{"content": 5}'):
+            served["raw"] = shape
+            try:
+                await u.rules(http); ok(False, f"an answer of the wrong shape is refused: {shape}")
+            except ValueError:
+                ok(True, f"an answer of the wrong shape is refused: {shape}")
+        served["raw"] = None
+        try:
+            prompt.install(base.replace("version: 1", "version: 9")); ok(False, "a version that is not newer is not installed")
+        except ValueError:
+            ok(True, "a version that is not newer is not installed")
+        for bad, why in (("[Sources] x", "capital letters in a name"), ("- [sources] x", "a name not at the start"), ("[sources]x", "no space after a name"), ("### sub", "another heading"), ("a\u00adb", "soft hyphen"), ("a\u2028b", "line separator"), ("\u043e", "a look-alike letter")):
+            try:
+                prompt.check(base.replace("version: 1", "version: 20").replace("## helper", "## helper\n" + bad)); ok(False, f"refused: {why}")
+            except ValueError:
+                ok(True, f"refused: {why}")
+        twice = "---\nversion: 30\npending: x\r---\rpending: sources\n---\n## always\n[sources] SECRET\n"
+        try:
+            prompt.check(twice); ok(False, "refused: a lone carriage return")
+        except ValueError:
+            ok(True, "refused: a lone carriage return")
         served["text"] = "no header at all"
         wrong = await u.look()
         ok(any(w.startswith("rules") for w in wrong), f"a broken file is reported by look: {wrong}")
