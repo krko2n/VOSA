@@ -1297,8 +1297,8 @@ class Agent:
             turn.llm.append(m)
             schemas = toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
             turn.offered = {s["function"]["name"] for s in schemas}
-            msgs = [{"role": "system", "content": self.system(chat, self.models.slots["main"].model)}] + self.history(chat, without=turn.mid, ctx=self.models.slots["main"].ctx or 0) + turn.llm  # turn.llm ends with the approval
-            await self.loop(chat, turn, msgs, schemas, self.models.slots["main"].ctx)
+            msgs = [{"role": "system", "content": self.system(chat, turn.load[0])}] + self.history(chat, without=turn.mid, ctx=turn.load[1]) + turn.llm  # turn.llm ends with the approval
+            await self.loop(chat, turn, msgs, schemas, turn.load[1])
 
     async def context_full(self, chat, turn, used, ctx, mid):
         most = self.models.limits(mid)["max"]
