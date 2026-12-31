@@ -278,7 +278,8 @@ class Manager:
         """Remove what nobody needs: states of deleted chats (chats: all that exist), the oldest ones above the limit, and pieces of a VOSA that ended while it wrote."""
         import psutil
         for f in list(self.left):
-            self._drop(f)
+            if not (f == PART and self.writing):
+                self._drop(f)
         for f in [*SAVED.glob("part-*.bin"), *SAVED.glob("held*.bin")]:
             n = f.stem.partition("-")[2]
             with contextlib.suppress(OSError):  # an hour: on another PC the number may belong to another program
@@ -324,6 +325,11 @@ class Manager:
                 s.holds = chat
         return r.status == 200
 
+    def _secret(self, body):
+        """Does this request still hold a fact that was deleted since?"""
+        said = json.dumps(body["messages"]) if self.unsaid else ""
+        return any(t in said for t in self.unsaid)
+
     async def store(self, least=0):
         """Save what the chat that used the main model last has read, when reading it again takes longer than writing and loading it. least: in a quiet moment, for at least so many seconds and when a quarter of it is new,
         so that a chat of 4 GB that grows all day is written about seven times and not at every pause: that would be up to 400 GB a day for the SSD. Nothing that goes wrong here may stop anybody."""
@@ -331,8 +337,7 @@ class Manager:
         if not s.last or s.busy or s.state != "ready" or s.proc is None or s.proc.poll() is not None or self.writing:
             return
         chat, body, used = s.last
-        secret = lambda: chat in self.gone or not s.last or s.last[1] is not body or self.unsaid and any(t in said for t in self.unsaid)
-        said = json.dumps(body["messages"]) if self.unsaid else ""
+        secret = lambda: chat in self.gone or not s.last or s.last[1] is not body or self._secret(body)
         size = used * (self.sizes.get(s.model) or self.models[s.model]["kv_bytes_per_token"] * 1.2)
         f = self._state(chat, [body["messages"][0], body.get("tools")])
         have = self.saved.get(f.name, 0) if f.exists() else 0
@@ -343,7 +348,6 @@ class Manager:
             if s.holds != chat and not await self._front(s):
                 return
             r = await self._slot("save", PART)
-            said = said or json.dumps(body["messages"])
             if r and not secret():  # the chat may be deleted meanwhile, or a fact in it
                 for old in SAVED.glob("-".join(f.name.split("-")[:4]) + "-*.bin"):
                     if old != f:
@@ -554,7 +558,7 @@ class Manager:
             s.holds = owner
             if owner:
                 s.seen.add(owner)
-                before = s.last[2] if s.last and s.last[0] == owner else self.saved.get(woken.name, 0) if woken else 0  # what it surely has, when Stop comes before the first sign
+                before = s.last[2] if s.last and s.last[0] == owner and not self._secret(s.last[1]) else self.saved.get(woken.name, 0) if woken else 0  # what it surely has, when Stop comes before the first sign. A slot that still holds a deleted fact has nothing
                 s.last, s.warm = (owner, body, before), True
             return await self._write(slot, body, on_delta)
         except ModelGone:

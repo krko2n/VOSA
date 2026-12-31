@@ -98,12 +98,15 @@ class Engine:
     async def __aenter__(self):
         import models
         from aiohttp import web
-        self.log, self.slow, self.fail, self.cold = [], 0, False, False
+        self.log, self.slow, self.late, self.fail, self.cold = [], 0, 0, False, False
 
         async def chat(req):
             body = await req.json()
             words = body["messages"][-1]["content"]
             self.log.append(("ask", words))
+            if self.late:
+                await asyncio.sleep(self.late)
+                return web.Response()  # the other side is gone
             r = web.StreamResponse()
             await r.prepare(req)
             n = 50000 if len(body["messages"]) > 1 else 20
@@ -228,6 +231,16 @@ async def test_read_state(v):
         m.wipe(["cat is \"Otter\""])
         await m.store()
         check(not e.files(), "a deleted fact is still on the SSD")
+        # Stop before the engine begins to read the next request: the slot still holds the fact
+        e.late = 5
+        job = asyncio.create_task(e.ask("bbb", "without it"))
+        await asyncio.sleep(0.3)
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        e.late = 0
+        await m.store()
+        check(not e.files(), "after Stop the old text with a deleted fact was saved")
+        await e.ask("bbb", "my cat is \"Otter\"")
         # the fact is there again: chats with it are saved again; made longer, it is no secret either
         m.wipe([], ["my cat is \"Otter\" and five"])
         await m.store()
@@ -275,6 +288,25 @@ async def test_read_state(v):
         m.sweep({"aaa"})
         check(not e.files(), "the state of a chat that no longer exists stayed")
     return "same chat, same start, same engine only; gone after Stop, a failure, a deleted chat and a deleted fact"
+
+
+async def test_facts_leave(v):
+    """The saved states are wiped when a fact is deleted, edited or no longer global, but not when a note is saved or a fact becomes global."""
+    import memory
+    from db import DB
+    f, gone = DATA / "speed-facts.db", []
+    f.unlink(missing_ok=True)
+    db = DB(f)
+    agent = type("Agent", (), {"db": db, "models": type("Models", (), {"wipe": lambda self, texts, known: gone.append(sorted(texts))})()})()
+    for i, scope in (("a", "global"), ("b", "global"), ("c", "chat"), ("d", "chat")):
+        db.x("insert into memory values(?,?,'x',?,0,1)", i, scope, "fact " + i)
+    memory.shrink(agent)
+    for sql in ("update memory set scope='global' where id='d'", "update memory set scope='chat' where id='a'", "update memory set text='other' where id='b'", "delete from memory where id='c'"):
+        db.x(sql)
+        memory.shrink(agent)
+    db.c.close()
+    check(gone == [[], [], ["fact a"], ["fact b"], ["fact c"]], f"wiped: {gone}")
+    return "wiped with the fact"
 
 
 async def test_pieces_go(v):

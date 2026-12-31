@@ -17,7 +17,7 @@ PARTS = {
             "grow question-waits design",
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first same-words-again night-stuck make-room",
     "engine": "questions subagents search-model "
-              "read-state pieces-go start-stays thoughts-go-once only-what-is-new jump start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename",
+              "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename",
 }
 
 
