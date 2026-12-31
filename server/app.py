@@ -27,6 +27,7 @@ import letter
 import me
 import memory as mem
 import readers
+import rescue
 import router
 from agent import Agent, at_rest, no_room, slug
 from db import DB
@@ -132,7 +133,7 @@ class App:
             raise
         except (KeyError, ValueError, RuntimeError, LoadError, OSError) as e:
             return web.json_response({"error": str(e) or type(e).__name__}, status=400)
-        except sqlite3.OperationalError as e:
+        except sqlite3.DatabaseError as e:
             print("database:", e, file=sys.stderr, flush=True)
             return web.json_response({"error": no_room(e)}, status=503)
         except Exception as e:  # a bug: say what it was instead of a bare "500"
@@ -142,7 +143,7 @@ class App:
         if req.path == "/":
             r.headers["Content-Security-Policy"] = (
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; "
-                f"frame-src 'self' http://127.0.0.1:* http://preview.localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'; frame-ancestors 'none'")
+                f"frame-src 'self' http://127.0.0.1:* http://localhost:* http://preview.localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'; frame-ancestors 'none'")
         r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -643,13 +644,27 @@ class App:
         self.emit("chat", c)
         return _json(c)
 
+    async def idle(self):
+        """The lock of the model, for a model that is loaded or unloaded by hand: under an answer that would end the answer."""
+        if (early := getattr(self, "early", None)) and not early.done():  # only the preparation after the start: the user's wish comes first
+            early.cancel()
+            await asyncio.wait({early})
+        if self.agent.gpu.locked():
+            raise ValueError("The model is at work right now, on an answer, a picture or a game. Wait until that is done, or stop it first.")
+        return self.agent.gpu
+
     async def post_load(self, req):
         d = await req.json()
-        await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
+        if d["model"] not in self.models.models:
+            raise ValueError("That model is not on this SSD.")
+        async with await self.idle():
+            await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
         return _json(self.models.status())
 
     async def post_unload(self, req):
-        await self.models.unload((await req.json()).get("slot", "main"))
+        slot = (await req.json()).get("slot", "main")
+        async with await self.idle():
+            await self.models.unload(slot)
         return _json(self.models.status())
 
     async def post_feedback(self, req):
@@ -719,6 +734,7 @@ async def _file(p):
 def main():
     # Children inherit this: when one crashes, Windows sends no crash report with a piece of its memory to Microsoft
     ctypes.windll.kernel32.SetErrorMode(0x8003)
+    rescue.open_up(PORT, TOKEN, "--ready" in sys.argv)  # a damaged or busy file with the chats: the window says so and offers ways on
     app = App()
     # VOSA.exe waits for this line; aiohttp calls it only when the port is really open
     ready = (lambda *_: print(f"READY {PORT}", flush=True)) if "--ready" in sys.argv else None

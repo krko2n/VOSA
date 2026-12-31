@@ -273,6 +273,14 @@ class Manager:
                     s.state, s.model = "empty", None
                     self.emit("model", self.status())
                 raise
+            except OSError as e:  # its program is gone or not allowed to run, or its log cannot be written: "Loading" must not stay for ever
+                with contextlib.suppress(OSError):
+                    await self._stop(s)
+                s.state, s.model, s.proc = "empty", None, None
+                self.note("failed", slot, mid)
+                exe = hwmod.exe(self.hw["build"] if gpu else "cpu")
+                raise LoadError(f"The program that runs the models could not start ({e.strerror or e}). " + ("" if exe.exists() else f"{exe} is missing. ") +
+                                "An antivirus may have taken it away or may block it: allow the VOSA folder there and put the file back. A full SSD can be the reason too.") from e
 
     async def _ensure(self, s, mid, ctx, slot, gpu, tight, low):
         if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:
