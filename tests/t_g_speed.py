@@ -1,6 +1,5 @@
 """Speed: what VOSA remembers instead of doing it again must be right all the same. No model needed."""
 import asyncio
-import contextlib
 import os
 import time
 
@@ -93,64 +92,243 @@ async def test_found_again(v):
     return "found under its last words only"
 
 
-async def test_held_file_goes(v):
-    """The read state of a model has several GB: it is gone after every way out of growing, also after Stop, and a second VOSA leaves the one of the first alone."""
-    import agent
+class Engine:
+    """Stands in for llama-server: keeps no model, but writes and reads the files of its slot."""
+    async def __aenter__(self):
+        import models
+        from aiohttp import web
+        self.log, self.slow, self.fail, self.cold = [], 0, False, False
+
+        async def chat(req):
+            body = await req.json()
+            words = body["messages"][-1]["content"]
+            self.log.append(("ask", words))
+            r = web.StreamResponse()
+            await r.prepare(req)
+            n = 50000 if len(body["messages"]) > 1 else 20
+            await r.write(b'data: {"prompt_progress": {"processed": %d, "total": %d, "cache": %d}}\n\n' % (n, n, 0 if self.cold else n))
+            await r.write(b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"total_tokens": %d}, "timings": {"prompt_n": 600, "prompt_per_second": 300}}\n\ndata: [DONE]\n\n' % n)
+            return r
+
+        async def slot(req):
+            do, f = req.query["action"], models.SAVED / (await req.json())["filename"]
+            self.log.append((do, f.name))
+            if do == "save":
+                f.write_bytes(b"x" * 100)
+                await asyncio.sleep(self.slow)
+            return web.json_response({"n_saved": 50000, "n_restored": 50000}, status=400 if self.fail else 200)
+        app = web.Application()
+        app.add_routes([web.post("/v1/chat/completions", chat), web.post("/slots/0", slot)])
+        self.run = web.AppRunner(app)
+        await self.run.setup()
+        site = web.TCPSite(self.run, "127.0.0.1", 0)
+        await site.start()
+        self.m = m = models.Manager({"build": "cpu", "vram_mb": 0})
+        m.models = {"m": {"kv_bytes_per_token": 1, "sampling": {}, "arch": "x", "file": "m", "name": "m"}}
+        self.s = s = m.slots["main"]
+        s.port = site._server.sockets[0].getsockname()[1]
+        s.kind = "speedtest0"
+        self.fresh()
+        return self
+
+    def fresh(self):
+        """As after a new start of the engine."""
+        self.s.clean()
+        self.s.model, self.s.state, self.s.proc = "m", "ready", type("Proc", (), {"poll": lambda s: None})()
+
+    def files(self):
+        import models
+        return sorted(f.name for f in models.SAVED.glob("*-speedtest0-*.bin")) + [f.name for f in [models.PART] if f.exists()]
+
+    async def ask(self, chat, words, start="You help.", **k):
+        self.log.clear()
+        await self.m.chat("main", [{"role": "system", "content": start}, {"role": "user", "content": words}], owner=chat, **k)
+        return [x[0] for x in self.log]
+
+    async def __aexit__(self, *e):
+        self.m._stir()
+        for c in ("aaa", "bbb"):
+            self.m.forget(c)
+        await self.m.http.close()
+        await self.run.cleanup()
+
+
+async def test_read_state(v):
+    """What a chat has read comes back after a new start of the engine, only to the same chat with the same start, and never outlives the chat or a deleted fact."""
+    import models
+    async with Engine() as e:
+        m = e.m
+        check(await e.ask("aaa", "one") == ["ask"], "a new chat asked for a saved state")
+        await m.store()
+        check(len(e.files()) == 1 and "-aaa-" in e.files()[0], f"saved: {e.files()}")
+        await m.store()
+        check([x[0] for x in e.log] == ["ask", "save"], "the same text was written twice")
+        e.fresh()
+        check(await e.ask("bbb", "two") == ["ask"], "another chat got the state")
+        check(await e.ask("aaa", "three") == ["ask", "restore", "ask"] and e.log[0][1] == "Hi", f"the state in the slot was not moved away first: {e.log}")
+        check(await e.ask("aaa", "four") == ["ask"], "restored again without need")
+        # a question beside the chat stands in the slot: the chat comes to the front before it is saved, but only when that costs nothing
+        await m.chat("main", [{"role": "user", "content": "A title"}])
+        e.log.clear()
+        m.saved.clear()
+        await m.store()
+        check([x[0] for x in e.log] == ["ask", "save"] and e.log[0][1] == "four", f"the title was saved: {e.log}")
+        await m.chat("main", [{"role": "user", "content": "A title"}])
+        e.log.clear()
+        m.saved.clear()
+        e.cold = True
+        await m.store()
+        check([x[0] for x in e.log] == ["ask"], "the whole chat was read to save it")
+        e.cold = False
+        # another start of the text, another engine
+        e.fresh()
+        check(await e.ask("aaa", "five", start="You help. More.") == ["ask"], "a state with another start was used")
+        e.fresh()
+        e.s.kind = "speedtest1"
+        check(await e.ask("aaa", "five") == ["ask"], "a state of another engine was used")
+        e.s.kind = "speedtest0"
+        # a state that does not load
+        e.fresh()
+        e.fail = True
+        check(await e.ask("aaa", "six") == ["restore", "ask"] and not e.files(), "after a failed restore the file is still there, or the chat did not go on")
+        await m.store()
+        check(not e.files(), f"a failed save left {e.files()}")
+        e.fail = False
+        # Stop while it is written
+        e.slow = 5
+        job = asyncio.create_task(m.store())
+        await asyncio.sleep(0.3)
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+        check(not e.files() and not m.writing, f"after Stop: {e.files()}")
+        # deleted while it is written
+        e.slow = 0.6
+        job = asyncio.create_task(m.store())
+        await asyncio.sleep(0.2)
+        m.forget("aaa")
+        await job
+        check(not e.files(), "a deleted chat was saved")
+        # a deleted fact
+        e.slow = 0
+        await e.ask("bbb", "my cat is \"Otter\"")
+        await m.store()
+        check(len(e.files()) == 1, "nothing saved")
+        m.wipe(["cat is \"Otter\""])
+        await m.store()
+        check(not e.files(), "a deleted fact is still on the SSD")
+        m.unsaid.clear()
+        # no room
+        real, models.STATES = models.STATES, 10
+        await m.store()
+        models.STATES = real
+        check(not e.files(), "the limit was not kept")
+        real, models.shutil.disk_usage = models.shutil.disk_usage, lambda p: type("Use", (), {"free": 1000})
+        await m.store()
+        models.shutil.disk_usage = real
+        check(not e.files(), "written although the SSD is nearly full")
+        await m.store()
+        check(len(e.files()) == 1, "nothing saved in the end")
+        m.sweep({"aaa"})
+        check(not e.files(), "the state of a chat that no longer exists stayed")
+    return "same chat, same start, same engine only; gone after Stop, a failure, a deleted chat and a deleted fact"
+
+
+async def test_pieces_go(v):
+    """A state that was cut off while it was written goes at the next start; a second VOSA leaves the one of the first alone."""
     import models
     import psutil
-    from db import DB
-
-    class Models(models.Manager):
-        def __init__(self, ensure):
-            self.held, self.ensure = None, ensure
-            self.slots = {"main": type("Slot", (), {"model": "m", "state": "ready", "used_ctx": 9000, "url": ""})()}
-            self.models = {"m": {"kv_bytes_per_token": 1}}
-
-        async def session(self):
-            return self
-
-        async def recall(self, *a):
-            return True
-
-        @contextlib.asynccontextmanager
-        async def post(self, url, json, timeout):
-            (models.SAVED / json["filename"]).write_bytes(b"x")
-            await asyncio.sleep(self.saving)
-            yield type("Answer", (), {"status": 200})()
-
-    async def slow(*a):
-        await asyncio.sleep(9)
-
-    async def fails(*a):
-        raise models.LoadError("no")
-
-    async def works(*a):
-        check(models.HELD.exists(), "nothing was held while the model loaded")
-    db = DB(DATA / "speed-held.db")
-    try:
-        for name, saving, ensure in (("Stop while saving", 9, slow), ("Stop while loading", 0, slow), ("nothing loads", 0, fails), ("all well", 0, works)):
-            m = Models(ensure)
-            m.saving = saving
-            a = agent.Agent(db, m, None, lambda *x: None)
-            c = db.new_chat(mode="code")
-            job = asyncio.create_task(a.grow(c, agent.Turn(a, c, "x"), "m", 1024, 2048, "", []))
-            await asyncio.sleep(0.2)
-            job.cancel()
-            await asyncio.gather(job, return_exceptions=True)
-            check(not models.HELD.exists(), f"{name}: the file is still there")
-    finally:
-        db.c.close()
-    first, dead, stuck = models.SAVED / f"held-{psutil.Process().ppid()}.bin", models.SAVED / "held-999999999.bin", models.SAVED / "held-x.bin"
-    first.write_bytes(b"x")
-    dead.write_bytes(b"x")
+    first, dead, old, stuck = models.SAVED / f"part-{psutil.Process().ppid()}.bin", models.SAVED / "part-999999999.bin", models.SAVED / "held.bin", models.SAVED / "part-x.bin"
+    for f in (first, dead, old):
+        f.write_bytes(b"x")
     stuck.mkdir(exist_ok=True)  # cannot be deleted like a file, as one that is open on Windows
     try:
         models.Manager({})
-        check(first.exists() and not dead.exists(), "a second VOSA took the file of the first, or left one that nobody needs")
+        check(first.exists() and not dead.exists() and not old.exists(), "a second VOSA took the file of the first, or left one that nobody needs")
     finally:
         first.unlink(missing_ok=True)
         stuck.rmdir()
-    return "4 ways out, 2 windows"
+    return "2 pieces gone, 1 kept"
+
+
+async def test_start_stays(v):
+    """The instructions of a running chat stay the same when a fact is added or plan mode is switched; a deleted or edited fact is gone from everything."""
+    import agent
+    import memory
+    from db import DB
+    f = DATA / "speed-start.db"
+    f.unlink(missing_ok=True)
+    db = DB(f)
+    gone = []
+    try:
+        a = agent.Agent(db, type("M", (), {"wipe": lambda s, t: gone.extend(t), "models": {}})(), None, lambda *x: None)
+        cid = db.new_chat()["id"]
+
+        def fact(text):
+            memory.save(a, {"id": cid}, None, text, "global")
+            return db.one("select id from memory where text=?", text)["id"]
+
+        def say(perm="auto"):
+            """(instructions, everything after them) as they go to the model with a new message"""
+            db.set_chat(cid, perm=perm)
+            db.add_message(cid, "user", "hello")
+            c = db.chat(cid)
+            a.settle(c, next(m for m in reversed(db.messages(cid)) if m["role"] == "user"))
+            out = a.system(c), a.history(c, ctx=32768)
+            db.add_message(cid, "assistant", "hi", [], [{"role": "assistant", "content": "hi"}])
+            return out
+        one = fact("likes tea")
+        s1, h1 = say()
+        check("likes tea" in s1 and "New in" not in str(h1), "the first fact")
+        two = fact("likes jazz")
+        s2, h2 = say()
+        check(s2 == s1 and h2[0] == h1[0] and str(h2).count("likes jazz") == 1, f"a new fact: {h2}")
+        s3, h3 = say("plan")
+        check(s3 == s1 and h3[:len(h2)] == h2 and "Plan mode is on" in str(h3[-1]) and str(h3).count("likes jazz") == 1, "plan mode on")
+        s4, h4 = say()
+        check(s4 == s1 and h4[:len(h3)] == h3 and "Plan mode is off now" in str(h4[-1]), "plan mode off")
+        s5, h5 = say()
+        check(s5 == s1 and h5[:len(h4)] == h4 and "Plan mode" not in str(h5[-1]), "after plan mode")
+        db.x("update memory set pinned=1 where id=?", two)
+        check(say()[0] == s1, "a pin changed the start")
+        db.x("delete from memory where id=?", two)
+        memory.shrink(a)
+        s6, h6 = say()
+        check(s6 == s1 and "jazz" not in str(h6) and gone == ["likes jazz"], "a deleted fact is still there")
+        db.x("update memory set text='likes coffee' where id=?", one)
+        memory.shrink(a)
+        s7, h7 = say()
+        check("tea" not in s7 + str(h7) and (s7 + str(h7)).count("likes coffee") == 1 and gone == ["likes jazz", "likes tea"], f"an edited fact: {s7[-200:]} {h7}")
+        db.set("switches", {"memory": False})
+        s8, h8 = say()
+        check("coffee" not in s8 + str(h8), "the memory is off and still told")
+        db.set("switches", {"memory": True})
+        s9, h9 = say()
+        check((s9 + str(h9)).count("likes coffee") == 1, "the memory is on again and not told")
+    finally:
+        db.c.close()
+    return "one start for 6 messages; deleted and edited facts gone"
+
+
+async def test_thoughts_go_once(v):
+    """Thoughts that had to go for room stay away when there is more room later: otherwise the text would change twice."""
+    import agent
+    from db import DB
+    db = DB(DATA / "speed-plain.db")
+    try:
+        a = agent.Agent(db, None, None, lambda *x: None)
+        cid = db.new_chat(mode="code")["id"]
+        step = lambda w: [{"role": "assistant", "content": w, "reasoning_content": "I think. " * 100}]
+        db.add_message(cid, "user", "do it")
+        db.add_message(cid, "assistant", "a", [], step("a"))
+        db.add_message(cid, "user", "more")
+        small = a.history(db.chat(cid), ctx=300)
+        db.add_message(cid, "assistant", "b", [], step("b"))
+        db.add_message(cid, "user", "and more")
+        big = a.history(db.chat(cid), ctx=65536)
+        check(big[:3] == small and "reasoning_content" not in small[1] and "reasoning_content" in big[3], f"{big}")
+    finally:
+        db.c.close()
+    return "gone once, the new ones stay"
 
 
 async def test_same_words_again(v):
