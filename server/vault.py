@@ -1,5 +1,6 @@
 """The locked box for login tokens. AES-256-GCM with a random main key; the main key itself is stored only wrapped: by a passkey on the phone (PRF),
 by a password, or by a PIN together with an Authenticator code. VOSA starts locked and forgets the key when it is locked again."""
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -7,6 +8,7 @@ import json
 import os
 import secrets
 import struct
+import threading
 import time
 
 from aiohttp import web
@@ -18,7 +20,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from paths import DATA
 
-FILE = DATA / "vault.json"
+FILE, BROKEN = DATA / "vault.json", DATA / "vault-damaged.json"
 b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
 un64 = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 FREE_TRIES = 3
@@ -50,15 +52,25 @@ def totp(secret, t=None, step=0):
 
 class Vault:
     def __init__(self, app):
-        self.app, self.key, self.d = app, None, {}
+        self.app, self.key, self.d, self.damaged = app, None, {}, False
+        self.one = threading.RLock()  # one change at a time: two first passwords at once, from a double click, made two main keys, and then no password opened the box
         self.load()
 
     def load(self):
-        self.d = json.loads(FILE.read_text("utf8")) if FILE.exists() else {}
+        try:
+            self.d = json.loads(FILE.read_text("utf8")) if FILE.exists() else {}
+            if not isinstance(self.d, dict) or not isinstance(self.d.get("doors", {}), dict):
+                raise ValueError("not a vault")
+        except ValueError:  # cut off when the SSD was pulled out: VOSA must open all the same
+            self.d, self.damaged = {}, True
+            os.replace(FILE, BROKEN)
 
     def save(self):
         tmp = FILE.with_suffix(".new")
-        tmp.write_text(json.dumps(self.d, indent=1), "utf8")
+        with open(tmp, "w", encoding="utf8") as f:
+            f.write(json.dumps(self.d, indent=1))
+            f.flush()
+            os.fsync(f.fileno())  # else pulling out the SSD can leave an empty file under the right name
         os.replace(tmp, FILE)
 
     # ---------- state ----------
@@ -73,13 +85,21 @@ class Vault:
     def status(self):
         doors = self.d.get("doors", {})
         return {"exists": self.exists, "open": self.open, "doors": sorted(doors), "wait": max(0, round(self.d.get("until", 0) - time.time())),
-                "passkey": {k: doors["passkey"][k] for k in ("id", "salt")} if "passkey" in doors else None, "services": sorted(self.tokens()) if self.open else []}
+                "passkey": {k: doors["passkey"][k] for k in ("id", "salt")} if "passkey" in doors else None, "services": sorted(self.tokens()) if self.open else [], "damaged": self.damaged}
 
     def tell(self):
         self.app.emit("vault", self.status())
 
     def lock(self):
-        self.key = None
+        with self.one:
+            self.key = None
+        self.tell()
+
+    def reset(self):
+        """Every way in is forgotten: an empty box again. The tokens in the old one cannot be read by anybody."""
+        with self.one:
+            self.key, self.d, self.damaged = None, {}, False
+            FILE.unlink(missing_ok=True)
         self.tell()
 
     # ---------- content ----------
@@ -89,12 +109,13 @@ class Vault:
         return json.loads(unseal(self.key, self.d["box"], "tokens")) if "box" in self.d else {}
 
     def put(self, service, value):
-        t = self.tokens()
-        t.pop(service, None)
-        if value is not None:
-            t[service] = value
-        self.d["box"] = seal(self.key, json.dumps(t).encode(), "tokens")
-        self.save()
+        with self.one:
+            t = self.tokens()
+            t.pop(service, None)
+            if value is not None:
+                t[service] = value
+            self.d["box"] = seal(self.key, json.dumps(t).encode(), "tokens")
+            self.save()
         self.tell()
 
     # ---------- doors ----------
@@ -129,6 +150,7 @@ class Vault:
         self.d.setdefault("doors", {})[kind] = door
         if "box" not in self.d:
             self.d["box"] = seal(key, b"{}", "tokens")
+        self.damaged = False
         self.save()
         self.tell()
         return out
@@ -166,26 +188,44 @@ class Vault:
                 key = unseal(self.from_prf(a["prf"]), door["key"], kind)
         except InvalidTag:
             w = self.d.get("until", 0) - time.time()
-            raise Wrong("Wrong. " + (f"The next try is possible in {w:.0f} s." if w > 0 else f"{FREE_TRIES - self.d['fails']} tries left before a wait.")) from None
-        self.key = key
+            raise Wrong("Wrong. " + (f"The next try is possible in {w:.0f} s." if w > 0 else f"{(n := FREE_TRIES - self.d['fails'])} {'try' if n == 1 else 'tries'} left before a wait.")) from None
         self.d.pop("fails", None)
         self.d.pop("until", None)
         self.save()
+        try:
+            unseal(key, self.d["box"], "tokens")
+        except (InvalidTag, KeyError):  # two first passwords at once made such boxes before 31 Dec 2026
+            raise ValueError("This is right, but the box with the logins is damaged and cannot be opened. Choose Forgotten to start again.") from None
+        self.key = key
         self.tell()
 
 
 def install(app):
-    v = app.vault = Vault(app)
+    v = Vault(app)
+    app.vault = v
+
+    def servers(was):  # those with a password start when the vault opens, and end when it is locked
+        if v.open != was and hasattr(app, "skills"):
+            app.plug = asyncio.create_task(app.skills.connect())
 
     async def post(req):
-        import asyncio
         d = await req.json()
-        do = d.pop("do")
+        do, was = d.pop("do"), v.open
         if do == "lock":
             v.lock()
+            servers(was)
+            return web.json_response(v.status())
+        if do == "reset":
+            v.reset()
+            servers(was)
             return web.json_response(v.status())
         kind = d.pop("kind")
-        out = await asyncio.to_thread(v.add if do == "add" else v.enter, kind, **d)
+
+        def alone():
+            with v.one:
+                return (v.add if do == "add" else v.enter)(kind, **d)
+        out = await asyncio.to_thread(alone)
+        servers(was)
         return web.json_response({**v.status(), **(out or {})})
     app.web.router.add_get("/api/vault", lambda r: _a(v.status()))
     app.web.router.add_post("/api/vault", post)

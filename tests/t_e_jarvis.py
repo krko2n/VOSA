@@ -273,6 +273,7 @@ async def test_jarvis_orders(v):
     await do("Cancel the reminder")
     await said(v, "is off")
     # a question for the model, spoken sentence by sentence
+    await wait(lambda: _idle(v), "the sentence before is spoken, else it is counted too")
     await now(v, script=[{"text": "Canberra. It lies between Sydney and Melbourne."}], clear=True)
     await do("What is the capital of Australia?")
     await said(v, "Melbourne")
@@ -738,9 +739,31 @@ async def test_jarvis_words(v):
     sys.path.insert(0, str(ROOT / "server"))
     import jarvis as j
     import orders as o
-    for s, h, text in (("remind me at 5, 45 p.m., that I need to feed the cat. I always forget otherwise.", (17, 45), "feed the cat"), ("hey remind me at 1.15 p.m. to feed the cat.", (13, 15), "feed the cat"), ("Remind me to call Dr. Novak at 5 pm", (17, 0), "call dr novak")):
+    for s, h, text in (("remind me at 5, 45 p.m., that I need to feed the cat. I always forget otherwise.", (17, 45), "feed the cat"), ("hey remind me at 1.15 p.m. to feed the cat.", (13, 15), "feed the cat"), ("Remind me to call Dr. Novak at 5 pm", (17, 0), "call Dr. Novak")):
         name, a = o.parse(s)
         check(name == "reminder" and time.localtime(a["at"])[3:5] == h and a["text"] == text, f"{s} -> {a}")
+    day = time.mktime((2026, 12, 31, 15, 30, 0, 0, 0, -1))  # a Thursday
+    check([o.spoken_time(day + n * 60) for n in (0, 515, 575)] == ["15:30", "00:05", "1:05"], "a time after midnight was said without its hour")
+    for words, want in (("tonight at 1", (1, 1, 0)), ("tonight at 12", (1, 0, 0)), ("tonight at 11", (31, 23, 0)), ("in 2 days", (2, 15, 30))):
+        at = o.parse(f"Remind me {words} to sleep", day)[1]["at"]
+        check(tuple(time.localtime(at)[2:5]) == want, f"{words} -> {time.ctime(at)}")
+    check(o.parse("Remind me on 5/4 at 9 to pay") is None and o.parse("Set a timer for an hour and a quarter")[1]["seconds"] == 4500, "a date in numbers became today, or a quarter was dropped")
+    import voice
+    got = voice.clean("> **5 * 3** in C# and `my_file.py` [1]\n1. x > 3\n1969. A year\n```py\nx = 1")
+    check(got.split() == "5 times 3 in C# and my file.py x > 3 1969. A year The code is in the chat.".split(), f"read aloud: {got}")
+    for s, want in (("Set a timer for 1 hour and 30 minutes.", 5400), ("set a timer for half an hour", 1800), ("Set a timer for thirty five minutes", 2100), ("Nastav \u010dasova\u010d na hodinu a p\u016fl", 5400), ("Nastav \u010dasova\u010d na t\u0159icet p\u011bt minut", 2100)):
+        got = o.parse(s)
+        check(got and got[0] == "timer" and got[1]["seconds"] == want, f"{s} -> {got}")
+    check(o.parse("Cancel the 10 minute timer") == ("timers_off", {"seconds": 600}) and o.parse("How much time is left on my 5 minute timer?") == ("timers_left", {"kind": "timer", "seconds": 300}), "words about a timer start no new one")
+    for s, want in (("Set a timer for 1 hour 30", ("timer", {"seconds": 5400, "label": ""})), ("Add 5 minutes to the timer", ("timer_more", {"seconds": 300})), ("Set a timer for 5 minutes and another for 10 minutes", None), ("Stop the timer", ("timers_off", {"kind": "timer"})), ("Cancel the pasta timer", ("timers_off", {"kind": "timer", "name": "pasta"})), 
+                    ("Cancel all timers and reminders", ("timers_off", {})), ("How much time is left?", ("timers_left", {"kind": ""})), ("Kolik \u010dasu zb\u00fdv\u00e1 na \u010dasova\u010di?", ("timers_left", {"kind": "timer"})), ("When does my alarm ring?", ("timers_left", {"kind": "alarm"})), ("What is a timer?", None), ("What is left in the fridge?", None)):
+        check(o.parse(s) == want, f"{s} -> {o.parse(s)}")
+    check([j.minutes(x) for x in (5, "5", "five", "thirty five", "5 minutes", "half an hour", 0, None, "soon", [])] == [300, 300, 300, 2100, 300, 1800, 0, 0, 0, 0], "a model gives the minutes in words")
+    for s, when, text in (("Remind me on Monday at 8 to buy milk", "Mon 08:00", "buy milk"), ("Remind me at 8 in the morning to call Eva", "Fri 08:00", "call Eva"), ("Remind me in an hour and a half to stretch", "Thu 17:00", "stretch"), ("Remind me at seven thirty to leave", "Thu 19:30", "leave"),
+                          ("Set an alarm for 12 am", "Fri 00:00", "alarm"), ("Set an alarm for Monday at 6:30", "Mon 06:30", "alarm"), ("Set an alarm for quarter to eight", "Thu 19:45", "alarm"), ("Wake me up at 6:30", "Fri 06:30", "wake up"),
+                          ("Remind me on the 5th of January at 10 to call the bank", "Tue 10:00", "call the bank"), ("P\u0159ipome\u0148 mi 5. ledna v 10 zavolat do banky", "Tue 10:00", "zavolat do banky"), ("Remind me every day at 8 to take my pills", "Thu 20:00", "take my pills"), ("P\u0159ipome\u0148 mi v p\u016fl sedm\u00e9 zavolat m\u00e1m\u011b", "Thu 18:30", "zavolat m\u00e1m\u011b"), ("Nastav bud\u00edk na 7 hodin r\u00e1no", "Fri 07:00", "alarm")):
+        got = o.parse(s, day)
+        check(got and got[0] == "reminder" and time.strftime("%a %H:%M", time.localtime(got[1]["at"])) == when and got[1]["text"] == text, f"{s} -> {got}")
     for s, want in (("n\u00e1h it s nothing, forget it. They called him by mistake.", True), ("never mind, what is the capital of Peru?", False), ("never mind the music, set a timer for five minutes", False), ("don't forget it", False)):
         check(o.nothing(s) == want, f"nothing: {s}")
     for s, want in (("hum no, not 221 \u00d7 25.", True), ("In the calculator.", True), ("set a timer for", True), ("No, thanks.", False), ("Who wrote Hamlet?", False), ("tell me a joke", False), ("good morning", False), ("What time is it", False),

@@ -1,5 +1,6 @@
 """The language models on the SSD: names, jobs and sampling. Files are read in place, never copied or changed."""
 import os
+import sys
 from pathlib import Path
 
 from gguf_meta import facts
@@ -67,14 +68,28 @@ def _size(main):
     return p.stat().st_size
 
 
+damaged = []  # files that are there and cannot be read, for the page Models
+
+
+def _facts(p):
+    """None when the file is cut off or something else than a model: one such file must not keep VOSA closed."""
+    try:
+        return facts(str(p))
+    except Exception as e:
+        print("model left out:", p, repr(e), file=sys.stderr)
+        damaged.append(p.name)
+
+
 def load():
     out, seen = {}, set()
+    damaged.clear()
     for mid, (name, main, vision, extra, job, sampling, unc, good) in KNOWN.items():
         p = MODELS_LLM / main
         if not p.exists():
             continue
         seen.add(p.parent.name)
-        f = facts(str(p))
+        if not (f := _facts(p)):
+            continue
         if f["arch"] == "qwen3next" and f["kv_bytes_per_token"] > 24576:
             f["kv_bytes_per_token"] = 24576  # this file lacks the hybrid-attention field; same architecture as coder-next
         out[mid] = {"id": mid, "name": name, "file": main, "vision": vision if vision and (MODELS_LLM / vision).exists() else None,
@@ -89,9 +104,7 @@ def load():
                  and ("-of-" not in p.name or "-00001-of-" in p.name)]
         if not mains:
             continue
-        try:
-            f = facts(str(mains[0]))
-        except (OSError, ValueError, KeyError):
+        if not (f := _facts(mains[0])):
             continue
         rel = os.path.relpath(mains[0], MODELS_LLM).replace("\\", "/")
         vis = next((os.path.relpath(p, MODELS_LLM).replace("\\", "/") for p in d.glob("*mmproj*.gguf")), None)

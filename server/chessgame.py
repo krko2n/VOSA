@@ -1,8 +1,10 @@
 """Chess in VOSA: all variants, you against a model or the engine, model against model, player profiles and game review."""
 import asyncio
+import functools
 import json
 import random
 import re
+import sys
 import threading
 import time
 
@@ -14,7 +16,11 @@ import me
 from chessfree import (REVIEW_SCHEMA, apply_free, ascii_board, check_end_free, check_end_rules, extract_move, history_text, is_plausibly_legal,
                        match_move, material, norm_san, parse_free, result_text, sf, short, side_to_move)
 
-VARIANTS = sorted(v for v in sf.variants() if not sf.two_boards(v))
+@functools.cache
+def variants():
+    return sorted(v for v in sf.variants() if not sf.two_boards(v))
+
+
 TABLE = """create table if not exists chess(id integer primary key, variant text, mode text, white text, black text, start_fen text, moves text default '',
  status text default 'active', result text default '*', reason text default '', settings text default '{}', meta text default '[]', review text,
  created real, ended real)"""
@@ -31,17 +37,26 @@ class Chess:
         self.eng_timer = threading.Timer(0, print)  # not started; replaced at the first use
         r = app.web.router
         r.add_get("/api/chess", self.info)
-        r.add_get("/api/chess_game", lambda q: self.reply(int(q.query["id"])))
+        r.add_get("/api/chess_game", self.open)
         r.add_get("/api/chess_games", self.games)
         r.add_get("/api/chess_players", self.players)
         r.add_post("/api/chess", self.act)
-        app.web.on_startup.append(self.resume)
+        self.names, self.first = None, asyncio.Lock()
         app.web.on_cleanup.append(self.close)
 
-    async def resume(self, _):
-        self.names = set()  # without the engine program the models still play
-        self.names = await asyncio.to_thread(lambda: self.engine(lambda e: e.variants - OTHER_RULES))
-        await asyncio.to_thread(self.rest, 0)  # it holds 365 MB; the next game starts it again
+    async def known(self):
+        """The variants that the engine plays. It is asked when the first game is prepared, not at every start of VOSA: until then the window would wait for a program of 365 MB."""
+        async with self.first:
+            if self.names is None and (e := self.eng):  # it runs already, perhaps for a review that takes half a minute: it said this when it started
+                self.names = e.variants - OTHER_RULES
+            if self.names is None:
+                try:
+                    self.names = await asyncio.to_thread(lambda: self.engine(lambda e: e.variants - OTHER_RULES))
+                    await asyncio.to_thread(self.rest, 0)  # the next game starts it again
+                except (RuntimeError, OSError) as e:
+                    self.names = set()  # without the engine program the models still play
+                    print("chess engine:", type(e).__name__, e, file=sys.stderr)
+        return self.names
 
     async def close(self, _):
         for t in self.tasks.values():
@@ -90,7 +105,7 @@ class Chess:
 
     def review_engine(self, g, fens, uci, valid, note):
         def go(e):
-            if g["variant"] not in self.names:
+            if g["variant"] not in e.variants - OTHER_RULES:
                 return None
             e.set_variant(g["variant"])
             e.send("setoption name Skill Level value 20")
@@ -169,6 +184,16 @@ class Chess:
                 legal = sf.legal_moves(g["variant"], g["start_fen"], moves)
                 d["legal"] = [{"uci": u, "san": u if len(legal) > 200 else sf.get_san(g["variant"], fens[-1], u)} for u in legal]
         return d
+
+    async def open(self, req):
+        """VOSA was closed while the opponent was thinking: his move comes as soon as you look at the game again."""
+        gid = int(req.query["id"])
+        g = self.row(gid)
+        if g["status"] == "active" and "you" in (g["white"], g["black"]) and gid not in self.live:
+            turn = side_to_move((await asyncio.to_thread(self.positions, g))[0][-1])
+            if (g["white"] if turn == "w" else g["black"]) != "you":  # else every look would tell the window to look again
+                self.kick(gid)
+        return await self.reply(gid)
 
     async def reply(self, gid):
         return web.json_response(await asyncio.to_thread(self.full, gid))
@@ -341,8 +366,9 @@ class Chess:
 
     # ---------- routes ----------
     async def info(self, req):
-        return web.json_response({"variants": [{"id": v, "title": V.title(v), "rules": V.rules(v), "engine": v in self.names} for v in
-                                               sorted(VARIANTS, key=lambda v: (v != "chess", V.title(v).lower()))]})
+        names = await self.known()
+        return web.json_response({"variants": [{"id": v, "title": V.title(v), "rules": V.rules(v), "engine": v in names} for v in
+                                               sorted(variants(), key=lambda v: (v != "chess", V.title(v).lower()))]})
 
     async def games(self, req):
         out = self.db.q("select id,variant,mode,white,black,status,result,reason,created,moves from chess order by id desc limit 300")
@@ -360,7 +386,7 @@ class Chess:
                 mine = meta[0 if side == first else 1::2]
                 s["moves"] += len(mine)
                 s["bad"] += sum(bool(m.get("i") or m.get("a") or m.get("r")) for m in mine)
-                if g["status"] != "finished":
+                if g["status"] != "finished" or g["reason"] == "stopped":  # a game that was broken off is no draw
                     continue
                 s["games"] += 1
                 s["draws" if g["result"] == "1/2-1/2" else "wins" if (g["result"] == "1-0") == (side == "w") else "losses"] += 1
@@ -378,10 +404,11 @@ class Chess:
         d = await req.json()
         do = d["do"]
         if do == "new":
-            if d["variant"] not in VARIANTS:
+            names = await self.known()
+            if d["variant"] not in variants():
                 raise ValueError("VOSA does not know this variant.")
             for p in (d["white"], d["black"]):
-                if p.startswith("engine:") and (p[7:] not in LEVELS or d["variant"] not in self.names):
+                if p.startswith("engine:") and (p[7:] not in LEVELS or d["variant"] not in names):
                     raise ValueError(f"The engine does not know {V.title(d['variant'])}. Pick a model as the opponent.")
                 if p != "you" and not p.startswith("engine:") and p not in self.app.models.models:
                     raise ValueError("That model is not on this SSD.")
@@ -397,12 +424,17 @@ class Chess:
         gid = int(d["id"])
         g = self.row(gid)
         if do == "delete":
+            if self.live.get(gid, {}).get("review") and self.live[gid]["phase"] != "error":
+                raise ValueError("The review of this game is still running. Delete it when it is done.")
             if t := self.tasks.get(gid):
                 t.cancel()
+                await asyncio.wait({t}, timeout=5)
             self.db.x("delete from chess where id=?", gid)
+            self.live.pop(gid, None)  # the next game may get the same number
+            self.cache.pop(gid, None)
             return web.json_response({})
         if do == "review":
-            if gid in self.live:
+            if self.live.get(gid, {}).get("phase", "error") != "error":  # after an error you may try again
                 raise ValueError("This game is still busy.")
             self.live[gid] = {"phase": "Starting the review", "review": True}
             self.rev = asyncio.create_task(self.review(gid, d.get("model") or ""))

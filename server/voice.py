@@ -56,14 +56,17 @@ version usual measure vision decision jay jam job john join joke jump just germa
 
 
 def clean(text):
-    """Words to speak: no markdown, no links, no code."""
-    text = re.sub(r"```.*?```", " The code is in the chat. ", text, flags=re.S)
-    text = re.sub(r"\[\[part:[^\]]*\]\]|\[\d+\]", "", text)
+    """Words to speak: no markdown, no links, no code. Signs that mean something stay: C#, 5 * 3, x > 3."""
+    text = re.sub(r"```.*?(```|\Z)", " The code is in the chat. ", text, flags=re.S)
+    text = re.sub(r"\[\[part:[^\]]*\]\]|\[[1-9]\d?\]", "", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"https?://\S+", "a link", text)
-    text = re.sub(r"^\s*\|?[-:| ]{4,}\|?\s*$", "", text, flags=re.M).replace("|", ", ")
-    text = re.sub(r"(?m)^\s*(#+|[-*+]|\d+[.)])\s+", "", text)
-    return re.sub(r"[*_`#>]", "", text).strip()
+    text = re.sub(r"^\s*\|?[-:| ]{4,}\|?\s*$", "", text, flags=re.M).replace("||", " or ").replace("|", ", ")
+    text = re.sub(r"(?m)^[^\S\n]*(?:>[^\S\n]*)*(?:(?:#+|[-*+]|\d{1,2}[.)])\s+)?", "", text)  # "1969. A good year" keeps its year
+    text = re.sub(r"<br\s*/?>|&nbsp;", " ", text)
+    text = re.sub(r"(?<=\S) \* (?=\S)|(?<=\d)\*(?=\d)", " times ", text)
+    text = re.sub(r"(?<=\w)_+(?=\w)", " ", text)  # my_file.py, not "myfile.py"
+    return re.sub(r"[*_`]|(?<!\w)#(?!\d)", "", text).strip()
 
 
 def to_wav(x, rate):
@@ -136,6 +139,12 @@ def once(text):
     return "".join(out).strip()
 
 
+def there(folder, what):
+    """A clear sentence instead of "file not found" when somebody did not install this part."""
+    if not (BIN / folder).exists():
+        raise RuntimeError(f"{what} is not installed: the folder bin\\{folder} is missing. SETUP.md says where to get it.")
+
+
 class Voice:
     def __init__(self, app):
         self.app = app
@@ -153,6 +162,7 @@ class Voice:
         return v if v in VOICES or v == "cs_jirka" else DEFAULT
 
     def _kokoro(self):
+        there("kokoro", "The voice")
         if self.kokoro is None:
             from kokoro_onnx import Kokoro
             pack = BIN / "kokoro" / "voices.npz"
@@ -162,6 +172,7 @@ class Voice:
         return self.kokoro
 
     def _czech(self, text):
+        there("piper", "The Czech voice")
         import espeakng_loader
         import onnxruntime as ort
         from phonemizer.backend.espeak.wrapper import EspeakWrapper
@@ -232,6 +243,7 @@ class Voice:
     # ---------- hearing ----------
     async def start_hearing(self, gpu=None):
         """One whisper server; on the graphics card when there is room, else on the CPU."""
+        there("whisper", "Hearing")
         async with self.hear_lock:
             if gpu is None:
                 used, total = await asyncio.to_thread(hwmod.gpu_memory)
@@ -291,7 +303,7 @@ class Voice:
         # A short clip needs only a short window: 3 to 4 times faster on the processor. Below WINDOW it repeats itself: 14 of 38 short orders, with it 1 of 38 (29 Dec 2026)
         for k, v in {"audio_ctx": str(1500 if full else min(1500, max(WINDOW, int(secs * 50) + 256))), "temperature": "0", "response_format": "json", "language": language, "prompt": me.fill(hint)}.items():
             f.add_field(k, v)
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s, s.post(f"http://127.0.0.1:{PORT}/inference", data=f) as r:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300 + secs * 6)) as s, s.post(f"http://127.0.0.1:{PORT}/inference", data=f) as r:
             d = await r.json(content_type=None)
         if "text" not in d:
             raise RuntimeError(f"Hearing failed: {str(d)[:200]}")

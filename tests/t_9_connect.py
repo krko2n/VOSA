@@ -17,6 +17,20 @@ POSTS, ALL = [], []
 b = lambda s: base64.urlsafe_b64encode(s.encode()).decode()
 
 
+ASKED = {}  # path -> what was asked there last
+
+
+def word():
+    """A Word file somebody has put into Drive."""
+    import io
+
+    from docx import Document
+    d, out = Document(), io.BytesIO()
+    d.add_paragraph("Meet at the old mill.")
+    d.save(out)
+    return out.getvalue()
+
+
 class Fake(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -24,12 +38,13 @@ class Fake(BaseHTTPRequestHandler):
     def reply(self, d, code=200):
         self.send_response(code)
         self.end_headers()
-        self.wfile.write(json.dumps(d).encode() if not isinstance(d, str) else d.encode())
+        self.wfile.write(d if isinstance(d, bytes) else json.dumps(d).encode() if not isinstance(d, str) else d.encode())
 
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
         ALL.append(p)
+        ASKED[p] = parse_qs(u.query)
         if SECRET not in (self.headers.get("Authorization") or ""):
             return self.reply({"error": "no token"}, 401)
         self.reply({
@@ -38,6 +53,7 @@ class Fake(BaseHTTPRequestHandler):
             "/gcal/events": {"items": [{"summary": "Dentist", "start": {"dateTime": "2027-01-12T15:00:00+01:00"}, "end": {"dateTime": "2027-01-12T15:30:00+01:00"}}]},
             "/drive/files": {"files": [{"id": "f1", "name": "Notes", "mimeType": "application/vnd.google-apps.document"}]},
             "/drive/files/f1": {"name": "Notes", "mimeType": "application/vnd.google-apps.document"}, "/drive/files/f1/export": "Buy a red folder.",
+            "/drive/files/f2": word() if "media" in u.query else {"name": "Plan", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
             "/discord/users/@me": {"id": "1"}, "/discord/users/@me/guilds": [{"id": "g1", "name": "Robotics"}], "/discord/guilds/g1/channels": [{"id": "c1", "name": "general", "type": 0}],
             "/discord/channels/c1/messages": [{"author": {"username": "Eva"}, "timestamp": "2026-12-20T10:00:00", "content": "Meeting at 6"}],
             "/spotify/search": {"tracks": {"items": [{"name": "Vltava", "artists": [{"name": "Smetana"}], "uri": "spotify:track:1"}]}}, "/spotify/me/player": {"is_playing": True, "item": {"name": "Vltava", "artists": [{"name": "Smetana"}], "uri": "spotify:track:1"}},
@@ -122,6 +138,7 @@ async def test_connectors(v):
     await ready(v)
     p = v.page
     await v.shot("connectors")
+    check("not accept" in (await v.post("connect", do="token", service="github", token="wrong")).get("error", "") and "github" in (await v.get("vault"))["services"], "a wrong token leaves the good one alone")
     raw = b"".join(f.read_bytes() for f in DATA.rglob("*") if f.is_file())
     check(SECRET.encode() not in raw and b"client-secret-1" not in raw and PW.encode() not in raw, "no token, secret or password is readable on the SSD")
     c = await new(v, perm="yolo", title="connectors")
@@ -137,13 +154,17 @@ async def test_connectors(v):
         d.close()
         return r
     for tool, a, want in (("google", {"action": "mail_search", "query": "exam"}, "teacher@school.test"), ("google", {"action": "mail_read", "id": "m1"}, "Thursday 9:40"),
-                          ("google", {"action": "calendar_list"}, "Dentist"), ("google", {"action": "drive_search", "query": "notes"}, "Notes"), ("google", {"action": "drive_read", "id": "f1"}, "red folder"),
+                          ("google", {"action": "calendar_list"}, "Dentist"), ("google", {"action": "drive_search", "query": "notes"}, "Notes"), ("google", {"action": "drive_read", "id": "f1"}, "red folder"), ("google", {"action": "drive_read", "id": "f2"}, "old mill"),
                           ("discord", {"action": "channels"}, "Robotics"), ("discord", {"action": "read", "channel": "c1"}, "Meeting at 6"), ("spotify", {"action": "search", "query": "vltava"}, "Smetana"),
                           ("spotify", {"action": "now"}, "Vltava"), ("spotify", {"action": "playlists"}, "Study"), ("github", {"action": "repos"}, "m/robot"), ("github", {"action": "issues", "repo": "m/robot"}, "Motor stalls"),
                           ("github", {"action": "file", "repo": "m/robot", "path": "README.md"}, "Robot arm")):
         await go(tool, **a)
         await v.done(40)
         check(want in await llm(), f"{tool} {a['action']}: {(await llm())[-300:]}")
+    from datetime import datetime
+    here = lambda *t: datetime(*t).astimezone().isoformat()  # the time zone of this PC, not that of London or Prague
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    check(ASKED["/gcal/events"]["timeMin"] == [today.astimezone().isoformat()], f"the calendar is read from midnight here: {ASKED['/gcal/events']}")
     check(not POSTS, "reading changes nothing")
     sends = [("google", {"action": "mail_send", "to": "a@b.test", "title": "Hi", "text": "Hello"}), ("google", {"action": "calendar_add", "title": "Exam", "start": "2027-01-12T15:00:00", "end": "2027-01-12T16:00:00"}),
              ("google", {"action": "docs_append", "id": "f1", "text": "more"}), ("discord", {"action": "send", "channel": "c1", "text": "On my way"}), ("spotify", {"action": "pause"}),
@@ -160,6 +181,12 @@ async def test_connectors(v):
         await v.answer(await v.ask_red(30), "once")
         await v.done(30)
         check(len(POSTS) == n + 1 and SECRET in POSTS[-1][2], f"{tool} {a['action']} is sent after the click")
+        if a["action"] == "calendar_add":
+            e = json.loads(POSTS[-1][1])
+            check((e["start"], e["end"]) == ({"dateTime": here(2027, 1, 12, 15)}, {"dateTime": here(2027, 1, 12, 16)}), f"the time of the new event: {e}")
+    await go("discord", action="send", channel="c1", text="x" * 2001)
+    await v.done(30)
+    check(len(POSTS) == len(sends) and "Nothing was posted" in await llm(), "a text that is too long for Discord is not cut in silence")
     await v.post("vault", do="lock")
     n = len(ALL)
     for tool, a in (("google", {"action": "mail_search", "query": "x"}), ("github", {"action": "repos"}), ("discord", {"action": "channels"}), ("spotify", {"action": "now"})):
@@ -258,3 +285,30 @@ async def test_unlock(v):
 
 test_unlock.env = ENV
 test_unlock.fresh = True
+
+
+async def test_vault_mishaps(v):
+    """Two clicks at once, a forgotten password and a damaged file: none of them may lock him out for good."""
+    f = DATA / "vault.json"
+    await asyncio.gather(*(v.post("vault", do="add", kind="password", password=PW) for _ in range(2)))
+    await v.post("vault", do="lock")
+    r = await v.post("vault", do="enter", kind="password", password=PW)
+    check(r.get("open"), f"two first passwords at once leave a box that opens: {r}")
+    await v.post("vault", do="lock")
+    await page(v)
+    p = v.page
+    await p.click("#vault-reset")
+    await p.click('.dlg button:has-text("Delete the logins")')
+    await v.until("() => !document.querySelector('#lockstate') && document.querySelector('[data-setup=\"password\"] button')", None, 10)
+    check(not f.exists() and not (await v.get("vault"))["exists"], "after a forgotten password there is a way to start again")
+    f.write_text('{"doors": {"passw', "utf8")
+    await v.restart()
+    await page(v)
+    check(await v.page.locator("#vault-damaged").count() == 1 and (DATA / "vault-damaged.json").exists(), "VOSA opens with a damaged file, says so and keeps the file")
+    await v.post("vault", do="add", kind="password", password=PW)
+    check(not (await v.get("vault"))["damaged"], "the word goes away with a new way in")
+    await v.home()
+    return "two clicks make one box; forgotten: start again; a damaged file does not keep VOSA closed"
+
+
+test_vault_mishaps.fresh = True

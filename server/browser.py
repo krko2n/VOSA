@@ -27,6 +27,15 @@ TOOLS = [
 ]
 
 
+def web_address(url):
+    """What is typed without http: a program on this PC or in the house has no certificate."""
+    return ("http://" if re.match(r"(localhost|127\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\]|[\w-]+\.(local|lan|home)|[\w-]+(?=:\d))([:/]|$)", url, re.I) else "https://") + url
+
+
+class NoBrowser(ValueError):
+    """Edge is missing or does not start: no page can be opened at all."""
+
+
 class Browser:
     def __init__(self, app):
         self.app, self.agent = app, app.agent
@@ -66,8 +75,15 @@ class Browser:
             f = self.wait[i] = asyncio.get_running_loop().create_future()
             self.proc.stdin.write((json.dumps({"id": i, "op": op, **a}) + "\n").encode())
             await self.proc.stdin.drain()
-            r = await asyncio.wait_for(f, 60)
+            try:
+                r = await asyncio.wait_for(f, 60)
+            except asyncio.TimeoutError:
+                raise ValueError("Browser: the page did not answer for a minute. Open it again or try another one.") from None
         if not r["ok"]:
+            if "'msedge' is not found" in r["error"]:
+                raise NoBrowser("The built-in browser needs Microsoft Edge, and Edge is not installed on this PC.")
+            if "launch" in r["error"]:
+                raise NoBrowser(f"The built-in browser, Microsoft Edge, does not start on this PC. {r['error'].splitlines()[0]}")
             raise ValueError("Browser: " + r["error"])
         if "items" in r:
             self.now = r
@@ -107,7 +123,7 @@ class Browser:
 
     async def tool_open(self, chat, turn, a):
         url = a["url"].strip()
-        url = url if "://" in url else "https://" + url
+        url = url if "://" in url else web_address(url)
         if not re.match(r"https?://", url, re.I):
             return "Only http and https addresses can be opened."
         ok, why, _ = await self.allowed(turn, "open", "Open this page?", url, url)
@@ -166,7 +182,7 @@ class Browser:
         if d["do"] == "open":
             url = d["url"].strip()
             if not re.match(r"https?://", url, re.I):
-                url = "https://" + url
+                url = web_address(url)
             await self.call("open", url=url)
         elif d["do"] == "back":
             await self.call("back")

@@ -48,6 +48,7 @@ svg.i.xs { width: 15px; height: 15px; stroke-width: 2; }
 .entry .when, .entry small { margin-left: auto; padding-left: 10px; color: var(--text-3); font-size: 13px; flex: none; }
 .side-foot { margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 10px 4px 2px 12px; border-top: 1px solid var(--line); color: var(--text); font-size: 15px; }
 .side-foot small { color: var(--text-3); font-size: 13px; }
+.side-foot > span, .side-foot > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .side-foot > small { flex-shrink: 3; } .side-foot > .iconbtn { flex: none; }  /* a long name must not push the settings button out */
 
 /* main column */
 .main { position: relative; min-height: 0; min-width: 0; display: flex; flex-direction: column; }

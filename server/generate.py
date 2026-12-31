@@ -15,7 +15,7 @@ import catalog
 import comfy
 from agent import slug
 from graphs import GENERATORS
-from paths import COMFY
+from paths import BIN, COMFY
 from tools import S, fn
 
 KINDS = {"image": "an image", "edit": "a changed picture", "video": "a video", "music": "music", "voice": "a voice file", "3d": "a 3D model"}
@@ -51,7 +51,8 @@ class Studio:
 
     def options(self, kind):
         if kind == "voice":
-            return [{"id": v["id"], "kind": "voice", "name": v["name"], "model": v["model"], "uncensored": False, "good": v["good"]} for v in (self.voices.list() if self.voices else [])]
+            return [{"id": v["id"], "kind": "voice", "name": v["name"], "model": v["model"], "uncensored": False, "good": v["good"]} for v in (self.voices.list() if self.voices else [])
+                    if (BIN / v["model"].split()[0].lower()).exists()]
         return [g for g in self.found if g["kind"] == kind]
 
     def picture(self, chat, msg):
@@ -78,7 +79,9 @@ class Studio:
         m = self.app.models
         opts = self.options(kind)
         if not opts:
-            turn.add(type="text", text=f"There is no generator for {KINDS[kind]} on this SSD.")
+            files = sorted({g[5] for g in GENERATORS.values() if g[0] == kind and g[5]})
+            turn.add(type="text", text=f"There is no generator for {KINDS[kind]} on this SSD yet. " + ("VOSA needs `kokoro` (English) or `piper` (Czech) in its `bin` folder for that; SETUP.md says where to get them." if kind == "voice" else
+                     f"VOSA needs ComfyUI in `{COMFY}`, with {'this model' if len(files) == 1 else 'one of these models'} in `ComfyUI\\models\\diffusion_models`: {', '.join(f'`{f}`' for f in files)}. Start VOSA again after adding it."))
             return
         pic = self.picture(chat, msg) if kind in ("edit", "3d", "video") else None
         if kind in ("edit", "3d") and not pic:
@@ -86,6 +89,9 @@ class Studio:
             return
         if kind == "video" and pic and not any(b.get("kind") == "image" for b in msg["blocks"]):
             pic = None  # a video starts from a picture only when it was attached to this message
+        if pic and not Path(pic).is_file():
+            turn.add(type="text", text=f"The picture `{Path(pic).name}` is no longer in `{Path(pic).parent}`. Attach it again.")
+            return
         ok, why, _ = await self.agent.permit(turn, {"module": "generate", "kind": "create"}, f"Make {KINDS[kind]}?", "", wish[:300])
         if not ok:
             return why
@@ -132,7 +138,7 @@ class Studio:
                        + ("\nThe picture that is attached becomes the first frame." if kind == "video" and pic else "")}
                 schema = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
                 for n in range(2):
-                    r = await m.chat("main", self.agent.history(chat, bool(m.models[back[0]]["vision"]))[-6:] + [ask], temperature=0.4, repeat_penalty=1.08, seed=(seed + n) % 1000, max_tokens=1500,
+                    r = await m.chat("main", self.agent.history(chat, bool(m.models[back[0]]["vision"]), told=False)[-6:] + [ask], temperature=0.4, repeat_penalty=1.08, seed=(seed + n) % 1000, max_tokens=1500,
                                      chat_template_kwargs={"enable_thinking": False}, response_format={"type": "json_schema", "json_schema": {"name": "inputs", "strict": True, "schema": schema}})
                     try:
                         inputs = json.loads(r["text"])

@@ -1,5 +1,6 @@
 """Live answer parts. The model writes text and marks where a part goes: [[part: kind | what it shows]]. A second, short pass fills in
 the part's data, held to a JSON schema by llama.cpp. The window draws it and does all the calculating (INTELLIGENT-UI.md, option B)."""
+import asyncio
 import json
 import re
 
@@ -244,7 +245,7 @@ async def fill(agent, msgs, kind, about, seen, slot="main"):
                                     response_format={"type": "json_schema", "json_schema": {"name": kind, "strict": True, "schema": KINDS[kind][1]}})
         try:
             d = json.loads(r["text"])
-            why = error(kind, d)
+            why = await asyncio.to_thread(error, kind, d)  # a long chess game takes seconds, and VOSA would stand still
         except ValueError:
             why = "the JSON is cut off or broken; make it shorter"
         if not why:
@@ -322,6 +323,10 @@ def install(app):
         m = next(m for m in app.db.messages(d["chat"], llm=True) if m["id"] == d["message"])
         b = next(b for b in m["blocks"] if b["id"] == d["id"] and b["type"] == "part")
         b["kept"] = d["kept"]
+        turn = agent.turns.get(d["chat"])
+        for x in turn.blocks if turn and turn.mid == d["message"] else ():  # other parts of this answer are still being made, and it is saved again
+            if x["id"] == d["id"]:
+                x["kept"] = d["kept"]
         app.db.save_message(m["id"], m["text"], m["blocks"], m["llm"], m["meta"])
         return web.json_response({})
     app.web.router.add_post("/api/part", post_part)

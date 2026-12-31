@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from harness import OUT, ROOT, SLOT, check
+from harness import DATA, OUT, ROOT, SLOT, check
 import catalog  # noqa: E402  (harness puts the server folder on the path)
 
 CORE = "import('/ui/core.js').then(m => {})"
@@ -147,6 +147,166 @@ async def test_cues(v):
     await core(v, "S.cueSet = {}")
     await v.home()
     return "finished, needs you, stuck and failed: sound and notification only when VOSA is not in front; settings kept; nothing played in tests"
+
+
+async def test_quick_hands(v):
+    """Two chats opened in a hurry, a message that cannot be sent, a second Enter, a chat deleted at work, and a window that comes to a running answer late."""
+    p, d = v.page, folder("hands")
+    a = await scripted(v, "first chat", ("list_files", {"path": "."}), folder=str(d))
+    b = await scripted(v, "second chat", ("list_files", {"path": "."}), folder=str(d))
+
+    async def late(route):
+        await asyncio.sleep(0.5)
+        await route.continue_()
+    await p.route(f"**/api/messages?chat={a}", late)
+    await p.click(f'[data-chat="{a}"]')
+    await p.click(f'[data-chat="{b}"]')
+    await asyncio.sleep(1)
+    await p.unroute(f"**/api/messages?chat={a}")
+    check(await p.inner_text(".mine") == "second chat", "the messages of another chat are shown")
+    await p.route("**/api/send", lambda r: r.abort())
+    await p.fill(".composer textarea", "words that matter")
+    await p.press(".composer textarea", "Enter")
+    await p.wait_for_selector(".toast.bad")
+    await core(v, "fire('render')")
+    check(await p.input_value(".composer textarea") == "words that matter", "a message that could not be sent is lost")
+    await p.unroute("**/api/send")
+    v.errors[:] = [e for e in v.errors if "ERR_FAILED" not in e]  # that one was made here
+    await p.fill(".composer textarea", "")
+    await p.press(".composer textarea", "Enter")
+    await p.press(".composer textarea", "Enter")
+    check(await core(v, "return S.view") == "chat", "Enter in an empty box started a call")
+    # words that came while the window did not listen: it asks for the whole text instead of leaving them out; words it has are not repeated
+    got = await core(v, """const m = S.msgs.at(-1), b = m.blocks.find(x => x.type === 'text'), whole = b.text, say = (text, at) => fire('delta', { chat: S.chat.id, message: m.id, id: b.id, text, at }), out = [];
+        b.text = whole.slice(0, 4); say(whole.slice(2, 6), 2); out.push(b.text === whole.slice(0, 6)); say('!', 500); await new Promise(r => setTimeout(r, 600)); out.push(S.msgs.at(-1).blocks.find(x => x.type === 'text').text === whole); return out""")
+    check(got == [True, True], f"late words: {got}")
+    got = await core(v, "S.msgs.at(-1).blocks.find(x => x.type === 'step').open = true; fire('online'); await new Promise(r => setTimeout(r, 600)); return S.msgs.at(-1).blocks.find(x => x.type === 'step').open")
+    check(got is True, "what was opened to read it closes when the answer ends or comes anew")
+    sent = []
+
+    async def count(route):
+        sent.append(1)
+        await route.fulfill(json={"waiting": "x"})
+    await p.route("**/api/send", count)
+    await p.dblclick('.turn [aria-label="Answer again"]')
+    await asyncio.sleep(0.5)
+    await p.unroute("**/api/send")
+    check(len(sent) == 1, f"a double click on Answer again asks {len(sent)} times")
+    await p.keyboard.press("Control+Shift+P")
+    await p.fill("#command", "New chat")
+    await p.keyboard.press("Enter")
+    await asyncio.sleep(0.5)
+    check(await core(v, "return S.view + S.mode") == "homechat" and (await v.get(f"chat?id={b}"))["mode"] == "code", "New chat from the list of commands moved the open code session to the chats")
+    await p.click('[data-mode="code"]')
+    await p.click(f'[data-chat="{b}"]')
+    await again(v, b, "work", ("run_command", {"command": "ping -n 8 127.0.0.1 >nul"}), wait=False)
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await v.post("delete_chat", id=b)
+    await asyncio.sleep(1)
+    check(await core(v, "return !S.chats.some(c => !c || c.id === a)", b), "a deleted chat came back")
+    return "nothing mixed up, nothing lost"
+
+
+async def test_mode_midway(v):
+    """The permission mode is changed while the answer runs: its next step keeps to the new one, in both directions."""
+    d, calls = folder("midway"), (("run_command", {"command": "ping -n 5 127.0.0.1 >nul"}), ("run_command", {"command": "echo hi> made.txt"}))
+    await scripted(v, "two commands", *calls, wait=False, folder=str(d))
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await v.page.click("#yolo")
+    await v.page.click("#pick-perm")
+    await v.page.click('.pop .opt:has-text("Manual")')
+    q = await v.ask_red(30)
+    check(q and not (d / "made.txt").exists(), "YOLO was switched off, and the running answer still ran a command without asking")
+    await v.page.click("#yolo")
+    await v.answer(q, "once")
+    await v.done(30)
+    check((d / "made.txt").exists(), "the command that was allowed did not run")
+    c = await scripted(v, "a name of its own", ("run_command", {"command": "ping -n 4 127.0.0.1 >nul"}), wait=False, title="", folder=str(d))
+    await v.post("chat", id=c, title="Given by hand")
+    await v.done(30)
+    check((await v.get(f"chat?id={c}"))["title"] == "Given by hand", "the name that was given while the answer ran was replaced")
+    return "a running answer follows the mode under the message box"
+
+
+async def test_odd_files(v):
+    """A broken picture, a broken sound, an empty and a very long file: the chat goes on, and the model is told what it did not see."""
+    d = folder("odd")
+    (d / "bad.png").write_text("no picture", "utf8")
+    (d / "bad.mp3").write_text("no sound", "utf8")
+    (d / "empty.txt").write_text("", "utf8")
+    (d / "long.txt").write_text("\u017elu\u0165 line\n" * 200_000, "utf8")
+    c = (await v.post("chat", mode="chat", folder=str(d)))["id"]
+    files = [{"path": str(d / n), "name": n, "kind": k} for n, k in (("bad.png", "image"), ("bad.mp3", "audio"), ("empty.txt", "file"), ("long.txt", "file"))]
+    await v.post("test_script", chat=c, more=1, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.post("send", chat=c, text="look", files=files)
+    while (await v.get(f"chat?id={c}"))["state"] == "working":
+        await asyncio.sleep(0.2)
+    check((await v.get(f"chat?id={c}"))["state"] == "done", "the answer failed because of a broken file")
+    said = (await v.get(f"test_prompt?chat={c}"))["history"][0]["content"]
+    for words in ("bad.png. It cannot be opened", "bad.mp3]\n(It cannot be opened", "The file is empty.", "only the first 24,000 characters", "\u017elu\u0165 line"):
+        check(words in said, f"not told: {words}")
+    got = await v.page.evaluate("""async () => { const { S } = await import('/ui/core.js'), n = S.files.length, d = new DataTransfer(); d.items.add(new File(['x'], 'cells.png', { type: 'image/png' })); d.setData('text/plain', 'a\\tb');
+        const t = document.querySelector('.composer textarea'), e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); t.dispatchEvent(e); return !e.defaultPrevented; }""")
+    check(got, "cells from Excel were pasted as a picture")
+    return "4 odd files named to the model, the chat goes on"
+
+
+async def test_by_keyboard(v):
+    """Rename, search and the menu of / with the keyboard alone; a branch keeps its persona, and going back brings the files of the message back too."""
+    p, d = v.page, folder("keys")
+    (d / "a.txt").write_text("one", "utf8")
+    c = await scripted(v, "zebra words", ("list_files", {"path": "."}), folder=str(d), mode="chat")
+    await p.click(f'[data-chat="{c}"]', button="right")
+    await p.click('.pop .opt:has-text("Rename")')
+    await p.fill(".dlg input", "Striped horses")
+    await p.keyboard.press("Enter")
+    await v.until("c => !document.querySelector('.dlg') && document.querySelector(`[data-chat=\"${c}\"]`).innerText.includes('Striped horses')", c, 5)
+    await v.home()
+    await p.keyboard.press("Control+k")
+    await p.keyboard.type("striped horses")
+    await p.keyboard.press("Enter")
+    await v.until("c => import('/ui/core.js').then(m => m.S.chat?.id === c)", c, 5)
+    await p.click(".composer textarea")
+    await p.keyboard.type("/")
+    await p.wait_for_selector(".pop")
+    await p.keyboard.type("etc")
+    check(await p.input_value(".composer textarea") == "/etc" and not await p.locator(".pop").count(), "letters after / were swallowed by the menu")
+    await p.fill(".composer textarea", "")
+    await v.post("chat", id=c, persona="Someone")
+    await v.post("test_script", chat=c, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.post("send", chat=c, text="with a file", files=[{"path": str(d / "a.txt"), "name": "a.txt", "kind": "file"}])
+    while (await v.get(f"chat?id={c}"))["state"] == "working":
+        await asyncio.sleep(0.2)
+    b = await v.post("branch", chat=c, seq=4)
+    check(b["extra"].get("persona") == "Someone", f"the branch lost its persona: {b['extra']}")
+    r = await v.post("rewind", chat=c, seq=3, do="chat")
+    check(r["text"] == "with a file" and [f["name"] for f in r["attached"]] == ["a.txt"], f"going back: {r}")
+    return "renamed, found and written without the mouse; branch and going back complete"
+
+
+async def test_stopped(v):
+    """An answer that is over keeps nothing that turns or waits for a click, and the next message finds a history that is complete."""
+    p, d = v.page, folder("stopped")
+    c = await scripted(v, "work", ("run_command", {"command": "ping -n 20 127.0.0.1 >nul"}), wait=False, folder=str(d))
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await p.keyboard.press("Control+.")
+    await v.until("() => import('/ui/core.js').then(m => !m.S.live)", None, 20)
+    check(not await p.locator(".turn .spin").count(), "something still turns")
+    await v.post("chat", id=c, perm="manual")
+    await v.post("test_script", chat=c, calls=[{"name": "write_file", "arguments": {"path": "a.txt", "content": "x"}}])
+    await v.say("write")
+    await p.wait_for_selector(".ask [data-answer]")
+    await p.keyboard.press("Control+.")
+    await v.until("() => import('/ui/core.js').then(m => !m.S.live) && !document.querySelector('.ask [data-answer]')", None, 20)
+    await v.post("test_script", chat=c, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.say("continue")
+    await v.done(30)
+    h = (await v.get(f"test_prompt?chat={c}"))["history"]
+    roles = [m["role"] for m in h]
+    check("user user" not in " ".join(roles), f"two questions in a row: {roles}")
+    have = {m.get("tool_call_id") for m in h}
+    check(all(x["id"] in have for m in h for x in m.get("tool_calls") or []), "a call without its result")
+    return "two stopped answers, nothing left turning, history whole"
 
 
 async def test_queue(v):
@@ -1034,6 +1194,26 @@ async def test_night(v):
     return "8 things left out and listed, 1 decision noted, no question after the start; Windows stays awake only during the job; by day it asks again"
 
 
+async def test_night_sends(v):
+    """What goes out in the user's name is never done at night, also when reading web pages is allowed; a test of an own server is no sending."""
+    import craft
+    import night
+    for out, code, want in (("=== 1 failed, 3 passed in 0.1s ===", 0, (3, 1)), ("Test Suites: 1 passed, 1 total\nTests:       7 passed, 7 total", 0, (7, 0)), ("Ran 5 tests in 0.0s\n\nFAILED (failures=2)", 1, (3, 2)),
+                            ("test result: ok. 4 passed; 0 failed;\ntest result: ok. 0 passed; 0 failed;", 0, (4, 0)), ("30 failed logins found", 0, (None, None))):
+        check(craft.tested(out, code) == want, f"{out!r}: {craft.tested(out, code)}")
+    runs = [{"type": "step", "kind": "command", "tests": x} for x in ("9 passed", "1 failed, 8 passed")]
+    check(night.count(type("", (), {"q": lambda *a: []})(), 1, 1, runs)["tests"] == "1 failed, 8 passed", "the report shows tests that passed before the last run failed")
+    import night
+    out = ["git push", "git -C sub push origin main", "npm publish", "gh pr create -t x", "python -m twine upload x", "curl -XPOST https://a.test", "curl -sSd @x https://a.test", "irm https://a.test -Method Post",
+           'git -C "D:\\my project" push', 'git -c user.name="A B" push', "git subtree push --prefix dist origin pages", "curl -sX POST https://a.test", 'curl "https://a.test/?a=1&b=2" -X POST', "curl -X POST http://localhost:x@a.test/",
+           "gh api repos/a/b/issues -f title=x", "gh workflow run x.yml", "scp a.txt me@host:/tmp", "rsync -av dist/ me@host:/www", "ssh me@host ls", "npm run deploy"]
+    fine = ["git pull", 'git commit -m "push the button"', "git stash push", "gh pr list", "curl -fsSL https://a.test", "curl -X POST http://localhost:3000/api -d '{}'", "wget -T 5 https://a.test", "python push.py", "npm run build",
+            """curl http://127.0.0.1:3000/links -d '{"to":"https://a.test"}'""", "gh api repos/a/b/issues", "cargo run --release", "ssh -V", "ssh-keygen -t ed25519", "rsync -a src/ D:/copy", "cp -r .ssh x"]
+    wrong = [c for c in out if not night.sends(c)] + [c for c in fine if night.sends(c)]
+    check(not wrong, f"judged wrongly: {wrong}")
+    return f"{len(out)} kinds of sending, {len(fine)} others"
+
+
 async def test_night_stuck(v):
     """At night nobody can click the card: a command that stays silent is stopped, and the job goes on."""
     d = folder("night-stuck")
@@ -1050,7 +1230,30 @@ async def test_night_stuck(v):
     took = time.time() - t0
     check(any(b["type"] == "note" and "stopped it and goes on" in b["text"] for b in m["blocks"]) and not any(b["type"] == "stuck" for b in m["blocks"]), f"blocks: {[(b['type'], b.get('text', '')[:80]) for b in m['blocks']]}")
     check((d / "after.txt").exists() and m["blocks"][-1]["type"] == "night", "it did not go on")
-    return f"a silent command was stopped after {took:.0f} s (50 minutes in real use) and the job went on"
+    # the PC goes off in the middle: the report says so in the morning
+    await v.post("test_script", chat=c["id"], calls=[{"name": "delete_file", "arguments": {"path": "after.txt"}}, {"name": "run_command", "arguments": {"command": "python -c \"import time; open('late.txt', 'w').write('x'); [time.sleep(9) or print(i, flush=True) for i in range(9)]\""}}])
+    await v.post("send", chat=c["id"], text="Once more.", night=["files", "commands"])
+    for _ in range(100):
+        await asyncio.sleep(0.2)
+        B = (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"]
+        if any(b.get("status") == "blocked" for b in B):
+            break
+    await asyncio.sleep(2.5)
+    await v.stop()
+    await v.start(fresh=False)
+    b = next((b for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"] if b["type"] == "night"), None)
+    check(b and b["state"] == "cut" and any("after.txt" in x["what"] for x in b["skipped"]), f"no report of the job that broke off: {b} after {[(b['type'], b.get('kind'), b.get('status'), b.get('text', '')[:60]) for b in B]}")
+    for _ in range(50):  # what the command had made is found a moment after the start
+        if b["files"]:
+            break
+        await asyncio.sleep(0.2)
+        b = next(b for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"] if b["type"] == "night")
+    check(b["files"] == 1, f"the report counts {b['files']} files, the review has late.txt")
+    await v.post("test_script", chat=c["id"], calls=[], say="Going on.")
+    await v.post("send", chat=c["id"], text="continue")
+    h = (await v.get(f"test_prompt?chat={c['id']}"))["history"]
+    check("can be asked again" in str(h[-1]["content"]) or "can be asked again" in str(h[-2]["content"]), f"the model still believes that nobody is there: {h[-2:]}")
+    return f"a silent command was stopped after {took:.0f} s (50 minutes in real use) and the job went on; a job that broke off has its report"
 
 
 test_night_stuck.env = {"VOSA_STUCK": "0.25"}
@@ -1290,6 +1493,10 @@ async def test_studio(v):
 
     def color(a):
         return [int(n) for n in a[4, 4]]
+    # a clip in another shape is not stretched
+    import studio
+    fr = studio.fit(av.VideoFrame.from_ndarray(__import__("numpy").full((320, 176, 3), 255, "uint8"), format="rgb24"), 320, 176)
+    check(fr.shape == (176, 320, 3) and fr[88, 4].max() < 5 and fr[88, 160].min() > 250, "a portrait clip in a wide film has no black edges")
     await v.home("chat")
     await p.click('[data-nav="studio"]')
     await p.wait_for_selector('[data-shot] textarea')
@@ -1375,6 +1582,54 @@ async def test_studio(v):
 
 
 test_studio.env = {"VOSA_FAKE_VIDEO": "1"}
+
+
+async def test_film_cut_off(v):
+    """VOSA is closed while a shot of a film is being made: it opens again, and the film is as it was."""
+    import sqlite3
+    f = await v.post("films", do="new", name="Cut off")
+    f["shots"][0]["what"] = "A door opens."
+    await v.post("films", do="save", film=f)
+    await v.stop()
+    d = sqlite3.connect(DATA / "vosa.db", timeout=20)
+    data = json.loads(d.execute("select data from films where id=?", (f["id"],)).fetchone()[0])
+    data["shots"][0]["state"] = "making"
+    d.execute("update films set data=? where id=?", (json.dumps(data), f["id"]))
+    d.commit()
+    d.close()
+    await v.start(fresh=False)
+    s = (await v.get("films"))["films"][0]["shots"][0]
+    check((s["what"], s["state"]) == ("A door opens.", ""), f"the shot after the start: {s}")
+    return "VOSA opens, the words are there, nothing turns"
+
+
+async def test_call_cut_off(v):
+    """VOSA is closed in the middle of a call: what was said is in the chat, and what was asked for can go on."""
+    from types import SimpleNamespace
+
+    from call import Call
+    from db import DB
+    await v.stop()
+    db = DB(DATA / "vosa.db")
+    try:
+        silent, c = db.new_chat(), db.new_chat()
+        for x in (silent, c):
+            db.set_chat(x["id"], extra={"voice": True})
+        k = Call(SimpleNamespace(db=db, emit=lambda *a: None), db.chat(c["id"]))
+        k.talk = [{"role": "user", "content": "Write a poem for Eva."}, {"role": "assistant", "content": "It is being started."}]
+        k.save()
+        k.save()  # nothing twice
+        k.tasks = [{"task": "Write a poem for Eva.", "state": "running"}, {"task": "Find a train.", "state": "done", "result": "The 7:42."}]
+        k.save()
+    finally:
+        db.c.close()
+    await v.start(fresh=False)
+    texts = [m["text"] for m in await v.get(f"messages?chat={c['id']}")]
+    check(texts[:3] == ["Write a poem for Eva.", "It is being started.", "The 7:42."] and len(texts) == 4 and "Write a poem for Eva." in texts[3] and "continue" in texts[3], f"the call after the start: {texts}")
+    now = await v.get(f"chat?id={c['id']}")
+    check("voice" not in now["extra"] and now["title"], f"a usual chat with a name: {now}")
+    check(silent["id"] not in str(await v.get("state")), "a call without a word leaves no empty chat")
+    return "the words, a finished result and the open order are there"
 
 
 async def test_question_waits(v):

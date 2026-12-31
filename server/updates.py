@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time
@@ -23,6 +22,7 @@ import getmodel
 import hw as hwmod
 import idle
 import prompt
+import rescue
 from paths import BIN, DATA, MODELS_LLM, ROOT
 
 GITHUB = os.environ.get("VOSA_GITHUB") or "https://api.github.com"
@@ -100,6 +100,9 @@ class Updates:
                     wrong.append(f"{part.__name__}: {type(e).__name__}")
         if len([w for w in wrong if not w.startswith("rules:")]) < 2:  # the prompt is one small file: when only it could not be read, what the others found still counts
             self.put(found=[f for f in found if not self.stale(f)], last=time.time())  # an install may have finished while the lists were fetched
+            p = self.s["plan"]
+            if p and not any(f["id"] in p["ids"] for f in self.s["found"]):  # what was planned is not offered any more
+                self.put(plan=None)
         return wrong
 
     @staticmethod
@@ -219,6 +222,25 @@ class Updates:
         return []
 
     # ---------- doing it ----------
+    def undo(self):
+        """VOSA was closed in the middle of the test of a new version: at the next start the one before, which is known to work, takes its place again."""
+        u = self.db.get("updates.undo")
+        if not u:
+            return
+        try:
+            if u == "engine":
+                if any((BINS / ".old" / n).exists() for n in ENGINE):
+                    self.swap_back()
+            else:
+                for here, keep in u:
+                    if (MODELS_LLM / keep).exists():
+                        (MODELS_LLM / keep).replace(MODELS_LLM / here)
+                self.app.models.models = catalog.load()
+            self.db.set("updates", {**self.s, "result": {"time": time.time(), "done": [], "bad": ["VOSA was closed before the new version had passed its test."]}})
+        except OSError as e:
+            print("undo:", repr(e), file=sys.stderr)
+        self.db.set("updates.undo", None)
+
     def step(self, text, part=None):
         self.job.update(text=text, part=part)
         self.app.emit("updates", self.shown())
@@ -238,7 +260,9 @@ class Updates:
         todo = [f for f in self.s["found"] if f["id"] in ids]
         done, bad = [], []
         try:
-            await asyncio.to_thread(self.copy_db)
+            why = await asyncio.to_thread(rescue.keep)
+            if rescue.MARK.exists():  # too little room for the copy is no reason: what needs room looks for it itself
+                bad, todo = [f"Nothing was updated. {why}"], []
             for u in todo:
                 self.job["name"] = u["name"]
                 try:
@@ -262,14 +286,6 @@ class Updates:
         for u in done:
             for x in STORE.glob(u["id"] + "-*"):
                 shutil.rmtree(x, ignore_errors=True)
-
-    def copy_db(self):
-        a, b = sqlite3.connect(DATA / "vosa.db"), sqlite3.connect(DATA / "before-update.db")
-        try:
-            a.backup(b)
-        finally:
-            a.close()
-            b.close()
 
     async def fetch(self, u):
         """Into a folder of its own; goes on where it stopped; only files with the published SHA-256 get further."""
@@ -338,6 +354,7 @@ class Updates:
         shutil.rmtree(old, ignore_errors=True)
         old.mkdir()
         moved = []
+        self.db.set("updates.undo", "engine")
         try:
             for n in names:
                 if (BINS / n).exists():
@@ -359,6 +376,7 @@ class Updates:
                 await self.app.models.ensure(*was)
             raise ValueError(f"the new version did not pass its test, the old one is back ({e})") from e
         finally:
+            self.db.set("updates.undo", None)
             shutil.rmtree(new, ignore_errors=True)
         self.build = u["build"]
 
@@ -402,6 +420,7 @@ class Updates:
             for f in u["files"]:
                 here = next((p for p in (folder / f["name"], *(MODELS_LLM / x for x in (m["vision"], m["extra"]) if x and Path(x).name == f["name"])) if p.exists()), folder / f["name"])
                 keep = here.with_name(here.name + ".old")
+                self.db.set("updates.undo", [[os.path.relpath(p, MODELS_LLM) for p in x] for x in (*moved, (here, keep))])
                 if here.exists():
                     here.rename(keep)
                 moved.append((here, keep))
@@ -417,7 +436,9 @@ class Updates:
                 if keep.exists():
                     keep.rename(here)
             self.app.models.models = catalog.load()
+            self.db.set("updates.undo", None)
             raise ValueError(f"the new file did not pass its test, the old one is back ({e})") from e
+        self.db.set("updates.undo", None)
         for _, keep in moved:
             keep.unlink(missing_ok=True)
         self.db.set("updates", {**self.s, "hashes": {**self.s["hashes"], **{f"{u['id']}/{f['name']}": f["sha256"] for f in u["files"]}}})
@@ -525,7 +546,7 @@ class Updates:
                     await self.app.models.unload(s)
                 await asyncio.to_thread(self.swap_back)
                 self.build = build
-            self.put(found=[f for f in self.s["found"] if f["id"] != "engine"])
+            self.put(result=None, found=[f for f in self.s["found"] if f["id"] != "engine"])
         elif do == "prompt_back":
             if self.task and not self.task.done():
                 raise ValueError("An update is running. Go back when it is done.")
@@ -535,12 +556,13 @@ class Updates:
             async with self.app.agent.alone():
                 await asyncio.to_thread(prompt.back)
             plan = self.s["plan"] and {**self.s["plan"], "ids": [i for i in self.s["plan"]["ids"] if i != "prompt"]}
-            self.put(plan=plan if plan and plan["ids"] else None, found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
+            self.put(result=None, plan=plan if plan and plan["ids"] else None, found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
         return web.json_response(self.shown())
 
 
 def install(app):
     u = app.updates = Updates(app)
+    u.undo()
     app.web.router.add_get("/api/updates", lambda r: _shown(u))
     app.web.router.add_post("/api/updates", u.post)
 

@@ -206,6 +206,30 @@ async def test_search_down(v):
     return "clear message with the browser offered; results come only from SearXNG"
 
 
+async def test_no_browser(v):
+    """Deep research on a PC where Edge does not start: it names the browser instead of "I found no page"; what is typed without http reaches a server in the house."""
+    import browser
+    want = {"localhost:3000": "http", "192.168.1.5:8080/x": "http", "172.20.0.3": "http", "nas:5000": "http", "printer.local": "http", "example.com": "https", "example.com:8443": "https", "172.40.0.3": "https"}
+    check({a: browser.web_address(a).split(":")[0] for a in want} == want, f"{[browser.web_address(a) for a in want]}")
+    site()
+    await v.post("settings", searxng=SITE)
+    await v.home()
+    c = await v.post("chat", mode="chat", model="auto")
+    r = await v.post("send", chat=c["id"], text="Compare the dams.", flow={"flow": "research"})
+    if "error" in r:
+        return "no model here: only the addresses"
+    for _ in range(300):
+        await asyncio.sleep(0.2)
+        if (await v.get(f"chat?id={c['id']}"))["state"] == "done":
+            break
+    said = " ".join(b.get("text", "") for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"])
+    check("Microsoft Edge" in said and "found no page" not in said, f"the browser is not named: {said[-300:]}")
+    return "the browser is named"
+
+
+test_no_browser.env = {"VOSA_BROWSER_CHANNEL": "none"}
+
+
 async def test_search_model(v):
     site()
     await v.post("settings", searxng=SITE, switches={"web": True, "browser": False, "memory": False})

@@ -4,7 +4,7 @@ description: Reviewing code changes, one's own or somebody else's, for real mist
 mode: code
 ---
 
-1. Get the changes: `git status --short`, then `git diff` (and `git diff --staged`). Without git, read the files that were changed.
+1. Get the changes: `git status --short`, then `git diff HEAD`. New files (`??`) are not in it: read each of them. When there is nothing, the work is committed already: use `git show` or `git diff main...HEAD`. When the output is cut, go file by file with `git diff HEAD -- <file>`. Without git, read the files that were changed.
 2. For every changed function read all of it, and find who calls it with search_files. Most mistakes sit there, not in the changed line.
 3. Look for these, in this order:
    - It does something else than the request, or only a part of it.

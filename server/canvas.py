@@ -5,6 +5,7 @@ from pathlib import Path
 from aiohttp import web
 
 import me
+import readers
 from tools import S, fn
 
 PAGE = {".html", ".htm", ".svg", ".md"}
@@ -34,7 +35,7 @@ def install(app):
         p = app.visible(req.query["path"])
         if p.suffix.lower() not in PAGE - {".md"}:
             raise ValueError("Only pages and drawings have a preview.")
-        r = web.Response(text=p.read_text("utf8", "replace"), content_type="image/svg+xml" if p.suffix.lower() == ".svg" else "text/html")
+        r = web.Response(text=readers.as_text(p), content_type="image/svg+xml" if p.suffix.lower() == ".svg" else "text/html")
         r.headers["Content-Security-Policy"] = ("sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
                                                 "media-src data: blob:; font-src data:; form-action 'none'")
         r.headers["X-Content-Type-Options"] = "nosniff"
@@ -49,8 +50,8 @@ def install(app):
 
     async def forget(chat, turn, msgs):
         c = app.db.chat(chat["id"])
-        if c["extra"].get("hand"):
-            app.db.set_chat(chat["id"], extra={k: v for k, v in c["extra"].items() if k != "hand"})
+        if c["extra"].get("hand"):  # what was changed while this answer ran, it was not told: that waits for the next message
+            app.db.set_chat(chat["id"], extra={**{k: v for k, v in c["extra"].items() if k != "hand"}, **({"hand": sorted(turn.by_hand)} if turn.by_hand else {})})
     agent.after_answer.append(forget)
 
     def by_hand(path):
@@ -58,6 +59,8 @@ def install(app):
             if str(path).lower().startswith(c["folder"].lower() + "\\"):
                 x = json.loads(c["extra"] or "{}")
                 n = str(path)[len(c["folder"]) + 1:]
+                if turn := agent.turns.get(c["id"]):
+                    turn.by_hand.add(n)
                 if n not in x.get("hand", []):
                     app.db.set_chat(c["id"], extra={**x, "hand": [*x.get("hand", []), n]})
     app.by_hand = by_hand

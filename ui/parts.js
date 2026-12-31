@@ -22,7 +22,7 @@ export function calc(src, vars) {
   };
   return ex();
 }
-const num = (v, d) => Number.isFinite(v) ? v.toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d ?? 2 }) : '-';
+const num = (v, d) => Number.isFinite(v) ? v && d == null && Math.abs(v) < .1 ? v.toLocaleString('en-GB', { maximumSignificantDigits: 3 }) : v.toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d ?? 2 }) : '-';
 const unit = u => !u ? '' : /^[%\u00b0]/.test(u) ? u : ' ' + u;
 
 const box = (b, title, right, body, foot) => h('div.iu', { 'data-b': b.id, 'data-part': b.kind }, (title || right) && h('div.iu-head', {}, h('b', {}, title), right), h('div.iu-body', {}, body), (foot || b.note) && h('div.iu-foot', {}, foot, h('span.spacer'), b.note && h('span', { style: 'padding-right:6px' }, b.note)));

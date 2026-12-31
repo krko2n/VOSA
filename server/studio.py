@@ -17,6 +17,7 @@ import catalog
 import comfy
 from agent import as_jpeg, slug
 from graphs import GENERATORS
+from models import LoadError
 from night import Awake
 from paths import OUTPUT
 
@@ -55,7 +56,7 @@ class Films:
                 for s in f["shots"]:
                     if s["state"] in ("waits", "writing", "making"):
                         s.update(state="done" if s.get("clip") else "", note="")
-                self.keep(f)
+                self.keep(f, tell=False)  # no window is there yet
 
     # ---------- storage ----------
     def all(self):
@@ -106,8 +107,10 @@ class Films:
                 f[k] = d[k]
         if "small" in d and os.environ.get("VOSA_TEST"):
             f["small"] = bool(d["small"])
-        if f["shape"] not in SIZE or f["gen"] not in self.gens():
-            raise ValueError("This shape or this video model does not exist.")
+        if f["shape"] not in SIZE:
+            raise ValueError("This shape does not exist.")
+        if f["gen"] not in (gens := self.gens()):  # none installed yet, or that one was deleted: what was written is kept all the same
+            f["gen"] = next(iter(gens), None)
         if "shots" in d:
             old = {s["id"]: s for s in f["shots"]}
             f["shots"] = []
@@ -137,6 +140,8 @@ class Films:
         if self.busy and not self.busy[1].done():
             raise ValueError("The studio is still working on a film.")
         f = self.film(fid)
+        if f["gen"] not in self.gens():
+            raise ValueError("There is no video model on this SSD, so no shot can be made. SETUP.md says how to add ComfyUI and one.")
         todo = [s["id"] for s in f["shots"] if s["id"] in ids and (s["what"].strip() or s["prompt"].strip())]
         if not todo:
             raise ValueError("Write first what happens in the shot.")
@@ -163,30 +168,37 @@ class Films:
             async with self.app.agent.gpu:
                 main = m.slots["main"]
                 back = (main.model, main.ctx) if main.model else None
-                for sid in todo:  # all words first, so that the big models change places only once
-                    f, s = self.set(fid, sid, state="writing")
-                    if s and not s["prompt"]:
-                        self.set(fid, sid, prompt=await self.write(f, s))
-                    self.set(fid, sid, state="waits")
-                if not FAKE:
-                    await m.unload("second")
-                    await m.unload("main")
-                    await m.settled()
-                    hw = self.app.hw
-                    await self.app.studio.comfy.start(*(["--reserve-vram", str(round(hw["vram_real_mb"] / 1024 - hw["vram_mb"] / 1024 + 0.6, 1))] if hw["limited"] else []))
-                for sid in todo:
-                    f, s = self.set(fid, sid, state="making", note="")
-                    if not s:
-                        continue
-                    t0 = time.time()
-                    try:
-                        clip = await self.make(f, s)
-                        self.set(fid, sid, state="done", clip=str(clip), note=f"{time.time() - t0:.0f} s", film_old=True)
-                        self.app.db.x("insert into library values(?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], "", "video", str(clip), s["what"], json.dumps({"generator": f["gen"], "film": f["name"]}), time.time())
-                    except (RuntimeError, OSError, ValueError) as e:
-                        self.set(fid, sid, state="failed", note=str(e)[:300])
-                        if not FAKE and not self.app.studio.comfy.proc:
-                            raise
+                try:
+                    for sid in todo:  # all words first, so that the big models change places only once
+                        f, s = self.set(fid, sid, state="writing")
+                        if s and not s["prompt"]:
+                            self.set(fid, sid, prompt=await self.write(f, s))
+                        self.set(fid, sid, state="waits")
+                    if not FAKE:
+                        await m.unload("second")
+                        await m.unload("main")
+                        await m.settled()
+                        hw = self.app.hw
+                        extra = ["--reserve-vram", str(round(hw["vram_real_mb"] / 1024 - hw["vram_mb"] / 1024 + 0.6, 1))] if hw["limited"] else []
+                    for sid in todo:
+                        f, s = self.set(fid, sid, state="making", note="")
+                        if not s:
+                            continue
+                        t0 = time.time()
+                        try:
+                            if not FAKE:
+                                await self.app.studio.comfy.start(*extra)  # for each shot: when it broke down at one, the others are still made
+                            clip = await self.make(f, s)
+                            self.set(fid, sid, state="done", clip=str(clip), note=f"{time.time() - t0:.0f} s", film_old=True)
+                            self.app.db.x("insert into library values(?,?,?,?,?,?,?)", uuid.uuid4().hex[:12], "", "video", str(clip), s["what"], json.dumps({"generator": f["gen"], "film": f["name"]}), time.time())
+                        except (RuntimeError, OSError, ValueError) as e:
+                            self.set(fid, sid, state="failed", note=brief(e))
+                            if not FAKE and not self.app.studio.comfy.proc:
+                                raise
+                finally:  # before a chat that waits gets the model: it needs the memory of the generator
+                    if not FAKE:
+                        await self.app.studio.comfy.stop()
+                        m.freed = time.time()
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -194,7 +206,7 @@ class Films:
             for sid in todo:
                 f, s = self.set(fid, sid)
                 if s and s["state"] in ("waits", "writing", "making"):
-                    self.set(fid, sid, state="failed", note=str(e)[:300])
+                    self.set(fid, sid, state="failed", note=brief(e))
         finally:
             awake.close()
             f = self.film(fid)
@@ -203,11 +215,18 @@ class Films:
                     s.update(state="done" if s["clip"] else "", note="stopped")
             self.keep(f)
             self.app.emit("library", {})
-            if not FAKE:
-                await self.app.studio.comfy.stop()
-                m.freed = time.time()
-                if back:
-                    self.after = asyncio.create_task(m.ensure(*back))  # the chat model comes back by itself
+            if back and not FAKE:
+                self.after = asyncio.create_task(self.again(*back))
+
+    async def again(self, mid, ctx):
+        """The chat model comes back by itself, unless a chat that waited has loaded its own meanwhile: that one would lose its model in the middle of the answer."""
+        m = self.app.models
+        async with self.app.agent.gpu:
+            if not m.slots["main"].model and mid in m.models:
+                try:
+                    await m.ensure(mid, ctx)
+                except (RuntimeError, LoadError, OSError) as e:  # the next message loads it and says what is wrong
+                    print("studio:", e, flush=True)
 
     async def write(self, f, s):
         """The prompt for one shot. The camera words stand in it exactly, whatever the chat model does."""
@@ -309,6 +328,12 @@ class Films:
         return web.json_response({"ok": True})
 
 
+def brief(e):
+    """An error for the line of a shot. The last lines of a log hold the reason, not the first."""
+    t = str(e) or type(e).__name__
+    return t if len(t) <= 300 else t.split("\n", 1)[0][:100] + " ... " + t[-190:].split("\n", 1)[-1].strip()
+
+
 # ---------- clips ----------
 def last_picture(clip, to):
     import av
@@ -332,6 +357,19 @@ def sound(clip, rate, seconds):
             parts += [y.to_ndarray() for y in r.resample(None)]
     a = np.concatenate(parts, axis=1)[:, :want] if parts else np.zeros((2, 0), np.float32)
     return np.pad(a, ((0, 0), (0, want - a.shape[1]))).astype(np.float32)
+
+
+def fit(fr, w, h):
+    """One picture in the size of the film. A clip from before the shape was changed gets black edges; stretched, its people would be too thin."""
+    import numpy as np
+    k = min(w / fr.width, h / fr.height)
+    a, b = min(w, round(fr.width * k)), min(h, round(fr.height * k))
+    if w - a < 4 and h - b < 4:
+        return fr.to_ndarray(format="rgb24", width=w, height=h)
+    out = np.zeros((h, w, 3), np.uint8)
+    x, y = (w - a) // 2, (h - b) // 2
+    out[y:y + b, x:x + a] = fr.to_ndarray(format="rgb24", width=a, height=b)
+    return out
 
 
 def join(clips, to, soft):
@@ -383,7 +421,7 @@ def join(clips, to, soft):
         keep, last = n if i < len(clips) - 1 else 0, []
         with av.open(x) as c:
             for k, fr in enumerate(c.decode(video=0)):
-                img = fr.to_ndarray(format="rgb24", width=w, height=h)
+                img = fit(fr, w, h)
                 if k < len(held):
                     p = (k + 1) / (len(held) + 1)
                     img = (held[k] * (1 - p) + img * p).astype(np.uint8)
