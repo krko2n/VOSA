@@ -1016,7 +1016,7 @@ class Agent:
         if after is None:
             return False
         for p in set(before) | set(after):
-            if before.get(p) == after.get(p):
+            if (before.get(p) or ())[:2] == (after.get(p) or ())[:2]:  # time and size
                 continue
             if p not in before:
                 turn.work.made.add(p)

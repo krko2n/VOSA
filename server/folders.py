@@ -27,13 +27,13 @@ def _together(f, rows, each):
 def _sign(p):
     try:
         st = os.stat(p)
-        return st.st_mtime_ns, st.st_size
+        return st.st_mtime_ns, st.st_size, st.st_ino
     except OSError:
         return None
 
 
 def signs(paths):
-    """When each file was changed last and its size; None for one that is gone."""
+    """When each file was changed last, its size and its number on the disk (another file with this name and the same time, as unpacking puts it there, has another number); None for one that is gone."""
     return _together(_sign, paths, 100)
 
 
