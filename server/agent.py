@@ -359,7 +359,11 @@ class Agent:
             self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
             await self.gpu.acquire()
             turn.holds = True
+            was = chat["folder"]
             chat.update(self.db.chat(chat_id) or {})  # it may have waited long behind another chat: what was chosen under the message box meanwhile counts
+            if chat["folder"] != was:  # the note at the message still names the old one
+                m = next(m for m in reversed(self.db.messages(chat_id)) if m["role"] == "user")
+                self.db.x("update messages set meta=? where id=?", json.dumps({**m["meta"], "note": self.note(chat, m["seq"] == 1)}), m["id"])
             self.pulse.main = chat_id
             turn.began = time.time()
             turn.night = night.begin(self, chat, turn)
@@ -418,12 +422,14 @@ class Agent:
             else:
                 return self.ends.pop(chat_id, None)
 
-    def note(self, chat):
+    def note(self, chat, first=None):
         """What is true at this moment. It is kept with the message, so that the instructions before it never change."""
         s = f"Today: {time.strftime('%A %d %B %Y')}. Working folder: {chat['folder'] or 'none yet, it is created with the first file'}."
         for f in self.notes:
             s += f(chat) or ""
-        if chat["mode"] == "code" and chat["folder"] and not self.db.one("select 1 from messages where chat=? limit 1", chat["id"]):
+        if first is None:
+            first = not self.db.one("select 1 from messages where chat=? limit 1", chat["id"])
+        if chat["mode"] == "code" and chat["folder"] and first:
             s += craft.project(chat["folder"], SKIP_DIRS)
         return s
 
