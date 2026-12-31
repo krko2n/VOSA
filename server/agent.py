@@ -70,6 +70,8 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.late, self.night, self.began = 0, None, None, time.time()
+        self.by_hand = set()  # files the user saves himself while it runs
+        self.offered = set()  # the names of the tools the model was given
         self.long = {}  # block id -> how long its text is, as the window counts
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
@@ -225,6 +227,8 @@ class Agent:
         verdict, why = guard.decide_for(mode, self.db.get(f"perm.{chat['mode']}.{guard.row(d)}"), d)
         if verdict == "check":
             verdict, why = await self.safety_check(chat, action, d)
+            if self.mode_for(chat) != mode:  # the check may load a model first; what was chosen meanwhile counts
+                return await self.permit(turn, action, title, body, mono, once)
         c_drive = d["protected"] == "c-drive"
         if verdict == "allow":
             return True, "", False
@@ -259,13 +263,16 @@ class Agent:
         if chat["folder"]:
             return chat["folder"]
         await self.name_chat(chat)
+        if there := (self.db.chat(chat["id"]) or chat)["folder"]:  # picked while the model thought of the name
+            chat["folder"] = there
+            return there
         base = slug(chat["title"]) or "chat"
         p, n = OUTPUT / base, 2
         while p.exists():
             p, n = OUTPUT / f"{base}-{n}", n + 1
-        await self.sandbox.call("mkdir", path=str(p))
         chat["folder"] = str(p)
-        self.db.set_chat(chat["id"], folder=str(p))
+        self.db.set_chat(chat["id"], folder=str(p))  # before the wait, so that a command typed in the terminal at this moment does not make a second one
+        await self.sandbox.call("mkdir", path=str(p))
         self.emit("chat", self.db.chat(chat["id"]))
         return chat["folder"]
 
@@ -363,7 +370,11 @@ class Agent:
             self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
             await self.gpu.acquire()
             turn.holds = True
+            was = chat["folder"]
             chat.update(self.db.chat(chat_id) or {})  # it may have waited long behind another chat: what was chosen under the message box meanwhile counts
+            if chat["folder"] != was:  # the note at the message still names the old one
+                m = next(m for m in reversed(self.db.messages(chat_id)) if m["role"] == "user")
+                self.db.x("update messages set meta=? where id=?", json.dumps({**m["meta"], "note": self.note(chat, m["seq"] == 1)}), m["id"])
             self.pulse.main = chat_id
             turn.began = time.time()
             turn.night = night.begin(self, chat, turn)
@@ -399,6 +410,8 @@ class Agent:
                 self.ends[chat_id] = asyncio.create_task(self._end_later(chat_id, turn, state))
 
     def _end(self, chat_id, turn, state):
+        if turn.steers and (turn.stopped or state == "failed"):  # nobody has read them yet: with the next message the model does
+            self._take(turn, list(turn.llm) or [{"role": "assistant"}])
         turn.save(last=True)
         self.db.set_chat(chat_id, state=state)
         self.turns.pop(chat_id, None)
@@ -423,12 +436,14 @@ class Agent:
             else:
                 return self.ends.pop(chat_id, None)
 
-    def note(self, chat):
+    def note(self, chat, first=None):
         """What is true at this moment. It is kept with the message, so that the instructions before it never change."""
         s = f"Today: {time.strftime('%A %d %B %Y')}. Working folder: {chat['folder'] or 'none yet, it is created with the first file'}."
         for f in self.notes:
             s += f(chat) or ""
-        if chat["mode"] == "code" and chat["folder"] and not self.db.one("select 1 from messages where chat=? limit 1", chat["id"]):
+        if first is None:
+            first = not self.db.one("select 1 from messages where chat=? limit 1", chat["id"])
+        if chat["mode"] == "code" and chat["folder"] and first:
             s += craft.project(chat["folder"], SKIP_DIRS)
         return s
 
@@ -515,12 +530,15 @@ class Agent:
             pick, why = router.pick(self, chat, last)
             pick, why = self.learn.pick(chat, last, pick, why)
             self.db.record("route", chat=chat["id"], message=turn.mid, model=pick, why=why)
+        elif pick not in self.models.models:
+            raise RuntimeError(f"The model of this chat ({pick}) is not on this SSD any more. Pick another one under the message box, then press Answer again.")
         brief = bool(why) and pick in catalog.SLOW and chat["mode"] == "chat"  # one text or one puzzle, no tools: 2,000 tokens of instructions would take it four minutes
         ctx = min(self.chat_ctx(chat, pick), 16384) if brief and not chat["ctx"] else self.chat_ctx(chat, pick)
         turn.meta = {**turn.meta, "model": pick, "name": self.models.models[pick]["name"], "auto": bool(why), "why": why}
         self.emit("turn", {"chat": chat["id"], "message": turn.mid, "state": "model", "meta": turn.meta})
         msgs = [{"role": "system", "content": self.system(chat, pick, brief)}] + await asyncio.to_thread(self.history, chat, bool(self.models.models[pick]["vision"]), None, ctx)  # reading attached files takes time
         schemas = [] if brief else toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
+        turn.offered = {s["function"]["name"] for s in schemas}
         turn.load = (pick, ctx)
         if chat["id"] not in self.scripts:
             fresh = self.models.slots["main"].model != pick or self.models.slots["main"].ctx != ctx
@@ -534,7 +552,7 @@ class Agent:
             used -= lighter(msgs, earlier)  # the next message goes without them in any case
         for f in self.after_answer:
             await f(chat, turn, msgs)
-        if self.mode_for(chat) == "plan" and craft.plans(last["text"], turn.blocks):
+        if self.mode_for(chat) == "plan" and not turn.night and craft.plans(last["text"], turn.blocks):
             await self.approve_plan(chat, turn)
         self.pulse.phase(chat["id"], "finish")
         self.pulse.main = None  # the title is not part of the answer
@@ -868,8 +886,17 @@ class Agent:
                 await self.models.recall(load[0], msgs[0]["content"], schemas)
 
     # ---------- tools ----------
+    def switched_off(self, chat, turn, name):
+        """The user switched it off while this answer runs, for example desktop control. The list of tools stays as the model has read it, because a new one means reading everything again."""
+        if name in self.extra_tools:
+            return name in turn.offered and not self.extra_tools[name][1](chat)
+        return name in turn.offered and name not in {t["function"]["name"] for t in toolset.for_chat(chat["mode"], self.switches())}
+
     async def tool(self, chat, turn, name, a, sub=None):
         label = {"sub": sub["role"]} if sub else {}
+        if self.switched_off(chat, turn, name):
+            turn.add(type="step", icon="shield", text=f"Left out `{name}`: it was switched off or locked", status="blocked", **label)
+            return f"{me.name} has switched this off or locked it while you were working. {name} is no longer there. Go on without it, or say what is missing."
         if name.startswith(("browser_", "desktop_")):  # another chat must not change the page or the window in between
             turn.tied = True
         if name in self.extra_tools:
@@ -1312,14 +1339,16 @@ class Agent:
         a = await self.question(turn, "yellow", "Go ahead with this plan?", "Nothing has been changed yet.",
                                 options=[{"id": "go", "label": "Approve and start", "main": True}, {"id": "no", "label": "Keep planning"}], lend=True)
         if a == "go":
-            chat["perm"] = "accept"
-            self.db.set_chat(chat["id"], perm="accept")
+            if self.mode_for(chat) == "plan":  # else the user chose another mode while the plan waited, and that one counts
+                chat["perm"] = "accept"
+                self.db.set_chat(chat["id"], perm="accept")
             self.emit("chat", self.db.chat(chat["id"]))
             m = {"role": "user", "content": "I approve the plan. Plan mode is off now. Carry it out."}
             turn.llm.append(m)
             schemas = toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
-            msgs = [{"role": "system", "content": self.system(chat, self.models.slots["main"].model)}] + self.history(chat, without=turn.mid, ctx=self.models.slots["main"].ctx or 0) + turn.llm  # turn.llm ends with the approval
-            await self.loop(chat, turn, msgs, schemas, self.models.slots["main"].ctx)
+            turn.offered = {s["function"]["name"] for s in schemas}
+            msgs = [{"role": "system", "content": self.system(chat, turn.load[0])}] + self.history(chat, without=turn.mid, ctx=turn.load[1]) + turn.llm  # turn.llm ends with the approval
+            await self.loop(chat, turn, msgs, schemas, turn.load[1])
 
     async def context_full(self, chat, turn, used, ctx, mid):
         most = self.models.limits(mid)["max"]
@@ -1333,7 +1362,7 @@ class Agent:
                                 f"Compact the older messages, or give the chat more room (this model can go up to {most // 1024}K on this PC).",
                                 options=opts, slot="dock", lend=True)
         if a == "enlarge":
-            self.db.set_chat(chat["id"], ctx=bigger)
+            self.db.set_chat(chat["id"], ctx=max(bigger, (self.db.chat(chat["id"]) or chat)["ctx"] or 0))  # a bigger size may have been set by hand while the question waited
         elif a == "compact":
             await self.compact(chat["id"])
         self.emit("chat", self.db.chat(chat["id"]))
@@ -1366,6 +1395,8 @@ class Agent:
                                     "do not work through it. At most 200 words.\n\n" + body}],
                                    temperature=0, max_tokens=700, chat_template_kwargs={"enable_thinking": False})
         text = r["text"].strip() + f"\n\nWhat {me.name} wrote:\n" + "\n".join(said)
+        if not self.db.one("select 1 from messages where id=?", old[-1]["id"]):  # with this summary the model would not see the messages that follow
+            raise ValueError("The chat went back to an earlier message meanwhile, so it was not compacted.")
         used = r["timings"].get("predicted_n", 300) + sum(map(len, said)) // 3 + 600
         self.db.set_chat(chat_id, extra={**(self.db.chat(chat_id) or chat)["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
