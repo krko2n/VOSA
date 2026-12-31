@@ -300,7 +300,7 @@ class Voice:
         # A short clip needs only a short window: 3 to 4 times faster on the processor. Below WINDOW it repeats itself: 14 of 38 short orders, with it 1 of 38 (29 Dec 2026)
         for k, v in {"audio_ctx": str(1500 if full else min(1500, max(WINDOW, int(secs * 50) + 256))), "temperature": "0", "response_format": "json", "language": language, "prompt": me.fill(hint)}.items():
             f.add_field(k, v)
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s, s.post(f"http://127.0.0.1:{PORT}/inference", data=f) as r:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300 + secs * 6)) as s, s.post(f"http://127.0.0.1:{PORT}/inference", data=f) as r:
             d = await r.json(content_type=None)
         if "text" not in d:
             raise RuntimeError(f"Hearing failed: {str(d)[:200]}")

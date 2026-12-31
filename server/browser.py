@@ -29,7 +29,11 @@ TOOLS = [
 
 def web_address(url):
     """What is typed without http: a program on this PC or in the house has no certificate."""
-    return ("http://" if re.match(r"(localhost|127\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|\[::1\])([:/]|$)", url, re.I) else "https://") + url
+    return ("http://" if re.match(r"(localhost|127\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\]|[\w-]+\.(local|lan|home)|[\w-]+(?=:\d))([:/]|$)", url, re.I) else "https://") + url
+
+
+class NoBrowser(ValueError):
+    """Edge is missing or does not start: no page can be opened at all."""
 
 
 class Browser:
@@ -76,7 +80,11 @@ class Browser:
             except asyncio.TimeoutError:
                 raise ValueError("Browser: the page did not answer for a minute. Open it again or try another one.") from None
         if not r["ok"]:
-            raise ValueError("The built-in browser needs Microsoft Edge, and Edge is not installed on this PC." if "'msedge' is not found" in r["error"] else "Browser: " + r["error"])
+            if "'msedge' is not found" in r["error"]:
+                raise NoBrowser("The built-in browser needs Microsoft Edge, and Edge is not installed on this PC.")
+            if "launch" in r["error"]:
+                raise NoBrowser(f"The built-in browser, Microsoft Edge, does not start on this PC. {r['error'].splitlines()[0]}")
+            raise ValueError("Browser: " + r["error"])
         if "items" in r:
             self.now = r
             self.app.emit("browser", {"url": r["url"], "title": r["title"]})

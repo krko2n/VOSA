@@ -407,9 +407,14 @@ class Chess:
         gid = int(d["id"])
         g = self.row(gid)
         if do == "delete":
+            if self.live.get(gid, {}).get("review") and self.live[gid]["phase"] != "error":
+                raise ValueError("The review of this game is still running. Delete it when it is done.")
             if t := self.tasks.get(gid):
                 t.cancel()
+                await asyncio.wait({t}, timeout=5)
             self.db.x("delete from chess where id=?", gid)
+            self.live.pop(gid, None)  # the next game may get the same number
+            self.cache.pop(gid, None)
             return web.json_response({})
         if do == "review":
             if self.live.get(gid, {}).get("phase", "error") != "error":  # after an error you may try again

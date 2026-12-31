@@ -1,5 +1,6 @@
 """Canvas, skills and plugins, prompts and personas, compare, understanding attachments, getting a new model, the status pane."""
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -600,6 +601,35 @@ async def test_attach_odd(v):
     check("A video of 12 s" in a and "9.0 s" in a, f"the length and the frames: {a}")
     check("damaged" in b and not any(x["type"] == "error" for x in m["blocks"]), f"the damaged file: {b}")
     return a[:60]
+
+
+async def test_attach_kinds(v):
+    """Slides are read, a file that is no text is told with its place, and a drawing on a see-through ground is not black on black."""
+    import io
+    import zipfile
+
+    from PIL import Image
+
+    import agent
+    T.mkdir(parents=True, exist_ok=True)
+    a = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    with zipfile.ZipFile(T / "talk.pptx", "w") as z:
+        for n, t in ((1, "First"), (10, "Last"), (2, "Second")):
+            z.writestr(f"ppt/slides/slide{n}.xml", f"<s {a}><a:p><a:r><a:t>{t}</a:t></a:r><a:r><a:t> page</a:t></a:r></a:p></s>")
+    with zipfile.ZipFile(T / "stuff.zip", "w") as z:
+        z.writestr("inside.txt", "hello")
+    Image.new("RGBA", (20, 20), (0, 0, 0, 0)).save(T / "logo.png")
+    dot = Image.open(io.BytesIO(base64.b64decode(agent.as_jpeg(T / "logo.png").split(",")[1]))).getpixel((5, 5))
+    check(min(dot) > 250, f"the see-through ground became {dot}")
+    sent = agent.Agent.user_content(None, {"text": "Hi", "meta": {}, "blocks": [{"type": "file", "kind": "file", "name": n, "path": str(T / n)} for n in ("talk.pptx", "stuff.zip")]})
+    check(sent.index("First page") < sent.index("Second page") < sent.index("Last page"), f"the slides in their order: {sent}")
+    check(str(T / "stuff.zip") in sent, f"the place of the archive: {sent}")
+    await v.home()
+    await attach(v, "talk.pptx", "stuff.zip")
+    await v.say("What is in these files?")
+    m = await v.done(120)
+    check(not any(x["type"] == "error" for x in m["blocks"]), f"an error: {m['blocks']}")
+    return "slides, archive, see-through picture"
 
 
 async def test_understand(v):

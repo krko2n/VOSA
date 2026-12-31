@@ -55,7 +55,7 @@ on('call', guardErr(async ev => {
     paint();
   } catch (e) { C.on = false; fire('view', 'home'); if (C.worker) post('call', { do: 'end' }).catch(() => {}); throw e; }
 }));
-const end = guardErr(async () => { C.state = 'Ending the call'; paint(); hush(); await C.ear?.stop(); const r = await post('call', { do: 'end' }); C.on = false; S.callEnd = r; await openChat(r.chat); });
+const end = guardErr(async () => { C.state = 'Ending the call'; paint(); hush(); await C.ear?.stop().catch(e => toast(e.message, true)); let r; try { r = await post('call', { do: 'end' }); } catch (e) { C.on = false; fire('view', 'home'); throw e; } C.on = false; S.callEnd = r; await openChat(r.chat); });
 export function onCall(d) {
   if (d.state === 'heard') C.lines.push(['You', d.text]);
   if (d.state === 'say') { C.state = 'Speaking'; const l = C.lines.at(-1); if (l && l[0] === 'AI' && d.n > 1) l[1] += ' ' + d.text; else C.lines.push(['AI', d.text]); fetch('/api/call_audio?name=' + d.audio).then(r => r.blob()).then(b => play(URL.createObjectURL(b))); }
