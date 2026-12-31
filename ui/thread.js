@@ -140,7 +140,7 @@ const deliver = async (text, files = [], flow = null, now = false, night) => {
   if (!chat) {
     const d = S.draft, v = S.view, c = chat = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
     if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
-    if (S.view === v) { S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {}; }  // else the user went on to another page or chat, which stays
+    if (S.view === v) { S.chat = c; S.view = 'chat'; S.msgs = []; S.live = null; S.draft = {}; }  // else the user went on to another page or chat, which stays
   }
   const id = chat.id, r = await post('send', { chat: id, text, files, flow, now, night }), here = () => S.view === 'chat' && S.chat?.id === id;
   if (!here()) return;  // the user went on to another chat; the answer is written all the same
