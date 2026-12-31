@@ -1,7 +1,8 @@
 """The pages around the chat, used in a hurry: double clicks, empty fields, notes, projects and settings with odd values."""
+import json
 import sqlite3
 
-from harness import DATA, check
+from harness import DATA, ROOT, SLOT, check, wipe
 
 
 async def test_dialogs(v):
@@ -103,3 +104,60 @@ async def test_notes_and_names(v):
     await v.until("n => document.getElementById('user-name')?.value === n", was, 10)
     await v.home()
     return "nothing empty is kept, notes stay findable, a long name breaks nothing, an empty one means the account's"
+
+
+NEW = ROOT / "temp" / f"fresh-models{SLOT or ''}"
+
+
+async def test_model_files(v):
+    """A PC without a Models folder, a download that was cut off when VOSA was closed, and a file that is no model."""
+    p = v.page
+    r = await v.get("hub?repo=a/b")
+    check("cannot be reached" in str(r) and "WinError" not in str(r), f"without internet it says so: {r}")
+    await v.stop()
+    part = NEW / ".half.part"
+    part.mkdir(parents=True)
+    (part / "half.gguf").write_bytes(b"x" * 1000)
+    (part / "job.json").write_text(json.dumps({"repo": "a/b", "size": 4000, "parts": [{"path": "half.gguf", "size": 4000, "sha256": "0" * 64}]}), "utf8")
+    known = NEW / "gemma-4-E4B-it-qat-q4_0" / "gemma-4-E4B_q4_0-it.gguf"  # the folder and name VOSA looks for
+    known.parent.mkdir()
+    known.write_bytes(b"GGUF\3\0")
+    await v.start(fresh=False)
+    p = v.page
+    await v.home()
+    await p.click('[data-nav="models"]')
+    await p.wait_for_selector("#damaged")
+    check(known.name in await p.locator("#damaged").inner_text(), "the damaged file is named, and VOSA is open")
+    check(await p.locator('[data-again="half"]').count() == 1, "the unfinished download can go on")
+    await p.click('[data-drop="half"]')
+    await v.until("() => !document.querySelector('[data-again]')", None, 10)
+    check(not part.exists(), "or it is deleted, with its files")
+    await p.click("#get-model")
+    check(await p.locator("[data-start-model]").count() == 2, "somebody who knows no model gets two names")
+    await p.keyboard.press("Escape")
+    await v.home()
+    await p.click('[data-action="compare"]')
+    check("2 language models" in await p.locator(".toast").inner_text() and not await p.locator(".dlg").count(), "nothing to compare is said at once")
+    wipe(NEW)
+    return "no folder, no internet, half a download, a broken file: each says what to do"
+
+
+wipe(NEW)
+test_model_files.env = {"VOSA_MODELS": str(NEW), "VOSA_HUB": "http://127.0.0.1:1"}
+
+
+async def test_damaged_settings(v):
+    """One value cut off in the settings, and sizes of panes that make no sense."""
+    await v.stop()
+    d = sqlite3.connect(DATA / "vosa.db")
+    for k, x in (("perm.chat", '"pl'), ("user", '"cut'), ("updates", "{"), ("layout", '{"big": true, "side": "wide", "right": null, "tabs": {"chat": []}}')):
+        d.execute("insert or replace into settings values(?,?)", (k, x))
+    d.commit()
+    d.close()
+    await v.start(fresh=False)
+    check(await v.page.locator("#aside").count() == 1 and (await v.get("state"))["perm"]["chat"] == "auto", "the window opens with its usual values")
+    await v.home()
+    return "VOSA opens and takes the usual value for what is damaged"
+
+
+test_damaged_settings.fresh = True

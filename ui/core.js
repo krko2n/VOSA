@@ -29,16 +29,17 @@ export function icon(name, size = '') {
   return s;
 }
 let open = 0;
+const gone = () => { throw new Error('VOSA\u2019s server does not answer. If this stays, close the window and open VOSA again.'); };  // instead of "Failed to fetch"
 /** When every answer that a new page waits for has arrived (or after 0.6 s). */
 export const settled = async () => { const t = Date.now(); do await new Promise(r => setTimeout(r, 16)); while (open && Date.now() - t < 600); await new Promise(r => setTimeout(r)); };
 export async function get(path, q) {
-  open++; let r; try { r = await fetch('/api/' + path + (q ? '?' + new URLSearchParams(q) : '')); } finally { open--; }
+  open++; let r; try { r = await fetch('/api/' + path + (q ? '?' + new URLSearchParams(q) : '')).catch(gone); } finally { open--; }
   const d = await r.json().catch(() => ({ error: 'VOSA did not answer.' }));
   if (!r.ok) throw new Error(d.error || r.status);
   return d;
 }
 export async function post(path, body) {
-  const r = await fetch('/api/' + path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) });
+  const r = await fetch('/api/' + path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}) }).catch(gone);
   const d = await r.json().catch(() => ({ error: 'VOSA did not answer.' }));
   if (!r.ok) throw new Error(d.error || r.status);
   return d;
