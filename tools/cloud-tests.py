@@ -17,7 +17,7 @@ PARTS = {
             "grow question-waits design",
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first held-file-goes same-words-again night-stuck make-room",
     "handling": "by-keyboard closed-in-the-middle damaged-settings dialogs files-stay folder-back guard-words left-running library markdown model-files notes-and-names odd-files projects-by-hand quick-hands stopped vault-mishaps",
-    "engine": "questions subagents search-model progress steer recovery stuck",
+    "engine": "questions subagents search-model",
 }
 
 
