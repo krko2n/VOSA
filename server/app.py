@@ -457,7 +457,7 @@ class App:
                 raise ValueError("Unknown permission mode.")
             self.db.set(k, v)
         me.load(self.db)
-        self.emit("settings", d)
+        self.emit("settings", {**d, "switches": self.agent.switches()} if "switches" in d else d)
         return _json({})
 
     async def post_memory(self, req):
