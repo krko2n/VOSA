@@ -65,6 +65,7 @@ class App:
         self.hw = hwmod.detect()
         self.models = Manager(self.hw, self.emit)
         self.sandbox = Sandbox()
+        self.comparing = asyncio.Lock()
         self.agent = Agent(self.db, self.models, self.sandbox, self.emit)
         self.web = web.Application(middlewares=[self.gate], client_max_size=2**31)
         self.routes()
@@ -246,7 +247,8 @@ class App:
                       "used": used // 4, "cap": mem.cap_chars(self.agent) // 4})
 
     async def get_changes(self, req):
-        return _json(await asyncio.to_thread(self.changed, req.query["chat"]))  # long files take a moment to compare, and the window asks after every change
+        async with self.comparing:  # one after the other: an older answer that comes last would show a review that is no longer true
+            return _json(await asyncio.to_thread(self.changed, req.query["chat"]))  # long files take a moment to compare, and the window asks after every change
 
     def changed(self, chat):
         out = []
