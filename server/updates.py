@@ -96,10 +96,10 @@ class Updates:
             for part in (self.engine, self.models, self.rules, *([self.fresh] if self.s["new"] else [])):
                 try:
                     found += await part(http)
-                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, OSError) as e:
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, OSError, TypeError, AttributeError) as e:  # also an answer of another shape than expected: the daily look must never end for good
                     wrong.append(f"{part.__name__}: {type(e).__name__}")
         if len([w for w in wrong if not w.startswith("rules:")]) < 2:  # the prompt is one small file: when only it could not be read, what the others found still counts
-            self.put(found=found, last=time.time())
+            self.put(found=[f for f in found if not self.stale(f)], last=time.time())  # an install may have finished while the lists were fetched
         return wrong
 
     @staticmethod
@@ -161,31 +161,27 @@ class Updates:
             d = await r.json(content_type=None)
         if not isinstance(d, dict) or not isinstance(d.get("content"), str):
             raise ValueError("GitHub did not answer with the file")
-        text = base64.b64decode(d["content"]).decode("utf8").replace("\r\n", "\n")
+        text = base64.b64decode(d["content"]).decode("utf8").removeprefix("\ufeff").replace("\r\n", "\n")
         head, parts = prompt.check(text)
         if head["version"] <= prompt.version():
             return []
-        now = [line for s in prompt.LIMIT for line in prompt.sent(*prompt.load(), s)]
-        after = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s)]
-        new = [line for line in after if line not in now]
-        same = "The rules themselves stay as they are." if now == after else "Some rules are taken out; none is new."
+        was = prompt.load()
+        new = [line for s in prompt.LIMIT for line in prompt.sent(head, parts, s) if line not in prompt.sent(*was, s)]  # per section: a rule that moves to another place counts as new there
+        gone = any(line not in prompt.sent(head, parts, s) for s in prompt.LIMIT for line in prompt.sent(*was, s))
+        told = "New or changed: " + " ".join(new) if new else "Some rules are taken out; none is new." if gone else "The rules themselves stay as they are."  # every new rule in full: nothing may be installed that he could not read first
         return [{"id": "prompt", "kind": "prompt", "name": "Global prompt", "from": f"version {prompt.version()}", "to": f"version {head['version']}", "size": len(text.encode()), "files": [], "body": text,
-                 "text": "The rules every chat starts with. " + (self.told(new) if new else same) + " You can go back in Settings."}]
+                 "sum": hashlib.sha256(text.encode()).hexdigest()[:16], "text": f"The rules every chat starts with. {told} You can go back in Settings."}]
 
     @staticmethod
     def stale(f):
         """An offered global prompt that is not newer than the one in use any more."""
-        return f["kind"] == "prompt" and int(f["to"].split()[-1]) <= prompt.version()
+        n = re.search(r"\d+$", f.get("to") or "")
+        return f["kind"] == "prompt" and (not n or int(n[0]) <= prompt.version())
 
-    @staticmethod
-    def told(new, room=600):
-        """The new rules in whole sentences, as many as fit."""
-        fit = []
-        for line in new:
-            if sum(len(x) + 1 for x in fit) + len(line) > room and fit:
-                break
-            fit.append(line[:room])
-        return "New or changed: " + " ".join(fit) + (f" And {len(new) - len(fit)} more." if len(new) > len(fit) else "")
+    def seen(self, ids, plan):
+        """The ids without a global prompt that is another text than the one he planned: that one is not installed unseen, its card asks again."""
+        same = any(f["id"] == "prompt" and f.get("sum") == plan.get("rules") for f in self.s["found"])
+        return [i for i in ids if i != "prompt" or same]
 
     async def fresh(self, http):
         """At most one model that is new, much used, known to the engine that is installed, and fits this PC. From one careful maker of GGUF files."""
@@ -481,8 +477,7 @@ class Updates:
                 if time.time() - p["at"] > 3 * 3600:  # VOSA was closed at 3:00
                     self.put(plan={**p, "at": at_three(), "missed": True})
                 elif not self.app.agent.tasks and await asyncio.to_thread(self.free):
-                    seen = any(f["id"] == "prompt" and f["to"] == p.get("rules") for f in self.s["found"])
-                    ids = [i for i in p["ids"] if i != "prompt" or seen]  # a global prompt that came after he planned is not installed unseen: its card asks again
+                    ids = self.seen(p["ids"], p)
                     if any(f["id"] in ids for f in self.s["found"]):
                         self.start(ids)
                     else:
@@ -498,10 +493,14 @@ class Updates:
         if do == "look":
             wrong = await self.look()
             return web.json_response({**self.shown(), "wrong": wrong})
+        have = {f["id"] for f in self.s["found"]}
         if do == "now":
-            self.start(ids)
+            p = self.s["plan"]
+            self.start(self.seen(ids, p) if p and "prompt" in p["ids"] and "ids" in d and d["ids"] == p["ids"] else ids)  # "Update now" on the planned card starts the plan, with the same care
         elif do == "schedule":
-            self.put(plan={"ids": ids, "at": at_three(), "rules": next((f["to"] for f in self.s["found"] if f["id"] == "prompt" and "prompt" in ids), None)})  # the version of the global prompt whose rules he saw
+            ids = [i for i in ids if i in have]
+            if ids:
+                self.put(plan={"ids": ids, "at": at_three(), "rules": next((f.get("sum") for f in self.s["found"] if f["id"] == "prompt" and "prompt" in ids), None)})  # the version of the global prompt whose rules he saw
         elif do == "unplan":
             self.put(plan=None)
         elif do == "later":  # quiet for a week, or until there is something newer
