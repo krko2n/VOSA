@@ -35,4 +35,8 @@ def reject(before, after, hunk_id, context=3):
         out += b[pos:j1] if pos < j1 else []
         out += b[j1:j2] if tag == "equal" else a[i1:i2]
         pos = j2
-    return "".join(out + b[pos:])
+    out += b[pos:]
+    if [x.rstrip("\r\n") for x in out] == ka:  # the last part that was still different
+        return before
+    end = "\r\n" if a and a[0].endswith("\r\n") else "\n"  # a last line without a line end may stand in the middle now
+    return "".join(x + end if x and x.splitlines()[0] == x and i < len(out) - 1 else x for i, x in enumerate(out))
