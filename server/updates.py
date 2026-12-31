@@ -481,7 +481,12 @@ class Updates:
                 if time.time() - p["at"] > 3 * 3600:  # VOSA was closed at 3:00
                     self.put(plan={**p, "at": at_three(), "missed": True})
                 elif not self.app.agent.tasks and await asyncio.to_thread(self.free):
-                    self.start(p["ids"])
+                    seen = any(f["id"] == "prompt" and f["to"] == p.get("rules") for f in self.s["found"])
+                    ids = [i for i in p["ids"] if i != "prompt" or seen]  # a global prompt that came after he planned is not installed unseen: its card asks again
+                    if any(f["id"] in ids for f in self.s["found"]):
+                        self.start(ids)
+                    else:
+                        self.put(plan=None)
                 elif time.time() - p["at"] > 2.5 * 3600:
                     self.put(plan={**p, "at": at_three(), "missed": True})
                 else:
@@ -496,7 +501,7 @@ class Updates:
         if do == "now":
             self.start(ids)
         elif do == "schedule":
-            self.put(plan={"ids": ids, "at": at_three()})
+            self.put(plan={"ids": ids, "at": at_three(), "rules": next((f["to"] for f in self.s["found"] if f["id"] == "prompt" and "prompt" in ids), None)})  # the version of the global prompt whose rules he saw
         elif do == "unplan":
             self.put(plan=None)
         elif do == "later":  # quiet for a week, or until there is something newer
