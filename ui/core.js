@@ -47,7 +47,7 @@ export async function post(path, body) {
 const leave = (el, ms = 140) => { if (calm() || !el.isConnected) return el.remove(); el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: EASE, fill: 'forwards' }).onfinish = () => el.remove(); };
 export function toast(text, bad, act) {
   document.querySelector('.toast')?.remove(); if (S.test) (S.toasts ??= []).push(text);  // a failed self-test tells what was shown
-  const t = h('div.toast', { class: bad ? 'bad' : '', role: 'status' }, text, act && h('button.btn', { onclick: () => { t.remove(); act[1](); } }, act[0]));
+  const t = h('div.toast', { class: bad ? 'bad' : '', role: 'status' }, text, !!act && h('button.btn', { onclick: () => { t.remove(); act[1](); } }, act[0]));
   document.getElementById('float').append(t);
   setTimeout(() => leave(t), bad || act ? 8000 : 3000);
 }
