@@ -8,7 +8,6 @@ import json
 import os
 import secrets
 import struct
-import sys
 import threading
 import time
 
