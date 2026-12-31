@@ -51,7 +51,9 @@ class Mcp:
         while line := await self.proc.stdout.readline():
             try:
                 m = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(m, dict) or isinstance(m.get("id"), (list, dict)):
                 continue
             if "method" in m:  # the server asks VOSA something; its numbers have nothing to do with ours
                 if "id" in m:
@@ -96,11 +98,11 @@ class Skills:
 
     def plugins(self):
         out, off, on = [], self.off(), set(self.app.db.get("skills.on") or [])
-        found = {d.name: (d, src) for root, src in ((STARTER / "plugins", "VOSA"), (PLUGINS, "yours")) if root.is_dir() for d in sorted(root.iterdir()) if d.is_dir() and cf.manifest(d)}
+        found = {d.name: (d, src) for root, src in ((STARTER / "plugins", "VOSA"), (PLUGINS, "yours")) if root.is_dir() for d in sorted(root.iterdir()) if d.is_dir() and not half(d) and cf.manifest(d)}
         for i, (d, src) in found.items():
             try:
                 p, bad = cf.plugin(d), {}
-            except (OSError, ValueError, AttributeError, TypeError) as e:
+            except Exception as e:  # a file from outside can be wrong in any way; the other plugins go on
                 p, bad = {"id": i, "name": i, "about": f"plugin.json is broken: {e}", "folder": d, "servers": {}, "prompts": [], "skills": [], "agents": [], "left": [], "default": False}, {"broken": True}
             key = f"plugin:{i}"
             out.append({**p, "from": src, "on": not bad and key not in off and (p["default"] or key in on), "runs": f"servers:{i}" not in off, **bad})
@@ -114,6 +116,8 @@ class Skills:
             roots += [(Path(chat["folder"]) / d / "skills", "this project", None) for d in (".claude", ".vosa")]
         for root, src, plugin in roots:
             for s in cf.skills_in(root):
+                if root == SKILLS and half(Path(s["path"]).parent):
+                    continue
                 out[s["name"]] = {**s, "from": src, "plugin": plugin, "on": s["name"] not in off}
         return [s for s in out.values() if not chat or s["mode"] in ("", chat["mode"])]
 
@@ -171,19 +175,36 @@ class Skills:
         v = getattr(self.app, "vault", None)
         return (v.tokens().get("mcp") or {}).get(key, {}) if v and v.open else {}
 
+    def drop(self, k):
+        srv, names = self.servers.pop(k)
+        if srv.proc.returncode is None:
+            srv.proc.kill()
+        for n in names:
+            self.agent.extra_tools.pop(n, None)
+        return srv
+
+    async def halt(self, plugin):
+        """End the tool servers of one plugin, because its folder is about to change. They are switched off already, so none starts meanwhile."""
+        mine = lambda k: k.startswith(plugin + ".")
+        if any(mine(k) and v == "starts" for k, v in self.state.items()):
+            async with self.busy:  # it cannot be ended before it has started
+                pass
+        for srv in [self.drop(k) for k in list(self.servers) if mine(k)]:
+            try:
+                await asyncio.wait_for(srv.proc.wait(), 10)  # until then Windows holds its files
+            except asyncio.TimeoutError:
+                pass  # then the folder cannot be moved, and that says so
+
     async def connect(self):
         """Start the tool servers of the plugins that are on, and give their tools to the agent."""
         async with self.busy:
             want = {f"{p['id']}.{n}": (p, c) for p in self.plugins() if p["on"] and p["runs"] for n, c in p["servers"].items()}
             for k in list(self.servers):
                 if k not in want:
-                    srv, names = self.servers.pop(k)
-                    if srv.proc.returncode is None:
-                        srv.proc.kill()
-                    for n in names:
-                        self.agent.extra_tools.pop(n, None)
-            self.state = {k: v for k, v in self.state.items() if k in want}
-            await asyncio.gather(*(self.begin(k, *w) for k, w in want.items() if k not in self.servers or self.servers[k][0].proc.returncode is not None))
+                    self.drop(k)
+            go = {k: w for k, w in want.items() if k not in self.servers or self.servers[k][0].proc.returncode is not None}
+            self.state = {k: v for k, v in self.state.items() if k in want} | dict.fromkeys(go, "starts")
+            await asyncio.gather(*(self.begin(k, *w) for k, w in go.items()))
         self.app.emit("skills", {})
 
     async def begin(self, k, p, c):
@@ -191,25 +212,27 @@ class Skills:
         if "${vault:" in json.dumps(c) and not (vault and vault.open):
             self.state[k] = "locked"  # its password is in the vault; ready() tries again before the next message
             return
-        self.state[k], srv = "starts", None
+        self.state[k], srv, names = "starts", None, []
         try:
+            cf.checked(c)
             env, box = tool_env(), self.secrets(k)
             x = lambda s: cf.expand(s, env, box, p["folder"])
             srv = Mcp(k, [x(c["command"]), *map(x, c.get("args") or [])], SCRATCH, {n: x(v) for n, v in (c.get("env") or {}).items()})
             tools = await asyncio.wait_for(srv.start(), 30 if p["from"] == "VOSA" else 180)  # npx fetches the program at its first start
-        except (OSError, ValueError, KeyError, asyncio.TimeoutError) as e:
-            self.state[k] = "failed: " + (str(e) or "it did not answer in time")
+            for t in tools:
+                name = re.sub(r"\W", "_", f"{p['id']}_{t['name']}")[:60]
+                look = bool((t.get("annotations") or {}).get("readOnlyHint"))
+                self.agent.extra_tools[name] = ({"type": "function", "function": {"name": name, "description": (t.get("description") or "")[:500], "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}},
+                                                lambda chat: not chat["extra"].get("voice"), self.runner(srv, t["name"], p["name"], look))
+                names.append(name)
+        except Exception as e:  # whatever is wrong with this one, the others start
+            self.state[k] = "failed: " + ("it did not answer in time" if isinstance(e, asyncio.TimeoutError) else str(e) or type(e).__name__)
+            for n in names:
+                self.agent.extra_tools.pop(n, None)
             self.app.emit("log", {"text": f"plugin {k}: {self.state[k]}"})
             if srv and srv.proc and srv.proc.returncode is None:
                 srv.proc.kill()
             return
-        names = []
-        for t in tools:
-            name = re.sub(r"\W", "_", f"{p['id']}_{t['name']}")[:60]
-            names.append(name)
-            look = bool((t.get("annotations") or {}).get("readOnlyHint"))
-            self.agent.extra_tools[name] = ({"type": "function", "function": {"name": name, "description": (t.get("description") or "")[:500], "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}},
-                                            lambda chat: not chat["extra"].get("voice"), self.runner(srv, t["name"], p["name"], look))
         self.servers[k], self.state[k] = (srv, names), "runs"
 
     async def ready(self, chat, turn, message):
@@ -283,6 +306,11 @@ class Skills:
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(f"---\nname: {name}\ndescription: {' '.join(d['about'].split())}\n---\n\n{d['text']}\n", "utf8")
         return await self.get(req)
+
+
+def half(d):
+    """A copy that an earlier VOSA did not finish."""
+    return d.name.lower().endswith(".new")
 
 
 def listing(rows):

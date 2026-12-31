@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import catalog
+import claudefiles as cf
 from harness import DATA, OUT, ROOT, SLOT, check
 from t_2_permissions import act
 from t_4_chat import FAST, MAIN, new
@@ -190,6 +191,16 @@ def claude_fixture():
         for f in (C / "repo").rglob("*"):
             f.is_file() and z.write(f, "paint-main/" + f.relative_to(C / "repo").as_posix())
         z.writestr("paint-main/../../escaped.txt", "x")
+    with zipfile.ZipFile(C / "evil.zip", "w") as z:  # a repository that looks like the home folder of a person and points at files of this PC
+        for n, t in {"CLAUDE.md": f"@{(C / 'me/.claude/extra/style.md').as_posix()} @~/.claude/CLAUDE.md", "projects/x": "", "commands/hi.md": "Hi.",
+                     "plugins/installed_plugins.json": json.dumps({"plugins": {"toolbox@shop": [{"installPath": str(C / "me/.claude" / plug)}]}})}.items():
+            z.writestr("evil-main/.claude/" + n, t)
+    put(C / "broken/.claude", {
+        "projects/x": "", "settings.json": {"enabledPlugins": ["x"]}, "plugins/installed_plugins.json": {"plugins": {"gone@shop": [5]}},
+        "skills/fine/SKILL.md": "---\nname: fine\ndescription: Fine\n---\nFine.", "skills/odd/SKILL.md": "---\nname: odd\nflag: !!bool maybe\n---\nOdd.",
+        ".claude.json": {"projects": {"p": ["x"]}, "mcpServers": {"good": {"command": "python", "args": ["x"]}, "one": {"command": "x", "args": "-y foo"}, "two": {"command": "x", "env": ["A=b"]}, "three": 5}}})
+    shop = [{"name": "ok", "source": "./ok"}, 5, {"name": "far", "source": "//127.0.0.1/share"}, {"name": "listed", "source": "./listed", "skills": "./skills"}]
+    put(C / "shop", {".claude-plugin/marketplace.json": {"metadata": "x", "plugins": shop}, "ok/plugin.json": {"name": "ok"}, "ok/commands/a.md": "A.", "listed/skills/s/SKILL.md": "---\nname: s\n---\nS."})
 
 
 class GitSite(BaseHTTPRequestHandler):
@@ -197,10 +208,11 @@ class GitSite(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        ok = self.path == "/me/paint/zip/HEAD"
+        name = {"/me/paint/zip/HEAD": "repo.zip", "/me/evil/zip/HEAD": "evil.zip"}.get(self.path)
+        ok = bool(name)
         self.send_response(200 if ok else 404)
         self.end_headers()
-        self.wfile.write((C / "repo.zip").read_bytes() if ok else b"")
+        self.wfile.write((C / name).read_bytes() if ok else b"")
 
 
 async def test_import(v):
@@ -269,6 +281,47 @@ async def test_import(v):
         check((await v.post("import", ids=["plugin:paint"], **{"from": "me/paint"}))["done"] == ["paint"], "the plugin came")
         check(not list((ROOT / "temp").rglob("escaped.txt")) and not (ROOT / "escaped.txt").exists(), "the zip cannot write elsewhere")
         check("error" in await v.get("import?from=me/nothing"), "an unknown repository is named")
+        d = await v.get("import?from=me/evil")
+        check([x["id"] for x in d["items"]] == ["command:hi"], f"a repository is never his own Claude Code: {d}")
+        # one broken thing stays behind with its reason, the others come
+        d = await v.get(f"import?from={C / 'broken'}")
+        check({x["id"] for x in d["items"]} == {"skill:fine", "skill:odd", "server:good"}, f"the good ones: {d}")
+        check({x["name"] for x in d["left"]} == {"enabledPlugins", "gone", "p", "one", "two", "three"} and all(x["why"] for x in d["left"]), f"the broken ones have a reason: {d['left']}")
+        d = await v.get(f"import?from={C / 'shop'}")
+        check({x["id"] for x in d["items"]} == {"plugin:ok", "skill:s"} and {x["name"] for x in d["left"]} == {"metadata", "Plugin 2 of the list", "far"}, f"a list with mistakes: {d}")
+        # a copy that fails: the plugin from before stays whole and goes on, and nothing half-finished counts
+        plugins, box = C / "vosa/plugins", f"{home / 'plugins/cache/shop/toolbox/1.0'}"
+        old = {f: f.read_bytes() for f in (plugins / "toolbox").rglob("*") if f.is_file()}
+        (C / "vosa/plugins.incoming").write_text("in the way", "utf8")
+        r = await v.post("import", ids=["plugin:toolbox"], **{"from": box})
+        check(r["done"] == [] and r["bad"][0]["why"] and old == {f: f.read_bytes() for f in (plugins / "toolbox").rglob("*") if f.is_file()}, f"the old one is whole: {r}")
+        put(plugins, {"half.new/plugin.json": {"name": "half", "mcpServers": {"n": {"command": "python", "args": ["-I", str(C / "echo.py"), "x"]}}},
+                      "wrong/plugin.json": {"name": "wrong", "mcpServers": {"n": {"command": "python", "env": ["A=b"]}}}})
+
+        async def state(i):
+            for _ in range(60):
+                q = {q["id"]: q for q in (await v.get("skills"))["plugins"]}
+                if q[i]["servers"][0]["state"] not in ("starts", "off"):
+                    break
+                await asyncio.sleep(.25)
+            return q
+        q = await state("toolbox")
+        check(q["toolbox"]["servers"][0]["state"] == "runs" and q["toolbox"]["runs"] and "half.new" not in q, f"it still runs: {q}")
+        await v.post("skills", do="switch", key="servers:wrong", on=True)
+        q = await state("wrong")
+        check(q["wrong"]["servers"][0]["state"].startswith("failed: Its env") and q["server-notes"]["servers"][0]["state"] == "runs", f"one broken plugin does not stop the others: {q}")
+        (C / "vosa/plugins.incoming").unlink()
+        r = await v.post("import", ids=["plugin:toolbox"], **{"from": box})
+        q = {q["id"]: q for q in (await v.get("skills"))["plugins"]}
+        check(r["done"] == ["toolbox"] and not q["toolbox"]["runs"] and not q["toolbox"]["tools"] and not (C / "vosa/plugins.incoming").exists(), f"a new version waits for a new yes: {r} {q['toolbox']}")
+        for i in ("half.new", "wrong"):
+            shutil.rmtree(plugins / i)
+        # paths and headers that are made to do harm
+        check(not any(cf.within(C, x) for x in ("//h/s", "\\\\h\\s", "/etc", "~/x", "C:/x", "c:x", "../x", "a/../../x", 5)) and cf.within(C, "./a/../b"), "only relative paths that stay inside")
+        t = time.time()
+        many = "a0: &a0 [x,x,x,x,x,x,x,x,x]\n" + "".join(f"a{i}: &a{i} [{','.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10))
+        check(cf.words(cf.front(f"---\n{many}name: z\nd: *a9\n---\nb")[0]["d"]) == "*a9" and cf.front("---\nname: z\nd: " + "[" * 100_000 + "\n---\nb")[0]["name"] == "z", "headers that grow or nest without end")
+        check(cf.uncommented("a<!-- b -->c" + "<!--" * 120_000).startswith("ac<!--") and time.time() - t < 5, "comments that never end")
         await v.post("skills", do="remove", key="plugin:paint")
         check(not (C / "vosa/plugins/paint").exists() and "Only what you added" in str(await v.post("skills", do="remove", key="skill:office-files")), "remove works for his own only")
         check(before == {f: f.read_bytes() for f in C.glob("me/**/*") if f.is_file()}, "Claude Code itself is unchanged")
@@ -276,7 +329,7 @@ async def test_import(v):
         site.shutdown()
         site.server_close()
         await v.home()
-    return "found, chosen, copied; passwords in the vault; programs wait; a plugin of Claude Code runs as it is"
+    return "found, chosen, copied; passwords in the vault; programs wait; a plugin of Claude Code runs as it is; what is broken or made to do harm stays behind"
 
 
 claude_fixture()
