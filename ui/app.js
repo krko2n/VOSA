@@ -13,6 +13,9 @@ Object.assign(S, state); S.mem = S.memory;
 const L = S.layout = { side: 284, sideOpen: true, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults(), max: null, ...S.layout };
 if (!(L.right?.chat > 0 && L.right.code > 0 && L.bottom > 0 && L.side > 0 && ['chat', 'code'].every(m => Array.isArray(L.tabs?.[m]?.top) && Array.isArray(L.tabs[m].bottom)))) Object.assign(L, { side: 284, right: { chat: 330, code: 580 }, bottom: 290, tabs: defaults() });  // damaged sizes must not leave an empty window
 if (!L.big) { L.big = true; L.side = Math.max(284, L.side); L.right.chat = Math.max(330, L.right.chat); }  // the text is one step bigger since 30 Dec 2026
+// In the settings the sidebar is the list of pages and the way back, so there it shows also when it is hidden elsewhere; the button hides it only until he leaves.
+let nav = true; const inSettings = () => S.view.startsWith('settings:'), sideShown = () => inSettings() ? nav : L.sideOpen;
+const flipSide = () => { if (inSettings()) nav = !nav; else { L.sideOpen = !L.sideOpen; saveLayout(); } render(); };
 let saveT; export const saveLayout = () => { clearTimeout(saveT); saveT = setTimeout(() => post('settings', { layout: { big: true, side: L.side, sideOpen: L.sideOpen, right: L.right, bottom: L.bottom, tabs: L.tabs } }), 250); };
 const host = m => window.chrome?.webview ? window.chrome.webview.postMessage(m) : m.startsWith('open ') && window.open(m.slice(5), '_blank', 'noopener');
 
@@ -21,7 +24,7 @@ function titlebar() {
   const read = S.mode === 'code' && S.view === 'chat' ? [s.name && h('span', {}, s.name + ', ', h('b', {}, `${s.speed || 0} tok/s`)), h('span', {}, 'RAM ', h('b', {}, `${gb(m.ram_used_mb)} of ${gb(m.ram_total_mb)} GB`))]
     : cur ? [p && h('span', {}, 'Project ', h('b', {}, p.name)), m.vram_total_mb ? h('span', {}, 'Graphics memory ', h('b', {}, `${gb(m.vram_used_mb)} of ${gb(m.vram_total_mb)} GB`)) : null]
       : [h('span', {}, navigator.onLine ? 'Online' : 'Offline'), h('span', {}, `${m.drive} `, h('b', {}, `${m.disk_free_gb} GB`), ' free')];
-  return h('div.titlebar', {}, h('button.tbicon', { id: 'side-toggle', title: 'Show or hide the sidebar', 'aria-label': 'Show or hide the sidebar', onclick: () => { L.sideOpen = !L.sideOpen; saveLayout(); render(); } }, icon('sidebar')),
+  return h('div.titlebar', {}, h('button.tbicon', { id: 'side-toggle', title: 'Show or hide the sidebar', 'aria-label': 'Show or hide the sidebar', onclick: flipSide }, icon('sidebar')),
     h('div.brand', {}, h('span.mark', {}, icon('vosa')), 'VOSA'),
     h('div.seg', { id: 'mode' }, ['chat', 'code'].map(x => h('button', { class: S.mode === x ? 'on' : '', 'data-mode': x, onclick: () => setMode(x) }, x === 'chat' ? 'Chat' : 'Code'))),
     h('div.spacer'), h('div.readout', { id: 'readout' }, read), knob(),
@@ -88,7 +91,7 @@ export const go = v => { S.view = v; if (!v.startsWith('chat')) { S.chat = null;
 function size(drawn) {
   const cols = document.querySelector('.cols'); if (!cols) return;
   const r = document.querySelector('.right'), max = L.max && r;
-  const side = L.sideOpen ? Math.min(L.side, Math.max(200, innerWidth * .36)) : 0, room = innerWidth - side - 450, wide = room < 240 ? 0 : Math.max(240, Math.min(room, L.right[S.mode]));  // in a small window the chat comes first; the width that was chosen is kept for a bigger one
+  const side = sideShown() ? Math.min(L.side, Math.max(200, innerWidth * .36)) : 0, room = innerWidth - side - 450, wide = room < 240 ? 0 : Math.max(240, Math.min(room, L.right[S.mode]));  // in a small window the chat comes first; the width that was chosen is kept for a bigger one
   if (drawn && wide) L.right[S.mode] = wide;
   cols.style.gridTemplateColumns = max ? '0px 0px minmax(0,1fr)' : `${side}px minmax(0,1fr) ${r ? wide : 0}px`;
   if (r) { const two = r.children.length > 2 || r.querySelectorAll('.pane').length > 1; L.bottom = Math.max(110, Math.min(innerHeight - 220, L.bottom)); r.style.gridTemplateRows = two ? `minmax(0,1fr) ${L.bottom}px` : 'minmax(0,1fr)'; }
@@ -97,8 +100,9 @@ function size(drawn) {
 let shown = {}, turnNo = 0;
 export function render() {
   const v = S.view, key = v.split(':')[0], chat = v === 'home' || v === 'chat', soft = chat || key === 'chess' && document.querySelector('.main > .chess'), win = document.getElementById('win'), same = shown.view === v && shown.chat === S.chat?.id;
+  if (!inSettings()) nav = true;
   S.jump = !same; const main = h('main.main', { id: 'main' }, v === 'home' ? homeView() : v === 'chat' ? thread() : pages[key](v.split(':')[1])); S.jump = true;
-  const right = chat && panes(L, { drag, saveLayout, render, size }), aside = L.sideOpen ? sidebar() : h('aside', { id: 'aside' }); aside.id = 'aside'; if (right) right.id = 'right';
+  const right = chat && panes(L, { drag, saveLayout, render, size }), aside = sideShown() ? sidebar() : h('aside', { id: 'aside' }); aside.id = 'aside'; if (right) right.id = 'right';
   if (!win.querySelector('.cols')) win.replaceChildren(titlebar(), h('div.cols', {}, aside, main, right || null));
   else {
     const cols = win.querySelector('.cols'), old = document.getElementById('main'), was = document.getElementById('right'), my = ++turnNo;
@@ -115,7 +119,7 @@ const bar = () => { const t = document.querySelector('.titlebar'); if (t) patch(
 on('memory_use', d => { S.mem = d; bar(); });
 on('model', d => { S.slots = d; bar(); });
 on('hw', d => { S.hw = d; render(); });
-const side = () => { const o = document.getElementById('aside'); if (!o || !L.sideOpen) return; const n = sidebar(); n.id = 'aside'; patch(o, n, el => el.nodeType === 1 && el.matches('.entry') && fade(el)); };
+const side = () => { const o = document.getElementById('aside'); if (!o || !sideShown()) return; const n = sidebar(); n.id = 'aside'; patch(o, n, el => el.nodeType === 1 && el.matches('.entry') && fade(el)); };
 on('chat', c => { if (!c) return; if (typeof c.extra === 'string') c.extra = JSON.parse(c.extra || '{}'); const was = S.chat?.extra?.persona, moved = S.chat?.id === c.id && S.chat.mode !== c.mode && S.mode !== c.mode, i = S.chats.findIndex(x => x.id === c.id); i < 0 ? S.chats.unshift(c) : Object.assign(S.chats[i], c); if (S.chat?.id === c.id) { Object.assign(S.chat, c); fire(was === c.extra?.persona ? 'pickers' : 'render'); if (S.view === 'chat') { if (moved) { S.mode = c.mode; render(); } if ((S.tree?.folder ?? null) !== (c.folder ?? null)) files(); } } S.chats.sort((a, b) => b.updated - a.updated); side(); });
 on('chat_gone', d => { S.chats = S.chats.filter(c => c.id !== d.id); S.chat?.id === d.id ? home() : side(); });
 on('settings', d => {  // changed here or in another window
@@ -128,7 +132,7 @@ const files = guardErr(async () => { const id = S.chat?.id; if (!id) return; con
 on('chat-open', files); on('changes', d => { if (d.chat === S.chat?.id) files(); });
 on('online', async () => { const s = await get('state'); S.chats = s.chats; S.slots = s.slots; side(); });
 on('link', url => dialog('Open this link?', h('p.mono', { style: 'overflow-wrap:anywhere' }, url), [{ label: 'Open link', run: () => { host('open ' + url); } }]));
-on('to-code', () => setMode('code')); on('mode', setMode); on('home', () => home()); on('sidebar', () => { L.sideOpen = !L.sideOpen; saveLayout(); render(); });
+on('to-code', () => setMode('code')); on('mode', setMode); on('home', () => home()); on('sidebar', flipSide);
 on('open-chat', guardErr(id => openChat(id)));
 addEventListener('resize', () => { const c = document.querySelector('.cols'); c?.classList.add('still'); size(); requestAnimationFrame(() => c?.classList.remove('still')); }); addEventListener('online', bar); addEventListener('offline', bar);
 addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); fire('search'); } if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); document.getElementById('search')?.closest('.dlg').remove(); if (!document.querySelector('.dlg')) home(); } });
