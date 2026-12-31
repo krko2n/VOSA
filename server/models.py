@@ -32,6 +32,12 @@ REST = float(os.environ.get("VOSA_REST") or 180)  # seconds without the model un
 PORTS = {k: p + 100 * int(os.environ.get("VOSA_TEST_SLOT") or 0) for k, p in {"main": 11710, "second": 11711, "checker": 11712}.items()}
 
 
+def _flush(f):
+    """Out of the memory of Windows: a portable SSD that is pulled out too early would leave a file of the right size with holes, and the engine does not notice them."""
+    with open(f, "r+b") as h:
+        os.fsync(h.fileno())
+
+
 def kill_job():
     """A Windows job: when VOSA ends for any reason, everything in it ends too."""
     job = kernel32.CreateJobObjectW(None, None)
@@ -320,6 +326,9 @@ class Manager:
                 for old in SAVED.glob("-".join(f.name.split("-")[:4]) + "-*.bin"):
                     if old != f:
                         self._drop(old)  # its start is another one now
+                await asyncio.to_thread(_flush, PART)
+                if secret():
+                    return
                 os.replace(PART, f)
                 self.saved[f.name] = r.get("n_saved") or used
                 self.sizes[s.model] = f.stat().st_size / max(self.saved[f.name], 1)
@@ -519,7 +528,8 @@ class Manager:
             s.holds = owner
             if owner:
                 s.seen.add(owner)
-                s.last, s.warm = (owner, body, 0), True
+                before = s.last[2] if s.last and s.last[0] == owner else self.saved.get(woken.name, 0) if woken else 0  # what it surely has, when Stop comes before the first sign
+                s.last, s.warm = (owner, body, before), True
             return await self._write(slot, body, on_delta)
         except ModelGone:
             if woken:  # perhaps because of it: not a second time
