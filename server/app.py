@@ -630,13 +630,29 @@ class App:
         self.emit("chat", c)
         return _json(c)
 
+    def at_work(self):
+        """An answer that is being written needs the model: taking it away would break the answer off."""
+        t = next((t for t in self.agent.turns.values() if t.holds), None)
+        if t:
+            raise ValueError(f"The chat \"{(self.db.chat(t.chat['id']) or {}).get('title') or 'New chat'}\" is working with the model. Stop it first, or wait until it is done.")
+
     async def post_load(self, req):
         d = await req.json()
-        await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
+        if d["model"] not in self.models.models:
+            raise ValueError("That model is not on this SSD.")
+        self.at_work()
+        async with self.agent.gpu:  # the everyday model may be on its way just now, or a chat is compacted
+            await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
         return _json(self.models.status())
 
     async def post_unload(self, req):
-        await self.models.unload((await req.json()).get("slot", "main"))
+        slot = (await req.json()).get("slot", "main")
+        if slot != "main":
+            await self.models.unload(slot)
+            return _json(self.models.status())
+        self.at_work()
+        async with self.agent.gpu:
+            await self.models.unload()
         return _json(self.models.status())
 
     async def post_feedback(self, req):
