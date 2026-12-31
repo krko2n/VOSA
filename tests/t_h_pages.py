@@ -76,7 +76,7 @@ async def test_notes_and_names(v):
     await v.home()
     await p.click("#settings")
     names = await p.locator("[data-setting]").evaluate_all("l => l.map(e => e.dataset.setting)")
-    check(names[:3] == ["permissions", "memory", "general"] and names[-1] == "skills", f"always in the same order: {names}")
+    check(names[:3] == ["general", "permissions", "auto"] and names[-1] == "updates", f"always in the same order: {names}")
     await p.click('[data-setting="memory"]')
     await p.click('#memory button:has-text("Add note")')
     check("note first" in (await p.locator(".toast").inner_text()) and not (await v.get("memory"))["items"], "an empty note is not kept")
