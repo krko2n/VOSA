@@ -33,8 +33,17 @@ def _blocks(a, b, i, j, out):
                 out.append((i + p, j + q, 1))
                 x, y = p + 1, q + 1
             _blocks(a[x:], b[y:], i + x, j + y, out)
-        elif len(b) >= 200 and sum(k * cb[x] for x, k in ca.items() if cb[x] <= len(b) // 100 + 1) <= HEAVY:  # difflib leaves out what fills more than 1% of the lines; if that is not enough, the piece counts as replaced
-            out += [(i + x, j + y, k) for x, y, k in difflib.SequenceMatcher(None, a, b).get_matching_blocks() if k]
+        elif len(b) >= 200 and sum(k * cb[x] for x, k in ca.items() if cb[x] <= len(b) // 100 + 1) <= HEAVY and (found := [
+                (i + x, j + y, k) for x, y, k in difflib.SequenceMatcher(None, a, b).get_matching_blocks() if k]):  # difflib leaves out what fills more than 1% of the lines
+            out += found
+        else:  # thousands of nearly equal lines: only lines in the same place are compared, which is at once
+            at = -1
+            for x in range(min(len(a), len(b)) + 1):
+                if x < len(a) and x < len(b) and a[x] == b[x]:
+                    at = x if at < 0 else at
+                elif at >= 0:
+                    out.append((i + at, j + at, x - at))
+                    at = -1
     if n:
         out.append(end)
 

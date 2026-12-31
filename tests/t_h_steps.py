@@ -32,10 +32,12 @@ async def test_diff_pieces(v):
     same = "const a = 1;\n" * 3000
     check(diffs.counts(same, "let b;\n" + same) == (1, 0), "one line before 3,000 equal ones")
     diffs.counts(same, "const a = 1;\nlet b;\n" * 1500)
+    many = ["value = 1\n"] * 60_000
+    check(diffs.counts("".join(many), "".join("value = 2\n" if i % 100 == 50 else x for i, x in enumerate(many))) == (600, 600), "600 changed lines among 60,000 equal ones")
     code = "".join(f"def f{i}(a):\n    if a:\n        return {i}\n\n" for i in range(1500))
     diffs.counts(code, "".join("  " + x for x in code.splitlines(True)))
     check(time.time() - t0 < 3, f"long files took {time.time() - t0:.1f} s")
-    return f"300 comparisons are true, three long ones took {(time.time() - t0) * 1000:.0f} ms"
+    return f"300 comparisons are true, four long ones took {(time.time() - t0) * 1000:.0f} ms"
 
 
 async def test_saved_whole(v):

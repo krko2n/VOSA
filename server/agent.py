@@ -881,7 +881,7 @@ class Agent:
             turn.add(type="step", icon="hand", text=f"Could not change `{rel(path, folder)}`", detail=r["error"], status="failed", **label)
             return "Error: " + r["error"]
         self.track(chat, turn, str(path), before, after)
-        add, rem = diffs.counts(before, after)
+        add, rem = await whole(diffs.counts, before, after) if len(before or "") + len(after or "") > 200_000 else diffs.counts(before, after)
         verb = {"create": "Created", "edit": "Edited", "delete": "Deleted"}[kind]
         turn.add(type="step", icon={"create": "plus", "edit": "pen", "delete": "close"}[kind], kind=kind, text=f"{verb} `{rel(path, folder)}`",
                  add=add, rem=rem, path=str(path), **label)
