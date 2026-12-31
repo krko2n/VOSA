@@ -258,3 +258,20 @@ async def test_unlock(v):
 
 test_unlock.env = ENV
 test_unlock.fresh = True
+
+
+async def test_vault_unreadable(v):
+    """A box that was cut off while it was written, because the SSD was pulled out, must not keep VOSA closed. It is put aside, not deleted."""
+    from harness import DATA
+    await v.stop()
+    (DATA / "vault.json").write_text('{"doors": {"pa', "utf8")
+    try:
+        await v.start(fresh=False)
+        s = await v.get("vault")
+        check(not s["exists"] and not s["open"], f"an empty box: {s}")
+        old = list(DATA.glob("vault-unreadable-*.json"))
+        check(len(old) == 1 and old[0].read_text("utf8") == '{"doors": {"pa' and not (DATA / "vault.json").exists(), f"the old one is kept: {old}")
+    finally:
+        for f in DATA.glob("vault*.json"):
+            f.unlink()
+    return "VOSA opens, the old box is kept beside it"

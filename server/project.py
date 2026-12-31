@@ -51,7 +51,7 @@ class Project:
         for a, b in NAME.findall(text) if folder else []:
             name = a or b.rstrip(".,;:!?)")
             p = guard.norm(name, folder)
-            if any(x["path"] == str(p) for x in out) or not p.is_file() or not guard.inside(p, folder) or guard.SECRET_FILE.search(p.name):
+            if any(x["path"] == str(p) for x in out) or not guard.inside(p, folder) or not p.is_file() or guard.secret(p.name):
                 continue
             try:
                 t = readers.as_text(p)
@@ -74,7 +74,7 @@ class Project:
                 n += 1
                 r = os.path.relpath(os.path.join(d, f), folder)
                 low, base = r.lower(), f.lower()
-                if q in low and not guard.SECRET_FILE.search(f):
+                if q in low and not guard.secret(f):
                     hits.append((0 if base.startswith(q) else 1 if q in base else 2, r.count("\\"), low, r))
             if n > 20000:
                 break
@@ -98,7 +98,7 @@ class Project:
     async def commit(self, req):
         """The user's own commit of the files this chat changed. Other changes in the folder stay out of it."""
         d = await req.json()
-        chat, message = self.db.chat(d["chat"]), (d.get("message") or "").strip()
+        chat, message = self.app.there(d["chat"]), (d.get("message") or "").strip()
         rows = [c for c in self.db.q("select id, path from changes where chat=? and status='open'", d["chat"]) if guard.inside(guard.norm(c["path"]), chat["folder"])]
         if not message:
             raise ValueError("Write what this commit is about.")

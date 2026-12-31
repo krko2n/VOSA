@@ -109,6 +109,7 @@ export const send = guardErr(async (text, files = [], flow = null, now = false, 
     S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {};
   }
   const r = await post('send', { chat: S.chat.id, text, files, flow, now, night });
+  S.sent = true;
   if (!r.message) { S.files = []; fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
   S.live = ended.has(r.message) ? null : r.message; S.msgs = await get('messages', { chat: S.chat.id }); S.files = []; if (ended.has(r.message)) S.live = null;
   fire('render'); toEnd(); document.querySelector('.composer textarea')?.focus();
@@ -145,7 +146,8 @@ const go = guardErr(async now => {
   if (!t && !S.files.length) return fire('call');
   const night = S.night && S.mode === 'code' && !busy ? await actions.night() : undefined; S.night = false;
   if (!S.models.length) return toast('There is no language model yet. Open Models and press Get a new model.', true);  // the words stay in the box
-  S.text = ''; const f = S.files, w = S.flow; S.flow = null; await send(t, f, w, busy && now === true, night);
+  S.text = ''; const f = S.files, w = S.flow; S.flow = null; S.sent = false; await send(t, f, w, busy && now === true, night);
+  if (!S.sent) { S.text ||= t; S.files = f; S.flow = w; fire('render'); }  // refused, for example because the SSD is full: the words come back into the box
 });
 export const upload = guardErr(async files => { if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); S.files.push(...await post('upload', fd)); fire('render'); });
 

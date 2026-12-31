@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -24,7 +25,7 @@ import me
 import memory as mem
 import readers
 import router
-from agent import Agent, slug
+from agent import Agent, cut_off, no_room, slug
 from db import DB
 from models import LoadError, Manager
 from paths import DATA, OUTPUT, ROOT, UI
@@ -71,10 +72,22 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
+        self.closed_in_the_middle()
+
+    def closed_in_the_middle(self):
+        """Answers that ran when VOSA or the PC ended: say so, instead of an empty answer or a question that nobody hears."""
+        for c in self.db.q("select id from chats where state in ('working','needs you')"):
+            m = next((m for m in reversed(self.db.messages(c["id"], llm=True)) if m["role"] == "assistant"), None)
+            if m:
+                cut_off(m["blocks"])
+                m["blocks"].append({"id": uuid.uuid4().hex[:8], "type": "note", "text": "VOSA was closed before this answer was finished."})
+                self.db.save_message(m["id"], m["text"], m["blocks"], m["llm"], m["meta"])
         self.db.x("update chats set state='done' where state in ('working','needs you')")
 
     # ---------- events ----------
     def emit(self, kind, data):
+        if kind == "chat" and data is None:  # deleted in the meantime
+            return
         msg = json.dumps({"type": kind, "data": data})
         try:
             asyncio.get_running_loop()
@@ -114,6 +127,9 @@ class App:
             raise
         except (KeyError, ValueError, RuntimeError, LoadError, OSError) as e:
             return web.json_response({"error": str(e) or type(e).__name__}, status=400)
+        except sqlite3.OperationalError as e:
+            print("database:", e, file=sys.stderr, flush=True)
+            return web.json_response({"error": no_room(e)}, status=503)
         except Exception as e:  # a bug: say what it was instead of a bare "500"
             import traceback
             traceback.print_exc()
@@ -121,7 +137,7 @@ class App:
         if req.path == "/":
             r.headers["Content-Security-Policy"] = (
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; "
-                f"frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'")
+                f"frame-src 'self' http://127.0.0.1:* http://preview.localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'; frame-ancestors 'none'")
         r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -232,7 +248,11 @@ class App:
         return _json(self.db.chat(req.query["id"]))
 
     async def get_messages(self, req):
-        return _json(self.db.messages(req.query["chat"]))
+        out, turn = self.db.messages(req.query["chat"]), self.agent.turns.get(req.query["chat"])
+        for m in out:
+            if turn and m["id"] == turn.mid:  # what is on the SSD can be minutes old while a command runs
+                m.update(blocks=turn.blocks, meta=turn.meta)
+        return _json(out)
 
     async def get_search(self, req):
         return _json(self.db.search(req.query["q"]))
@@ -261,6 +281,8 @@ class App:
         git = Path(chat["folder"]) / ".git"
         if git.is_file():  # a worktree: the file names the real place
             git = Path(chat["folder"]) / git.read_text("utf8").split("gitdir:")[-1].strip()
+            if guard.far(git, chat["folder"]):  # a project from the web must not lead to another computer
+                git = Path(chat["folder"])
         head = git / "HEAD"
         branch = head.read_text().strip().split("refs/heads/")[-1] if head.is_file() else None
         marks = {c["path"]: "new" if c["before"] is None else "M" for c in self.db.q("select path,before from changes where chat=? and status='open'", chat["id"])}
@@ -271,7 +293,7 @@ class App:
         p = guard.norm(path)
         roots = [str(OUTPUT), str(DATA / "uploads")] + [r["folder"] for r in self.db.q("select folder from chats where folder is not null union "
                                                                          "select folder from projects where folder is not null")]
-        if not any(guard.inside(p, r) for r in roots) or guard.SECRET_FILE.search(p.name):
+        if not any(guard.inside(p, r) for r in roots) or guard.secret(p.name):
             raise ValueError("VOSA does not show files from there.")
         return p
 
@@ -308,10 +330,19 @@ class App:
             x["name"], x["here"] = names.get(k) or {"hearing": "Whisper turbo", "speaking": "Kokoro and Piper"}.get(k), speeds.get(k)
         return _json(f)
 
+    def there(self, cid):
+        """The chat, or a clear word when it was deleted, for example in another window."""
+        c = self.db.chat(cid)
+        if not c:
+            raise ValueError("This chat is not there any more.")
+        return c
+
     # ---------- changing ----------
     async def post_chat(self, req):
         d = await req.json()
         allowed = {"title", "mode", "project", "folder", "model", "perm", "thinking", "ctx"}
+        if d.get("id"):
+            self.there(d["id"])
         if "persona" in d and d.get("id"):
             c = self.db.chat(d["id"])
             self.db.set_chat(d["id"], extra={**c["extra"], "persona": d["persona"]})
@@ -341,6 +372,7 @@ class App:
 
     async def post_send(self, req):
         d = await req.json()
+        self.there(d["chat"])
         for a in d.get("files") or []:
             self.visible(a["path"])
         text = d["text"].strip()
@@ -377,6 +409,7 @@ class App:
 
     async def post_branch(self, req):
         d = await req.json()
+        self.there(d["chat"])
         c = self.db.branch(d["chat"], int(d["seq"]))
         self.emit("chat", c)
         return _json(c)
@@ -384,7 +417,7 @@ class App:
     async def post_worktree(self, req):
         """A second working copy of a git project on its own branch, so that a session does not disturb the other files."""
         d = await req.json()
-        c = self.db.chat(d["chat"]) if d.get("chat") else None
+        c = self.there(d["chat"]) if d.get("chat") else None
         src = Path(c["folder"] if c else d["folder"])
         if not (src / ".git").exists():
             raise ValueError("This folder is not a git project.")
@@ -428,6 +461,8 @@ class App:
         """Keep or reject a file, or one hunk of it."""
         d = await req.json()
         c = self.db.one("select * from changes where id=?", d["id"])
+        if not c:
+            raise ValueError("This change is not there any more. Reload the review.")
         if d["do"] == "keep":
             self.db.x("update changes set status='kept' where id=?", c["id"])
         else:
@@ -461,11 +496,20 @@ class App:
     async def post_terminal(self, req):
         """A command the user types himself in the terminal pane. It runs in the sandbox like the agent's."""
         d = await req.json()
-        chat = self.db.chat(d["chat"])
-        folder = await self.agent.folder(chat)
+        chat = self.there(d["chat"])
+        runs = self.agent.typed.setdefault(chat["id"], [])
+        if d.get("stop"):  # Ctrl+C, for a server or a program that does not end
+            for i in list(runs):
+                await self.sandbox.call("stop", target=i)
+            return _json({})
+        folder, mine = await self.agent.folder(chat), []
         self.emit("terminal", {"chat": chat["id"], "cmd": d["cmd"], "cwd": folder})
-        r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}),
-                                    cmd=d["cmd"], cwd=folder, timeout=900)
+        try:
+            r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}), on_start=lambda i: (mine.append(i), runs.append(i)),
+                                        cmd=d["cmd"], cwd=folder, timeout=900)
+        finally:
+            for i in mine:
+                runs.remove(i)
         return _json({"code": r.get("code"), "error": r.get("error")})
 
     async def post_upload(self, req):
@@ -475,7 +519,9 @@ class App:
         async for part in await req.multipart():
             if part.filename:
                 name = Path(part.filename.replace("\\", "/")).name
-                p = folder / name
+                p, n = folder / name, 2
+                while p.exists():  # two pasted pictures have the same name
+                    p, n = folder / f"{Path(name).stem}-{n}{Path(name).suffix}", n + 1
                 with open(p, "wb") as f:
                     while chunk := await part.read_chunk(2**20):
                         f.write(chunk)
@@ -503,10 +549,11 @@ class App:
         return _json(p)
 
     async def post_compact(self, req):
-        return _json({"used": await self.agent.compact((await req.json())["chat"])})
+        return _json({"used": await self.agent.compact(self.there((await req.json())["chat"])["id"])})
 
     async def post_context(self, req):
         d = await req.json()
+        self.there(d["chat"])
         top = await asyncio.to_thread(self.models.limits, d["model"])
         self.db.set_chat(d["chat"], ctx=max(4096, min(int(d["ctx"]), top["max"])))
         c = self.db.chat(d["chat"])
@@ -539,7 +586,7 @@ class App:
 
     async def post_delete_chat(self, req):
         cid = (await req.json())["id"]
-        await self.agent.stop(cid)
+        await self.agent.leave(cid)
         self.db.delete_chat(cid)
         self.emit("chat_gone", {"id": cid})
         return _json({})

@@ -1,4 +1,5 @@
 """One SQLite file on the SSD: chats, messages, changes, memory, settings, records."""
+import contextlib
 import json
 import sqlite3
 import threading
@@ -44,10 +45,20 @@ class DB:
         r = self.q(sql, *a)
         return r[0] if r else None
 
-    def x(self, sql, *a):
+    @contextlib.contextmanager
+    def all_or_nothing(self):
+        """A full SSD in the middle of a write must not leave half of it for the next one to save."""
         with self.lock:
+            try:
+                yield
+                self.c.commit()
+            except Exception:
+                self.c.rollback()
+                raise
+
+    def x(self, sql, *a):
+        with self.all_or_nothing():
             self.c.execute(sql, a)
-            self.c.commit()
 
     # settings
     def get(self, key, default=None):
@@ -64,9 +75,7 @@ class DB:
                "perm": None, "thinking": "low", "ctx": 0, "state": "done", "parent": None, "branch_seq": None,
                "created": now, "updated": now, "extra": "{}"}
         row.update(f)
-        with self.lock:
-            self.c.execute(f"insert into chats({','.join(row)}) values({','.join('?' * len(row))})", list(row.values()))
-            self.c.commit()
+        self.x(f"insert into chats({','.join(row)}) values({','.join('?' * len(row))})", *row.values())
         return self.chat(row["id"])
 
     def chat(self, cid):
@@ -89,25 +98,23 @@ class DB:
     # messages
     def add_message(self, chat, role, text="", blocks=None, llm=None, meta=None, mid=None):
         mid = mid or uuid.uuid4().hex[:12]
-        with self.lock:
+        with self.all_or_nothing():
             seq = self.c.execute("select coalesce(max(seq),0)+1 from messages where chat=?", (chat,)).fetchone()[0]
             now = time.time()
             self.c.execute("insert into messages values(?,?,?,?,?,?,?,?,?)", (mid, chat, seq, role, text, json.dumps(blocks or []),
                                                                          json.dumps(llm or []), json.dumps(meta or {}), now))
             self.rows[mid] = self.c.execute("insert into fts values(?,?,?)", (text, mid, chat)).lastrowid
             self.c.execute("update chats set updated=? where id=?", (now, chat))
-            self.c.commit()
         return mid
 
     def save_message(self, mid, text, blocks, llm, meta):
-        with self.lock:
+        with self.all_or_nothing():
             self.c.execute("update messages set text=?,blocks=?,llm=?,meta=? where id=?",
                            (text, json.dumps(blocks), json.dumps(llm), json.dumps(meta), mid))
             if mid not in self.rows:
                 r = self.c.execute("select rowid from fts where msg=?", (mid,)).fetchone()
                 self.rows[mid] = r[0] if r else -1
             self.c.execute("update fts set text=? where rowid=? and msg=?", (text, self.rows[mid], mid))
-            self.c.commit()
 
     def messages(self, chat, llm=False):
         out = self.q(f"select id,chat,seq,role,text,blocks,{'llm' if llm else 'null as llm'},meta,created from messages where chat=? order by seq", chat)
@@ -117,7 +124,7 @@ class DB:
         return out
 
     def search(self, words, not_chat=None, limit=20):
-        terms = " ".join('"%s"*' % w.replace('"', "") for w in words.split() if w.strip('"'))
+        terms = " ".join('"%s"*' % w.replace('"', "") for w in words.replace("\0", " ").split() if w.strip('"'))
         if not terms:
             return []
         sql = ("select f.msg, f.chat, snippet(fts,0,'','',' ... ',24) as snip, m.role, m.seq, m.created, c.title "
@@ -140,4 +147,5 @@ class DB:
 
     def record(self, what, /, **data):
         """Local records for the later router: what was chosen and how it went. Nothing leaves the SSD."""
-        self.x("insert into records(t,kind,data) values(?,?,?)", time.time(), what, json.dumps(data))
+        with contextlib.suppress(sqlite3.OperationalError):  # a full SSD: nothing that is only counted may stop the work
+            self.x("insert into records(t,kind,data) values(?,?,?)", time.time(), what, json.dumps(data))

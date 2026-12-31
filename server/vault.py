@@ -1,5 +1,6 @@
 """The locked box for login tokens. AES-256-GCM with a random main key; the main key itself is stored only wrapped: by a passkey on the phone (PRF),
 by a password, or by a PIN together with an Authenticator code. VOSA starts locked and forgets the key when it is locked again."""
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -7,6 +8,7 @@ import json
 import os
 import secrets
 import struct
+import sys
 import time
 
 from aiohttp import web
@@ -54,11 +56,21 @@ class Vault:
         self.load()
 
     def load(self):
-        self.d = json.loads(FILE.read_text("utf8")) if FILE.exists() else {}
+        self.d = {}
+        if FILE.exists():
+            try:
+                self.d = json.loads(FILE.read_text("utf8"))
+            except ValueError:  # cut off, for example when the SSD was pulled out while it was written: put aside, and VOSA still opens
+                aside = FILE.with_name(f"vault-unreadable-{time.strftime('%Y%m%d-%H%M%S')}.json")
+                os.replace(FILE, aside)
+                print(f"The box for the connectors could not be read. It is kept as {aside.name}; connect the services again.", file=sys.stderr, flush=True)
 
     def save(self):
         tmp = FILE.with_suffix(".new")
-        tmp.write_text(json.dumps(self.d, indent=1), "utf8")
+        with open(tmp, "w", encoding="utf8") as f:
+            f.write(json.dumps(self.d, indent=1))
+            f.flush()
+            os.fsync(f.fileno())  # else pulling out the SSD can leave an empty file under the right name
         os.replace(tmp, FILE)
 
     # ---------- state ----------
@@ -175,17 +187,18 @@ class Vault:
 
 
 def install(app):
-    v = app.vault = Vault(app)
+    v, one = Vault(app), asyncio.Lock()
+    app.vault = v
 
     async def post(req):
-        import asyncio
         d = await req.json()
         do = d.pop("do")
         if do == "lock":
             v.lock()
             return web.json_response(v.status())
         kind = d.pop("kind")
-        out = await asyncio.to_thread(v.add if do == "add" else v.enter, kind, **d)
+        async with one:  # tries that come together are counted one by one
+            out = await asyncio.to_thread(v.add if do == "add" else v.enter, kind, **d)
         return web.json_response({**v.status(), **(out or {})})
     app.web.router.add_get("/api/vault", lambda r: _a(v.status()))
     app.web.router.add_post("/api/vault", post)
