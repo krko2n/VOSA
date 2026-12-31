@@ -579,6 +579,9 @@ class Agent:
                 if cur["b"]:
                     cur["b"]["text"] = r["text"]
                     turn.push(cur["b"])
+                if not r["text"] and schemas:  # no word at all: then really without tools
+                    schemas = []
+                    continue
             if "</think>" in r["text"]:  # some models close their thinking late: what stands before the mark was still thinking
                 r["text"] = r["text"].split("</think>")[-1].strip() or r["text"].replace("</think>", "").strip()
                 if cur["b"]:
