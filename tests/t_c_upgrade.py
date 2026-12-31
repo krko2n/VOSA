@@ -211,6 +211,39 @@ async def test_odd_files(v):
     return "4 odd files named to the model, the chat goes on"
 
 
+async def test_by_keyboard(v):
+    """Rename, search and the menu of / with the keyboard alone; a branch keeps its persona, and going back brings the files of the message back too."""
+    p, d = v.page, folder("keys")
+    (d / "a.txt").write_text("one", "utf8")
+    c = await scripted(v, "zebra words", ("list_files", {"path": "."}), folder=str(d), mode="chat")
+    await p.click(f'[data-chat="{c}"]', button="right")
+    await p.click('.pop .opt:has-text("Rename")')
+    await p.fill(".dlg input", "Striped horses")
+    await p.keyboard.press("Enter")
+    await v.until("c => !document.querySelector('.dlg') && document.querySelector(`[data-chat=\"${c}\"]`).innerText.includes('Striped horses')", c, 5)
+    await v.home()
+    await p.keyboard.press("Control+k")
+    await p.keyboard.type("striped horses")
+    await p.keyboard.press("Enter")
+    await v.until("c => import('/ui/core.js').then(m => m.S.chat?.id === c)", c, 5)
+    await p.click(".composer textarea")
+    await p.keyboard.type("/")
+    await p.wait_for_selector(".pop")
+    await p.keyboard.type("etc")
+    check(await p.input_value(".composer textarea") == "/etc" and not await p.locator(".pop").count(), "letters after / were swallowed by the menu")
+    await p.fill(".composer textarea", "")
+    await v.post("chat", id=c, persona="Someone")
+    await v.post("test_script", chat=c, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.post("send", chat=c, text="with a file", files=[{"path": str(d / "a.txt"), "name": "a.txt", "kind": "file"}])
+    while (await v.get(f"chat?id={c}"))["state"] == "working":
+        await asyncio.sleep(0.2)
+    b = await v.post("branch", chat=c, seq=4)
+    check(b["extra"].get("persona") == "Someone", f"the branch lost its persona: {b['extra']}")
+    r = await v.post("rewind", chat=c, seq=3, do="chat")
+    check(r["text"] == "with a file" and [f["name"] for f in r["attached"]] == ["a.txt"], f"going back: {r}")
+    return "renamed, found and written without the mouse; branch and going back complete"
+
+
 async def test_queue(v):
     """Messages written while an answer is running wait in line and can be changed, removed or sent."""
     p, d = v.page, folder("queue")
