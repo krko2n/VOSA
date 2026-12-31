@@ -11,7 +11,7 @@ function wav(parts) {
   let o = 44; for (const p of parts) for (const x of p) { v.setInt16(o, Math.max(-1, Math.min(1, x)) * 32767, true); o += 2; } return b;
 }
 async function hear({ level, piece, pause = 650 }) {
-  const stream = await mic.source(), cx = new AudioContext({ sampleRate: 16000 }), src = cx.createMediaStreamSource(stream);
+  const stream = await mic.source().catch(e => { throw new Error({ NotFoundError: 'No microphone was found. Connect one and try again.', NotAllowedError: 'The microphone is not allowed. Allow it for desktop apps in Windows under Settings, Privacy, Microphone.', NotReadableError: 'Another program uses the microphone. Close it and try again.' }[e.name] || e.message); }), cx = new AudioContext({ sampleRate: 16000 }), src = cx.createMediaStreamSource(stream);
   await cx.audioWorklet.addModule('/ui/mic.js'); const node = new AudioWorkletNode(cx, 'mic', { numberOfOutputs: 0 }); src.connect(node);
   let parts = [], pre = [], talking = false, quiet = 0, loud = 0, floor = .004, muted = false;
   const flush = async () => { const p = parts; parts = []; talking = false; quiet = loud = 0; if (p.reduce((a, x) => a + x.length, 0) > 4000) await piece(wav(p)); };
