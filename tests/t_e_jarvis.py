@@ -744,9 +744,9 @@ async def test_jarvis_words(v):
         check(name == "reminder" and time.localtime(a["at"])[3:5] == h and a["text"] == text, f"{s} -> {a}")
     day = time.mktime((2026, 12, 31, 15, 30, 0, 0, 0, -1))  # a Thursday
     check([o.spoken_time(day + n * 60) for n in (0, 515, 575)] == ["15:30", "00:05", "1:05"], "a time after midnight was said without its hour")
-    for said, want in (("tonight at 1", (1, 1, 0)), ("tonight at 12", (1, 0, 0)), ("tonight at 11", (31, 23, 0)), ("in 2 days", (2, 15, 30))):
-        at = o.parse(f"Remind me {said} to sleep", day)[1]["at"]
-        check(tuple(time.localtime(at)[2:5]) == want, f"{said} -> {time.ctime(at)}")
+    for words, want in (("tonight at 1", (1, 1, 0)), ("tonight at 12", (1, 0, 0)), ("tonight at 11", (31, 23, 0)), ("in 2 days", (2, 15, 30))):
+        at = o.parse(f"Remind me {words} to sleep", day)[1]["at"]
+        check(tuple(time.localtime(at)[2:5]) == want, f"{words} -> {time.ctime(at)}")
     check(o.parse("Remind me on 5/4 at 9 to pay") is None and o.parse("Set a timer for an hour and a quarter")[1]["seconds"] == 4500, "a date in numbers became today, or a quarter was dropped")
     import voice
     got = voice.clean("> **5 * 3** in C# and `my_file.py` [1]\n1. x > 3\n1969. A year\n```py\nx = 1")
