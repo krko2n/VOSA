@@ -121,7 +121,7 @@ async def test_case_rename(v):
             f.unlink()
         (d / "name.txt").write_text("one\n", "utf8")
         c = (await v.post("chat", mode="code", folder=str(d), perm="yolo"))["id"]
-        await v.post("test_script", chat=c, calls=[{"name": "run_command", "arguments": {"command": "python -c \"import os; os.rename('name.txt','NAME.txt')\""}}])
+        await v.post("test_script", chat=c, calls=[{"name": "run_command", "arguments": {"command": "python -c \"import os; os.rename('name.txt','x'); os.rename('x','NAME.txt')\""}}])
         await v.post("send", chat=c, text="go")
         for _ in range(300):
             await asyncio.sleep(0.1)
