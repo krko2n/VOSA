@@ -145,7 +145,7 @@ class Search:
                "Start with the answer in 2 sentences, then short sections with headings. No source list at the end.\n\n" + "\n\n".join(notes))
         r = await self.app.models.chat("main", [{"role": "user", "content": ask}], None, on_delta, temperature=0.3, max_tokens=2500, chat_template_kwargs={"enable_thinking": False})
         good = {s["n"] for s in turn.meta["sources"]}
-        b["text"] = re.sub(r"\[(\d{1,2})\]", lambda m: m[0] if int(m[1]) in good else "", b["text"])  # a number without a page is not a source
+        b["text"] = re.sub(r"```.*?```|`[^`\n]*`|\[(\d{1,2})\]", lambda m: m[0] if not m[1] or int(m[1]) in good else "", b["text"], flags=re.S)  # a number without a page is not a source; row[0] in code is none either
         turn.push(b)
         go(4)
         turn.llm.append({"role": "assistant", "content": b["text"]})
