@@ -69,7 +69,7 @@ class Turn:
         self.steers, self.job, self.crashes = [], None, 0  # messages that change the running answer; the model call they interrupt
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
-        self.saved, self.night, self.began = 0, None, time.time()
+        self.saved, self.late, self.night, self.began = 0, None, None, time.time()
         self.long = {}  # block id -> how long its text is, as the window counts
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
@@ -91,9 +91,14 @@ class Turn:
         self.agent.emit("block", {"chat": self.chat["id"], "message": self.mid, "block": b})
         if time.time() - self.saved > 2:
             self.save()
+        elif not self.late:  # else the last steps before a long silent command are in no file, and are gone if the PC goes off
+            self.late = asyncio.get_running_loop().call_later(2, self.save)
 
     def save(self, last=False):
         self.saved = time.time()
+        if self.late:
+            self.late.cancel()
+            self.late = None
         text = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text")
         try:
             self.agent.db.save_message(self.mid, text, self.blocks, self.llm, self.meta)
@@ -114,6 +119,7 @@ class Agent:
         if sandbox:  # not in tests of single parts
             self.sandbox.on_end = lambda i: [self.ran(c, [i]) for c, have in list(self.background.items()) if i in have]
         self.gpu = asyncio.Lock()
+        night.morning(db)
         self.photo = (None, {}, {})  # the files of a project as they were before the last command
         self.journal = journal.Journal(DATA / "running.db")  # the same on the SSD, while a command runs
         self.wide = set()      # chats whose folder is too big for that; said once

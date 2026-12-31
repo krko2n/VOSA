@@ -140,12 +140,29 @@ class Night:
         """The report for the morning, whatever the end was."""
         self.awake.close()
         self.agent.models.patience = self.old
-        steps = [b for b in self.turn.blocks if b["type"] == "step"]
-        runs = [b for b in steps if b.get("kind") == "command"]
-        tests = next((b["good"] for b in reversed(runs) if b.get("good")), None)
-        files = {x["path"] for x in self.agent.db.q("select path from changes where chat=? and turn=?", self.chat["id"], self.turn.mid)} | {b["path"] for b in steps if b.get("path") and b.get("kind") in ("create", "edit", "delete")}
-        self.turn.add(type="night", state="stopped" if self.turn.stopped else state, start=self.t0, end=time.time(), steps=len(steps), commands=len(runs), files=len(files), tests=tests,
-                      restarts=self.restarts, skipped=self.skipped, decided=self.decided)
+        self.turn.add(type="night", state="stopped" if self.turn.stopped else state, start=self.t0, end=time.time(), restarts=self.restarts, skipped=self.skipped, decided=self.decided,
+                      **count(self.agent.db, self.chat["id"], self.turn.mid, self.turn.blocks))
+
+
+def count(db, chat, mid, blocks):
+    """What was done, for the report."""
+    steps = [b for b in blocks if b["type"] == "step"]
+    runs = [b for b in steps if b.get("kind") == "command"]
+    files = {x["path"] for x in db.q("select path from changes where chat=? and turn=?", chat, mid)} | {b["path"] for b in steps if b.get("path") and b.get("kind") in ("create", "edit", "delete")}
+    return {"steps": len(steps), "commands": len(runs), "files": len(files), "tests": next((b["good"] for b in reversed(runs) if b.get("good")), None)}
+
+
+def morning(db):
+    """The PC went off in the middle of a night job, for example for an update of Windows: the report says so, instead of an answer that just ends. Called at the start, before the chats are marked as done."""
+    for c in db.q("select id from chats where state in ('working','needs you')"):
+        two = db.messages(c["id"], llm=True)[-2:]
+        if len(two) < 2 or two[1]["role"] != "assistant" or not any(b["type"] == "night" for b in two[0]["blocks"]) or any(b["type"] == "night" for b in two[1]["blocks"]):
+            continue
+        m, B = two[1], two[1]["blocks"]
+        left = [{"title": "", "what": b.get("detail") or "", "why": b["text"].split(": ", 1)[-1], "times": 1} for b in B if b["type"] == "step" and b.get("status") == "blocked"]
+        done = [{"title": (b.get("detail") or "").split("\n")[0], "answer": b["text"].split(": ", 1)[-1]} for b in B if b["type"] == "step" and b.get("kind") == "decided"]
+        B.append({"id": "night", "type": "night", "state": "cut", "start": m["created"], "end": None, "restarts": 0, "skipped": left, "decided": done, **count(db, c["id"], m["id"], B)})
+        db.save_message(m["id"], m["text"], B, m["llm"], m["meta"])
 
 
 def begin(agent, chat, turn):
