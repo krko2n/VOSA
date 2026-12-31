@@ -208,7 +208,10 @@ addEventListener('drop', e => {
 
 // ---------- pickers under the message box ----------
 export const setChat = guardErr(async f => {
-  if (S.view === 'chat' && S.chat) Object.assign(S.chat, await post('chat', { id: S.chat.id, ...f })); else Object.assign(S.draft, f);
+  if (S.view === 'chat' && S.chat) {
+    const c = S.chat, began = S.msgs.find(m => m.id === S.live)?.meta?.model, later = ['model', 'thinking', 'ctx', 'persona'].some(k => k in f) || 'folder' in f && c.folder && f.folder !== c.folder;
+    Object.assign(c, await post('chat', { id: c.id, ...f })); if (began && later) toast('This counts from your next message. The running answer goes on as it began.');
+  } else Object.assign(S.draft, f);
   fire('render');
 });
 const cur = () => S.view === 'chat' && S.chat ? S.chat : { ...S.draft, mode: S.mode, extra: {} };

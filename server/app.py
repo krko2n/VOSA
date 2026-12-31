@@ -361,6 +361,8 @@ class App:
             raise ValueError("Unknown permission mode.")
         if f.get("model") and f["model"] != "auto" and f["model"] not in self.models.models:
             raise ValueError("That model is not on this SSD.")
+        if f.get("project") and not self.db.one("select 1 from projects where id=?", f["project"]):
+            raise ValueError("This project is not there any more.")
         if f.get("project") and "folder" not in f:  # none on purpose: a new folder of its own
             f["folder"] = (self.db.one("select folder from projects where id=?", f["project"]) or {}).get("folder")
         if f.get("folder"):

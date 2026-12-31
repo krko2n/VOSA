@@ -121,7 +121,7 @@ on('settings', d => {  // changed here or in another window
   for (const m of ['chat', 'code']) if (d['perm.' + m]) S.perm[m] = d['perm.' + m];
   if (['home', 'chat'].includes(S.view) && !d.layout) render();
 });
-on('project', async () => { S.projects = (await get('state')).projects; side(); });
+on('project', async () => { S.projects = (await get('state')).projects; if (S.view.startsWith('project:') && !S.projects.some(p => 'project:' + p.id === S.view)) home(); else side(); });
 const files = guardErr(async () => { const id = S.chat?.id; if (!id) return; const [t, c] = await Promise.all([get('tree', { chat: id }), get('changes', { chat: id })]); if (S.chat?.id === id) { S.tree = t; S.changes = c; fire('running', { chat: id, n: t.running || 0 }); side(); fire('pickers'); fire('files'); } });
 on('chat-open', files); on('changes', d => { if (d.chat === S.chat?.id) files(); });
 on('online', async () => { const s = await get('state'); S.chats = s.chats; S.slots = s.slots; side(); });
