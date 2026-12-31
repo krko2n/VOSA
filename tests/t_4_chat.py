@@ -251,7 +251,8 @@ async def test_preview(v):
     d, c, q = await act(v, 990, "accept", "write_file", {"path": "index.html", "content": "<!doctype html><title>t</title><h1 id=x>Preview works</h1>"}, kind="code")
     await v.done(60)
     await v.post("test_script", chat=c, calls=[{"name": "run_command", "arguments": {
-        "command": "python -u -c \"import http.server as h;s=h.ThreadingHTTPServer(('127.0.0.1',11790),h.SimpleHTTPRequestHandler);print('http://127.0.0.1:11790/index.html',flush=True);s.serve_forever()\"",
+        "command": "python -u -c \"import http.server as h;H=type('H',(h.SimpleHTTPRequestHandler,),{'log_message':lambda s,*a:open('seen.txt','a').write(str(s.headers.get('Cookie'))+';')});"
+                   "s=h.ThreadingHTTPServer(('127.0.0.1',11790),H);print('http://localhost:11790/index.html',flush=True);s.serve_forever()\"",
         "background": True}}])
     await v.say("Start it")
     q = await v.ask_red(60)
@@ -265,6 +266,8 @@ async def test_preview(v):
             break
         await asyncio.sleep(0.25)
     check(f and await f.locator("#x").inner_text() == "Preview works", "the page the agent built shows in the preview pane")
+    seen = (d / "seen.txt").read_text()
+    check(set(seen.strip(";").split(";")) == {"None"}, f"the previewed program does not get the key of the window: {seen[:80]}")
     await v.shot("preview")
     await v.post("stop", chat=c)
     return "a page from a server the agent started shows in the pane"

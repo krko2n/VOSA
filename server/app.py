@@ -137,7 +137,7 @@ class App:
         if req.path == "/":
             r.headers["Content-Security-Policy"] = (
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; "
-                f"frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'")
+                f"frame-src 'self' http://127.0.0.1:* http://preview.localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'; frame-ancestors 'none'")
         r.headers["Cache-Control"] = "no-store"
         return r
 
@@ -281,6 +281,8 @@ class App:
         git = Path(chat["folder"]) / ".git"
         if git.is_file():  # a worktree: the file names the real place
             git = Path(chat["folder"]) / git.read_text("utf8").split("gitdir:")[-1].strip()
+            if guard.far(git, chat["folder"]):  # a project from the web must not lead to another computer
+                git = Path(chat["folder"])
         head = git / "HEAD"
         branch = head.read_text().strip().split("refs/heads/")[-1] if head.is_file() else None
         marks = {c["path"]: "new" if c["before"] is None else "M" for c in self.db.q("select path,before from changes where chat=? and status='open'", chat["id"])}
@@ -291,7 +293,7 @@ class App:
         p = guard.norm(path)
         roots = [str(OUTPUT), str(DATA / "uploads")] + [r["folder"] for r in self.db.q("select folder from chats where folder is not null union "
                                                                          "select folder from projects where folder is not null")]
-        if not any(guard.inside(p, r) for r in roots) or guard.SECRET_FILE.search(p.name):
+        if not any(guard.inside(p, r) for r in roots) or guard.secret(p.name):
             raise ValueError("VOSA does not show files from there.")
         return p
 
