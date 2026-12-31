@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -36,6 +37,7 @@ PORT = int(os.environ.get("VOSA_PORT") or 11700)
 TOKEN = os.environ.pop("VOSA_TOKEN", "") or secrets.token_urlsafe(32)
 DRAFT = {"id": "", "mode": "chat", "folder": None, "perm": None, "project": None, "extra": {}}  # what a new chat looks like
 FEATURES = ("pulse", "rewind", "inbox", "project", "learn", "safety", "parts", "chessgame", "browser", "websearch", "generate", "voice", "call", "skills", "importer", "compare", "understand", "getmodel", "canvas", "studio", "vault", "connectors", "desktop", "scene", "updates", "jarvis")  # each has install(app) and adds its own routes, tools and prompt lines
+SHOWN, SHOWN_LINES = 400_000, 1500  # letters of a file in the window, lines of one file in the review
 IMAGE = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 AUDIO = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".opus"}
 VIDEO = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
@@ -60,6 +62,7 @@ def _careful(f):
 class App:
     def __init__(self):
         self.sockets, self.port = set(), PORT
+        self.reviewing = asyncio.Lock()
         self.watchers = []  # (kind, data): parts of the server that want to know what the page is told
         self.db = DB()
         me.load(self.db)
@@ -72,10 +75,15 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
-        for c in self.db.q("select id from chats where state in ('working','needs you')"):  # VOSA ended in the middle of these answers
-            m = (self.db.messages(c["id"], llm=True) or [{"role": ""}])[-1]
-            if m["role"] == "assistant":
-                self.db.save_message(m["id"], m["text"], at_rest(m["blocks"]) + [{"type": "note", "id": uuid.uuid4().hex[:8], "text": "VOSA was closed before this answer was complete. Say 'continue' to go on."}], m["llm"], m["meta"])
+        self.interrupted()
+
+    def interrupted(self):
+        """Answers that were running when VOSA ended: say so, instead of a step that turns forever and a question nobody waits for."""
+        for c in self.db.q("select id from chats where state in ('working','needs you')"):
+            m = next((m for m in reversed(self.db.messages(c["id"], llm=True)) if m["role"] == "assistant"), None)
+            if m and not any(b.get("closed") for b in m["blocks"]):
+                blocks = at_rest(m["blocks"]) + [{"id": uuid.uuid4().hex[:8], "type": "note", "closed": True, "text": "VOSA was closed before this answer was complete. What was done until then is kept; write 'continue' to go on."}]
+                self.db.save_message(m["id"], m["text"], blocks, m["llm"], m["meta"])
         self.db.x("update chats set state='done' where state in ('working','needs you')")
 
     # ---------- events ----------
@@ -154,7 +162,7 @@ class App:
                      "limits", "library", "media", "about"):
             a.add_get(f"/api/{name}", getattr(self, "get_" + name))
         for name in ("chat", "send", "stop", "answer", "branch", "worktree", "settings", "memory", "review", "upload", "project", "compact", "load",
-                     "unload", "feedback", "reveal", "delete_chat", "context", "edit_file", "terminal"):
+                     "unload", "feedback", "reveal", "delete_chat", "context", "edit_file", "terminal", "terminal_stop"):
             a.add_post(f"/api/{name}", getattr(self, "post_" + name))
         if os.environ.get("VOSA_TEST"):  # this door does not exist outside the self-tests
             a.add_post("/api/test_script", self.post_test_script)
@@ -264,9 +272,13 @@ class App:
     async def get_changes(self, req):
         out = []
         for c in self.db.q("select * from changes where chat=? and status='open' order by created", req.query["chat"]):
-            add, rem = diffs.counts(c["before"], c["after"])
-            out.append({"id": c["id"], "path": c["path"], "add": add, "rem": rem, "new": c["before"] is None, "gone": c["after"] is None,
-                        "hunks": diffs.hunks(c["before"], c["after"])})
+            (add, rem), parts = await asyncio.to_thread(lambda c=c: (diffs.counts(c["before"], c["after"]), diffs.hunks(c["before"], c["after"])))
+            left = SHOWN_LINES
+            for k in parts:  # thousands of lines at once would freeze the window; nobody reads them there
+                k["more"], k["lines"] = max(0, len(k["lines"]) - left), k["lines"][:left]
+                left -= len(k["lines"])
+            out.append({"id": c["id"], "rev": _rev(c["after"]), "path": c["path"], "add": add, "rem": rem, "new": c["before"] is None, "gone": c["after"] is None,
+                        "hunks": parts})
         return _json(out)
 
     async def get_tree(self, req):
@@ -282,7 +294,7 @@ class App:
         head = git / "HEAD"
         branch = head.read_text().strip().split("refs/heads/")[-1] if head.is_file() else None
         marks = {c["path"]: "new" if c["before"] is None else "M" for c in self.db.q("select path,before from changes where chat=? and status='open'", chat["id"])}
-        return _json({"folder": chat["folder"], "branch": branch, "marks": marks, "files": [] if files == "(empty)" else files.split("\n")})
+        return _json({"folder": chat["folder"], "running": len(self.agent.background.get(chat["id"], [])), "branch": branch, "marks": marks, "files": [] if files == "(empty)" else files.split("\n")})
 
     def visible(self, path):
         """Files the window may show: the SSD's Output and data, project folders and folders of chats."""
@@ -295,7 +307,9 @@ class App:
 
     async def get_file(self, req):
         p = self.visible(req.query["path"])
-        return _json({"path": str(p), "name": p.name, "kind": file_kind(p.name), "text": readers.as_text(p)[:400_000] if file_kind(p.name) == "file" else None})
+        if file_kind(p.name) != "file":
+            return _json({"path": str(p), "name": p.name, "kind": file_kind(p.name), "text": None})
+        return _json({"path": str(p), "name": p.name, "kind": "file", "text": readers.as_text(p)[:SHOWN], "locked": await asyncio.to_thread(_locked, p, p.read_bytes())})
 
     async def get_raw(self, req):
         r = web.FileResponse(self.visible(req.query["path"]))
@@ -350,6 +364,7 @@ class App:
         if f.get("project") and not f.get("folder"):
             f["folder"] = (self.db.one("select folder from projects where id=?", f["project"]) or {}).get("folder")
         if f.get("folder"):
+            f["folder"] = _folder(f["folder"])
             await asyncio.to_thread(label_low, f["folder"])
         if d.get("id"):
             old = self.db.chat(d["id"])
@@ -407,6 +422,7 @@ class App:
         d = await req.json()
         self.there(d["chat"])
         c = self.db.branch(d["chat"], int(d["seq"]))
+        await asyncio.to_thread(self.agent.rewind.follow, d["chat"], c["id"])
         self.emit("chat", c)
         return _json(c)
 
@@ -460,19 +476,39 @@ class App:
         return _json({})
 
     async def post_review(self, req):
-        """Keep or reject a file, or one hunk of it."""
+        """Keep or reject a file, or one hunk of it. One after the other: a double click is one wish."""
         d = await req.json()
-        c = self.db.one("select * from changes where id=?", d["id"])
-        if not c:
-            raise ValueError("This change is not there any more. Reload the review.")
+        async with self.reviewing:
+            return await self._review(d)
+
+    async def _review(self, d):
+        c = self.db.one("select * from changes where id=? and status='open'", d["id"])
+        if not c or d.get("hunk") is not None and d.get("rev", _rev(c["after"])) != _rev(c["after"]):  # a second click: the parts have other numbers by now
+            self.emit("changes", {"chat": c["chat"]}) if c else None
+            return _json({"ok": False})
         if d["do"] == "keep":
             self.db.x("update changes set status='kept' where id=?", c["id"])
         else:
-            now = readers.as_text(c["path"]) if os.path.isfile(c["path"]) else None
-            if now != c["after"]:
-                raise ValueError("The file changed since this review was made. Reload the review.")
+            raw = Path(c["path"]).read_bytes() if os.path.isfile(c["path"]) else None
+            ext = Path(c["path"]).suffix
+            try:
+                now = None if raw is None else readers.of_bytes(ext, raw)
+            except Exception:
+                raise ValueError("The file is no text any more, so nothing was changed. Going back to an earlier message still restores it.") from None
+            if now != c["after"]:  # show it as it is now, so that the next click knows what it puts back
+                if now == c["before"]:
+                    self.db.x("update changes set status='rejected' where id=?", c["id"])
+                else:
+                    self.db.x("update changes set after=? where id=?", now, c["id"])
+                self.emit("changes", {"chat": c["chat"]})
+                raise ValueError("The file was changed since by you or another program. The review now shows it as it is; look at it and press again.")
             new = c["before"] if d.get("hunk") is None else diffs.reject(c["before"], c["after"], int(d["hunk"]))
-            r = await (self.sandbox.call("delete", path=c["path"]) if new is None else self.sandbox.call("write", path=c["path"], text=new))
+            data = self.agent.rewind.bytes_of(c, new) if new is not None else None
+            if data is None and new is not None:
+                if ext.lower() in readers.DOCS or raw is not None and not readers.whole(ext, raw):
+                    raise ValueError("This file is no plain text, so it can only go back as a whole. " + ("Press Reject all." if d.get("hunk") is not None else "Go back to an earlier message to restore it."))
+                data = readers.alike(raw, new)
+            r = await (self.sandbox.call("delete", path=c["path"]) if new is None else self.sandbox.call("write", path=c["path"], hex=data.hex()))
             if not r["ok"]:
                 raise RuntimeError(r["error"])
             if new == c["before"]:
@@ -487,8 +523,17 @@ class App:
         """The user edits a file in the canvas himself."""
         d = await req.json()
         p = self.visible(d["path"])
-        before = readers.as_text(p) if p.is_file() else None
-        r = await self.sandbox.call("write", path=str(p), text=d["text"])
+        raw = p.read_bytes() if p.is_file() else None
+        why = _locked(p, raw)
+        if why:
+            raise ValueError(why)
+        before = None if raw is None else readers.of_bytes(p.suffix, raw)
+        flat = lambda t: t if t is None else t.replace("\r\n", "\n").replace("\r", "\n")
+        if "was" in d and flat(d["was"]) != flat(before) and not d.get("force"):  # the agent or another program was quicker; the window asks what to do
+            return _json({"changed": True})
+        data = readers.alike(raw, d["text"])
+        d["text"] = readers.of_bytes(p.suffix, data)
+        r = await self.sandbox.call("write", path=str(p), hex=data.hex())
         if not r["ok"]:
             raise RuntimeError(r["error"])
         self.by_hand(p)
@@ -499,20 +544,23 @@ class App:
         """A command the user types himself in the terminal pane. It runs in the sandbox like the agent's."""
         d = await req.json()
         chat = self.there(d["chat"])
-        runs = self.agent.typed.setdefault(chat["id"], [])
-        if d.get("stop"):  # Ctrl+C, for a server or a program that does not end
-            for i in list(runs):
-                await self.sandbox.call("stop", target=i)
-            return _json({})
-        folder, mine = await self.agent.folder(chat), []
+        folder = await self.agent.folder(chat)
+        if not os.path.isdir(folder):
+            raise ValueError(f"The folder {folder} does not exist any more. Pick another one under the message box.")
         self.emit("terminal", {"chat": chat["id"], "cmd": d["cmd"], "cwd": folder})
-        try:
-            r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}), on_start=lambda i: (mine.append(i), runs.append(i)),
-                                        cmd=d["cmd"], cwd=folder, timeout=900)
-        finally:
-            for i in mine:
-                runs.remove(i)
+        ids = []
+        r = await self.sandbox.call("command", on_stream=lambda t: self.emit("terminal", {"chat": chat["id"], "text": t}),
+                                    on_start=lambda i: (ids.append(i), self.agent.runs(chat["id"], i)), cmd=d["cmd"], cwd=folder)  # no time limit: it may be a server, and there is a Stop button
+        if not r.get("left"):
+            self.agent.ran(chat["id"], ids)
+        if r.get("error"):
+            self.emit("terminal", {"chat": chat["id"], "text": r["error"] + "\n"})
         return _json({"code": r.get("code"), "error": r.get("error")})
+
+    async def post_terminal_stop(self, req):
+        """Ends what runs beside the chat: commands typed in the terminal pane and servers the agent started."""
+        await self.agent.end_background((await req.json())["chat"])
+        return _json({})
 
     async def post_upload(self, req):
         out = []
@@ -543,7 +591,7 @@ class App:
         name = d["name"].strip()
         if not name:
             raise ValueError("Give the project a name.")
-        folder = d.get("folder") or str(OUTPUT / (slug(name) or "project"))
+        folder = _folder(d["folder"]) if d.get("folder") else str(OUTPUT / (slug(name) or "project"))
         await asyncio.to_thread(label_low, folder)
         pid = uuid.uuid4().hex[:10]
         self.db.x("insert into projects values(?,?,?,?,?)", pid, name, folder, d.get("instructions", ""), time.time())
@@ -600,6 +648,35 @@ class App:
         self.db.delete_chat(cid)
         self.emit("chat_gone", {"id": cid})
         return _json({})
+
+
+def _folder(p):
+    """A folder as the user typed or pasted it: "Copy as path" of Windows puts quotes round it, and a bar at the end or the other slashes would make the same folder a different one."""
+    p = os.path.normpath(p.strip().strip('"').strip())
+    if not os.path.isabs(p):
+        raise ValueError("Give the whole path of the folder, for example E:\\my-project.")
+    if os.path.isfile(p):
+        raise ValueError("This is a file. Give the folder it is in.")
+    return p
+
+
+def _rev(text):
+    """A short name for one state of a text."""
+    return zlib.crc32((text or "").encode("utf8", "replace"))
+
+
+def _locked(p, raw):
+    """Why the window may show this file but not save it, or nothing. Saving writes what is in the box, so the box must hold all of it."""
+    if raw is None:
+        return ""
+    if p.suffix.lower() in readers.DOCS:
+        return f"This is {readers.DOCS[p.suffix.lower()]}. Here you see only its text; change it in its own program or ask the agent."
+    try:
+        if len(readers.of_bytes(p.suffix, raw)) > SHOWN:
+            return "This file is too long to be changed here. You see its beginning."
+    except ValueError as e:
+        return str(e)
+    return "" if readers.whole(p.suffix, raw) else "This file has characters that would be lost, so it can only be read here."
 
 
 def _json(d):

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+import readers
 from paths import DEV, NODE_DIR, PYTHON, SCRATCH
 
 OFF = set(filter(None, os.environ.get("VOSA_CRAFT_OFF", "").split(",")))
@@ -48,12 +49,14 @@ def on(part):
 
 
 # ---------- calls ----------
-def arguments(text, schema):
-    """The arguments of a call. A missing bracket at the end and the usual other names are put right; the rest is an error in plain words."""
+def arguments(text, schema, cut=False):
+    """The arguments of a call. A missing bracket at the end and the usual other names are put right; the rest is an error in plain words. cut: the model did not come to the end of its answer."""
     try:
         a = json.loads(text or "{}")
     except ValueError:
         a = None
+        if cut:  # half a text must not replace a whole file
+            raise ValueError("The call was cut off before its end, so nothing was done. Send it again; write a long file in parts: first a short one, then add to it with edit_file.") from None
         for end in ('"}', "}", "]}", '"]}', "}}") if on("errors") else ():
             try:
                 a = json.loads(text + end)
@@ -69,7 +72,7 @@ def arguments(text, schema):
     if on("errors") and props:
         for k in [k for k in a if k not in props and ALIAS.get(k) in props and ALIAS[k] not in a]:
             a[ALIAS[k]] = a.pop(k)
-        gone = [k for k in p.get("required") or [] if k not in a]
+        gone = [k for k in p.get("required") or [] if a.get(k) is None]
         if gone:
             raise ValueError(f"{schema['name']} needs {', '.join(p['required'])}. Missing: {', '.join(gone)}. You sent: {', '.join(a) or 'nothing'}.")
     return a
@@ -81,13 +84,12 @@ def swap(text, old, new):
     if not old:
         return None, "old_text is empty. Use write_file for a new file, or give the text that stands before the new part."
     n = text.count(old)
-    if n == 1:
+    if n == 1 and ("\r\n" not in text or "\n" not in new):
         return text.replace(old, new, 1), ""
     if not on("errors"):
         return None, f"old_text occurs {n} times; it must occur exactly once. Read the file and copy the text exactly."
-    crlf = "\r\n" in text
     flat, o, w = (x.replace("\r\n", "\n") for x in (text, old, new))
-    back = (lambda s: s.replace("\n", "\r\n")) if crlf else (lambda s: s)
+    back = lambda s: readers.ends(text, s)
     n = flat.count(o)
     if n == 1:
         return back(flat.replace(o, w, 1)), ""

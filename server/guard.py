@@ -270,6 +270,7 @@ def describe(action, project):
         if kind != "read" and any(p.drive.upper() == SYSTEM_DRIVE for p in paths):
             out["protected"], out["why"] = "c-drive", "It would change something on the C: drive."
         out["secret"], out["share"] = any(secret(p.name) for p in paths), any(far(p, project) for p in paths)
+        out["history"] = kind != "read" and any(".git" in (x.lower() for x in p.parts) for p in paths)
     elif module == "commands":
         out["class"] = c = classify_command(action["command"])
         cmd, code = without_texts(plain(action["command"]))
@@ -309,6 +310,9 @@ def decide(mode, d):
         return "ask", "This sends or changes something in your account."
     if mode == "yolo":
         return "allow", ""
+    if d.get("history"):
+        why = "It would change the version history of the project (the folder .git)."
+        return ("block", why) if mode == "auto" else ("ask", why)
     if d.get("secret"):
         return ("block", "This file holds secrets.") if mode == "auto" else ("ask", "This file holds secrets.")
     if look:
@@ -363,6 +367,6 @@ def decide_for(mode, value, d):
         return "ask", SHARED
     if value == "ask":
         return ("allow", "") if (d["kind"] == "look" or d.get("class") == "read") and not d.get("secret") else ("ask", "")
-    if d.get("secret"):
-        return "ask", "This file holds secrets."
+    if d.get("secret") or d.get("history"):
+        return "ask", "This file holds secrets." if d.get("secret") else "It would change the version history of the project (the folder .git)."
     return ("ask", "This is outside the project folder.") if d["outside"] and row(d) != "read" else ("allow", "")

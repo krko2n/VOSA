@@ -68,25 +68,24 @@ const under = (c, l) => {
 const commit = () => {
   const first = !S.tree?.branch, i = h('input.field', { id: 'commit-text', value: S.chat.title || '' });
   dialog('Commit these changes', [h('p.t2', {}, `${S.changes.length} ${S.changes.length === 1 ? 'file' : 'files'} from this session. Other changes in the folder stay out of it. Nothing is sent anywhere.` + (first ? ' This folder has no version control yet, so VOSA starts it here with git.' : ` Branch: ${S.tree.branch}.`)), h('label', {}, 'What changed'), i],
-    [{ label: first ? 'Start git and commit' : 'Commit', run: async () => { const r = await post('commit', { chat: S.chat.id, message: i.value, init: first }); toast(`${r.files} ${r.files === 1 ? 'file' : 'files'} committed as ${r.commit}`); fire('chat-open'); } }]);
+    [{ label: first ? 'Start git and commit' : 'Commit', run: async () => { const r = await post('commit', { chat: S.chat.id, message: i.value, init: first }); toast(`${r.files} ${r.files === 1 ? 'file' : 'files'} committed as ${r.commit}` + (r.left ? `. ${r.left} ${r.left === 1 ? 'is' : 'are'} ignored by git or unknown to it and stayed out` : '')); fire('chat-open'); } }]);
 };
-const review = (id, what, hunk) => guardErr(() => post('review', { id, do: what, hunk }));
+const review = (c, what, hunk) => guardErr(() => post('review', { id: c.id, do: what, hunk, rev: c.rev }));
 const file = c => h('div.dfile', { 'data-file': c.path }, h('header', {}, h('span', { style: 'overflow:hidden;text-overflow:ellipsis' }, c.path.split('\\').slice(-2).join('\\')), h('span.add', {}, '+' + c.add), h('span.del', {}, '\u2212' + c.rem), h('span.spacer'),
-  h('button.btn', { 'data-do': 'reject', onclick: review(c.id, 'reject') }, c.new ? 'Remove file' : c.gone ? 'Restore file' : 'Reject all'), h('button.btn', { 'data-do': 'keep', onclick: review(c.id, 'keep') }, 'Keep')),
-  c.hunks.map(k => h('div.hunk', { 'data-hunk': k.id }, h('header', {}, 'Line ' + k.at, h('span.spacer'), !c.new && !c.gone && h('button.btn.ghost', { 'data-do': 'reject-hunk', onclick: review(c.id, 'reject', k.id) }, 'Reject this part')),
-    k.lines.map(l => [h('div.dl', { class: l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : '', 'data-line': l[0] + (l[2] || l[1]), onclick: () => { if (getSelection().toString()) return; S.saying = c.path + ':' + l[0] + (l[2] || l[1]); refresh('changes')(); } }, h('i', {}, l[1] || ''), h('i', {}, l[2] || ''), h('b', {}, l[0] === ' ' ? '' : l[0]), h('span', {}, l[3])), under(c, l)]))));
+  h('button.btn', { 'data-do': 'reject', onclick: review(c, 'reject') }, c.new ? 'Remove file' : c.gone ? 'Restore file' : 'Reject all'), h('button.btn', { 'data-do': 'keep', onclick: review(c, 'keep') }, 'Keep')),
+  c.hunks.map(k => h('div.hunk', { 'data-hunk': k.id }, h('header', {}, 'Line ' + k.at, h('span.spacer'), !c.new && !c.gone && h('button.btn.ghost', { 'data-do': 'reject-hunk', onclick: review(c, 'reject', k.id) }, 'Reject this part')),
+    k.lines.map(l => [h('div.dl', { class: l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : '', 'data-line': l[0] + (l[2] || l[1]), onclick: () => { if (getSelection().toString()) return; S.saying = c.path + ':' + l[0] + (l[2] || l[1]); refresh('changes')(); } }, h('i', {}, l[1] || ''), h('i', {}, l[2] || ''), h('b', {}, l[0] === ' ' ? '' : l[0]), h('span', {}, l[3])), under(c, l)]), k.more ? h('p.empty', { style: 'padding:6px 12px' }, `${k.more.toLocaleString('en-US')} more lines; open the file to see them.`) : null)));
 on('files', () => { const p = document.querySelector('.ptab[data-tab="changes"]'); if (p) env.render(); });
 
 // ---------- terminal ----------
-const running = {};  // chat id -> commands typed here that have not ended
 bodies.terminal = () => {
-  const id = S.chat?.id, out = h('div.term', { id: 'term' }, (S.term[id] || []).map(line)), i = h('input', { 'aria-label': 'Command', placeholder: id ? 'Type a command' : 'Start a session first', disabled: !id, onkeydown: guardErr(async e => {
-    if (e.key === 'c' && e.ctrlKey && i.selectionStart === i.selectionEnd && running[id]) return stop();
-    if (e.key === 'Enter' && i.value.trim()) { const cmd = i.value; i.value = ''; running[id] = (running[id] || 0) + 1; shown(); try { await post('terminal', { chat: id, cmd }); } finally { running[id]--; shown(); } } }) });
-  const stop = guardErr(() => post('terminal', { chat: id, stop: true })), shown = () => { const b = document.getElementById('term-stop'); if (b) b.hidden = !running[S.chat?.id]; };
+  const id = S.chat?.id, stop = guardErr(() => post('terminal_stop', { chat: id })), out = h('div.term', { id: 'term' }, (S.term[id] || []).map(line)), i = h('input', { 'aria-label': 'Command', placeholder: id ? 'Type a command' : 'Start a session first', disabled: !id, onkeydown: guardErr(async e => {
+    if (e.key === 'c' && e.ctrlKey && i.selectionStart === i.selectionEnd && S.running?.[id]) return stop();
+    if (e.key === 'Enter' && i.value.trim()) { const cmd = i.value; i.value = ''; await post('terminal', { chat: id, cmd }); } }) });
   setTimeout(() => { out.scrollTop = out.scrollHeight; });
-  return own(h('div', { style: 'display:contents', 'data-key': 'terminal' }, out, h('div.termin', {}, '>', i, h('button.btn.ghost', { id: 'term-stop', style: 'height:24px;font-size:13px', title: 'Stop what runs here (Ctrl+C)', hidden: !running[id], onclick: stop }, 'Stop'))), 'terminal ' + id);
+  return own(h('div', { style: 'display:contents', 'data-key': 'terminal' }, out, h('div.termin', {}, '>', i, h('button.btn.ghost', { id: 'term-stop', hidden: !S.running?.[id], title: 'End the commands and servers that run in this session', onclick: stop }, 'Stop'))), 'terminal ' + id);
 };
+on('running', d => { (S.running ??= {})[d.chat] = d.n; const b = document.getElementById('term-stop'); if (b && d.chat === S.chat?.id) b.hidden = !d.n; });
 const line = x => x.cmd ? h('div', {}, h('span.p', {}, `${x.cwd}> ${x.cmd}`)) : h('span', {}, x.text);
 on('terminal', d => { const t = S.term[d.chat] ??= []; if (d.text) d.text = d.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n/g, '\n'); t.push(d); if (t.length > 3000) t.splice(0, 1000); const el = document.getElementById('term'); if (el && d.chat === S.chat?.id) { el.append(line(d)); el.scrollTop = el.scrollHeight; } });
 
@@ -103,6 +102,7 @@ bodies.preview = () => {
 on('preview', d => { (S.preview ??= {})[d.chat] = d.url; if (d.chat === S.chat?.id) show('preview'); });
 
 // ---------- one file, editable ----------
+const drafts = {}, same = (a, b) => a === b || a === b?.replace(/\r\n?/g, '\n');  // what was typed and not saved stays, whatever else is opened or changes meanwhile; a text box has no \r
 bodies.files = () => {
   const f = S.file; if (!f) return h('div.pbody', {}, h('p.empty', {}, 'Pick a file in the sidebar.'));
   const raw = '/api/raw?path=' + encodeURIComponent(f.path);
@@ -111,11 +111,17 @@ bodies.files = () => {
   if (f.kind === 'video') return h('div.pbody', {}, h('video', { src: raw, controls: true, style: 'width:100%' }));
   const live = /\.(html?|svg|md)$/i.test(f.name), view = live && (f.view ?? true), code = S.chat && S.mode === 'chat' && h('button.btn.ghost', { id: 'open-in-code', onclick: () => fire('to-code') }, icon('code', 'sm'), 'Open in Code');
   const seg = live && h('div.seg', { style: 'margin:10px 14px 0;align-self:flex-start' }, [['Preview', true], ['Edit', false]].map(([n, v]) => h('button', { class: view === v ? 'on' : '', onclick: () => { f.view = v; env.render(); } }, n)));
-  const sig = ['file', f.path, f.text, view, f.t, S.mode, !!S.chat];
-  if (view) return own(h('div', { style: 'display:contents', 'data-key': 'file' }, seg, /\.md$/i.test(f.name) ? h('div.pbody.answer', { id: 'canvas-view' }, markdown(f.text, null, true)) : h('iframe.frame', { id: 'canvas-view', title: f.name, sandbox: 'allow-scripts allow-forms', src: '/api/page?path=' + encodeURIComponent(f.path) + '&t=' + (f.t ||= Date.now()) }), h('div', { style: 'display:flex;gap:8px;padding:0 12px 10px' }, code)), sig);
-  const t = h('textarea', { id: 'canvas', value: f.text, spellcheck: false, 'aria-label': f.name, style: 'flex:1;min-height:0;padding:12px 16px;font:13.5px/1.65 var(--mono);resize:none;user-select:text;-webkit-user-select:text', oninput: () => { save.disabled = t.value === f.text; } });
-  const save = h('button.btn', { disabled: true, onclick: guardErr(async () => { await post('edit_file', { path: f.path, text: t.value }); f.text = t.value; f.t = Date.now(); save.disabled = true; toast('Saved'); fire('chat-open'); }) }, 'Save');
-  return own(h('div', { style: 'display:contents', 'data-key': 'file' }, seg, t, h('div', { style: 'display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--line)' }, save, h('button.btn.ghost', { onclick: () => { navigator.clipboard.writeText(t.value); toast('Copied'); } }, 'Copy'), code)), sig);
+  const sig = ['file', f.path, f.text, view, view && drafts[f.path]?.text, f.t, S.mode, !!S.chat];
+  if (view) return own(h('div', { style: 'display:contents', 'data-key': 'file' }, seg, /\.md$/i.test(f.name) ? h('div.pbody.answer', { id: 'canvas-view' }, markdown(drafts[f.path]?.text ?? f.text, null, true)) : h('iframe.frame', { id: 'canvas-view', title: f.name, sandbox: 'allow-scripts allow-forms', src: '/api/page?path=' + encodeURIComponent(f.path) + '&t=' + (f.t ||= Date.now()) }), h('div', { style: 'display:flex;gap:8px;padding:0 12px 10px' }, code)), sig);
+  const t = h('textarea', { id: 'canvas', value: drafts[f.path]?.text ?? f.text, spellcheck: false, 'aria-label': f.name, style: 'flex:1;min-height:0;padding:12px 16px;font:13.5px/1.65 var(--mono);resize:none;user-select:text;-webkit-user-select:text', readOnly: !!f.locked, oninput: () => { if (same(t.value, f.text)) delete drafts[f.path]; else drafts[f.path] = { text: t.value, was: drafts[f.path]?.was ?? f.text }; save.disabled = !drafts[f.path]; } });
+  const save = h('button.btn', { disabled: !drafts[f.path], onclick: guardErr(() => write()) }, 'Save');
+  const write = async force => {
+    const r = await post('edit_file', { path: f.path, text: t.value, was: drafts[f.path]?.was ?? f.text, force });
+    if (r.changed) return void dialog('This file was changed in the meantime', h('p.t2', {}, `The agent or another program has changed ${f.name} since you began to write. Saving replaces its version with yours.`),
+      [{ label: 'Load the new version', cls: ' ', run: () => { delete drafts[f.path]; openFile(f.path); } }, { label: 'Save mine', run: () => write(true) }]);
+    f.text = t.value; delete drafts[f.path]; f.t = Date.now(); save.disabled = true; toast('Saved'); fire('chat-open');
+  };
+  return own(h('div', { style: 'display:contents', 'data-key': 'file' }, seg, t, h('div', { style: 'display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--line);align-items:center' }, f.locked ? h('span.t3', { id: 'locked', style: 'font-size:13px' }, f.locked) : save, h('button.btn.ghost', { onclick: () => { navigator.clipboard.writeText(t.value); toast('Copied'); } }, 'Copy'), code)), sig);
 };
 export const openFile = guardErr(async path => { S.file = await get('file', { path }); show('files'); });
 on('open-file', openFile);
