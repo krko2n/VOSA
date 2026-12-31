@@ -108,7 +108,8 @@ class Agent:
         self.tasks = {}       # chat id -> running turn
         self.commands = {}    # chat id -> worker id of the running command
         self.background = {}  # chat id -> worker ids of servers it started
-        self.sandbox.on_end = lambda i: [self.ran(c, [i]) for c, have in list(self.background.items()) if i in have]
+        if sandbox:  # not in tests of single parts
+            self.sandbox.on_end = lambda i: [self.ran(c, [i]) for c, have in list(self.background.items()) if i in have]
         self.gpu = asyncio.Lock()
         self.photo = (None, {}, {})  # the files of a project as they were before the last command
         self.wide = set()      # chats whose folder is too big for that; said once
