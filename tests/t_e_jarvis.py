@@ -273,6 +273,7 @@ async def test_jarvis_orders(v):
     await do("Cancel the reminder")
     await said(v, "is off")
     # a question for the model, spoken sentence by sentence
+    await wait(lambda: _idle(v), "the sentence before is spoken, else it is counted too")
     await now(v, script=[{"text": "Canberra. It lies between Sydney and Melbourne."}], clear=True)
     await do("What is the capital of Australia?")
     await said(v, "Melbourne")
