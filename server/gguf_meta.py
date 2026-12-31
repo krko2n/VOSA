@@ -21,7 +21,7 @@ def read_meta(path):
     if _heads is None:
         try:
             _heads = json.loads(HEADS.read_text("utf8"))
-            assert all(len(v) == 3 for v in _heads.values())
+            assert all(len(v) == 3 and isinstance(v[2], dict) for v in _heads.values())
         except (OSError, ValueError, AttributeError, TypeError, AssertionError):
             _heads = {}
     k = Path(path).as_posix().split(":")[-1]  # the letter of the drive is another one on every PC

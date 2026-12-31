@@ -115,7 +115,7 @@ def _key(name, driver, cuda):
 def _found():
     try:
         d = json.loads(FOUND.read_text("utf8"))
-        return d if isinstance(d, dict) else {}
+        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
 
