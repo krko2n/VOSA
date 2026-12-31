@@ -36,23 +36,24 @@ class Inbox:
         """Called when an answer is complete: the first message in line starts the next one."""
         w = self.items(chat)
         if w and chat not in self.agent.tasks and self.db.chat(chat):
-            x = self.take(w[0]["id"])
-            self.agent.start(chat, x["text"], x["files"], x["flow"])
+            self.agent.start(chat, w[0]["text"], w[0]["files"], w[0]["flow"])
+            self.take(w[0]["id"])  # only when it has really started, else it would be lost
 
     async def get(self, req):
         return web.json_response(self.items(req.query["chat"]))
 
     async def post(self, req):
         d = await req.json()
-        x = self.take(d["id"])
-        if not x:
+        r = self.db.one("select chat from waiting where id=?", d["id"])
+        if not r:
             return web.json_response({"ok": False})
-        if d["do"] == "now":
+        x = next(i for i in self.items(r["chat"]) if i["id"] == d["id"])
+        if d["do"] == "now":  # it leaves the line only when somebody has it, and keeps its place otherwise
             if x["chat"] not in self.agent.tasks:
                 self.agent.start(x["chat"], x["text"], x["files"], x["flow"])
             elif x["files"] or x["flow"] or not self.agent.steer(x["chat"], x["text"]):
-                self.add(x["chat"], x["text"], x["files"], x["flow"])
-                raise ValueError("This message has files or a task of its own, so it waits for its turn.")
+                raise ValueError("This message has files or a task of its own, so it waits for its turn." if x["files"] or x["flow"] else "The answer that is running cannot read messages. This one waits for its turn.")
+        self.take(x["id"])
         return web.json_response({"ok": True, "text": x["text"], "files": x["files"]})
 
 
