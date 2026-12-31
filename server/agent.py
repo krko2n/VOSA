@@ -954,24 +954,30 @@ class Agent:
             if url:
                 self.emit("preview", {"chat": chat["id"], "url": url[0]})
             return ("It ended already.\n" if task.done() else "Running in the background.\n") + "".join(seen)[-3000:]
-        if outside:
-            r = await self.sandbox.outside_once("command", "allowed by the user", cmd=cmd, cwd=folder, **sh, timeout=limit)
-            stream(r.get("out", ""))
-        else:
-            for pause in (0, 1, 3):  # the Linux shell cannot start with low rights while the same one runs with normal rights; that is mostly over in a moment
-                await asyncio.sleep(pause)
-                said[0] = time.time()
-                guardian = asyncio.create_task(watch())
-                try:
-                    r = await self.sandbox.call("command", on_stream=stream, on_start=lambda i: self.commands.__setitem__(chat["id"], i),
-                                                cmd=cmd, cwd=folder, **sh, timeout=max(limit, quiet or 0))
-                finally:
-                    guardian.cancel()
-                if "bash" not in sh or "NtCreateDirectoryObject" not in r.get("out", "")[:900]:
-                    break
-            if "bash" in sh and "NtCreateDirectoryObject" in r.get("out", "")[:900]:
-                r = await self.sandbox.call("command", on_stream=stream, on_start=lambda i: self.commands.__setitem__(chat["id"], i), cmd=typed, cwd=folder, timeout=limit, memory=memory)
-                r["out"] = "(The Linux shell was not available, so this ran in cmd.)\n" + r.get("out", "")
+        try:
+            if outside:
+                r = await self.sandbox.outside_once("command", "allowed by the user", cmd=cmd, cwd=folder, **sh, timeout=limit)
+                stream(r.get("out", ""))
+            else:
+                for pause in (0, 1, 3):  # the Linux shell cannot start with low rights while the same one runs with normal rights; that is mostly over in a moment
+                    await asyncio.sleep(pause)
+                    said[0] = time.time()
+                    guardian = asyncio.create_task(watch())
+                    try:
+                        r = await self.sandbox.call("command", on_stream=stream, on_start=lambda i: self.commands.__setitem__(chat["id"], i),
+                                                    cmd=cmd, cwd=folder, **sh, timeout=max(limit, quiet or 0))
+                    finally:
+                        guardian.cancel()
+                    if "bash" not in sh or "NtCreateDirectoryObject" not in r.get("out", "")[:900]:
+                        break
+                if "bash" in sh and "NtCreateDirectoryObject" in r.get("out", "")[:900]:
+                    r = await self.sandbox.call("command", on_stream=stream, on_start=lambda i: self.commands.__setitem__(chat["id"], i), cmd=typed, cwd=folder, timeout=limit, memory=memory)
+                    r["out"] = "(The Linux shell was not available, so this ran in cmd.)\n" + r.get("out", "")
+        except asyncio.CancelledError:  # Stop in the middle: what it had written by then belongs into the review and can be taken back too
+            self.commands.pop(chat["id"], None)
+            if before is not None and await whole(self._compare, chat, turn, folder, before, raw):
+                self.emit("changes", {"chat": chat["id"]})
+            raise
         self.commands.pop(chat["id"], None)
         if was:
             self.pulse.phase(chat["id"], was[0], **was[1])
