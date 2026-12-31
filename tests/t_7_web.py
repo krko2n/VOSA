@@ -193,7 +193,8 @@ async def test_search_down(v):
     site()
     await p.fill("#searxng", SITE)
     await p.click("#searxng-save")
-    await v.until("() => /Works: 3/.test(document.getElementById('searxng-out').textContent)", timeout=20)
+    said = await v.until("() => { const t = document.getElementById('searxng-out').textContent; return t && t !== 'Checking' && t; }", timeout=20)
+    check("Works: 3" in said, f"the test of the address says {said!r}; asked was {(await v.get('settings'))['searxng']!r}, the site got {HITS[-3:]}")
     await v.home()
     c = await new(v, perm="auto", title="search up")
     async with Watch(v) as w:

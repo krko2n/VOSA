@@ -3,6 +3,11 @@ run/
 cache/
 temp/
 home/
+/skills/
+/plugins/
+/helpers/
+/skills.incoming/
+/plugins.incoming/
 data/
 downloads/
 logs/

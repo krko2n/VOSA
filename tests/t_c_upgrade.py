@@ -164,7 +164,7 @@ async def test_queue(v):
         check(await p.locator("#halt").is_visible(), "no stop button beside the text")
         await p.press(".composer textarea", "Enter")
         await v.until("t => [...document.querySelectorAll('.wait .tx')].some(e => e.textContent === t)", t, 5)
-    check(await p.input_value(".composer textarea") == "", "the text stayed in the box")
+    await v.until("() => document.querySelector('.composer textarea').value === ''", None, 5)  # the line can show a moment before the box is emptied
     await p.locator('.wait:has-text("wrong message") [data-do="drop"]').click()
     await p.locator('.wait:has-text("third message") [data-do="edit"]').click()
     await v.until("() => document.querySelector('.composer textarea').value === 'third message' && document.querySelectorAll('.wait').length === 1", None, 5)

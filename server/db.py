@@ -32,6 +32,8 @@ class DB:
         self.c = sqlite3.connect(path or DATA / "vosa.db", check_same_thread=False)
         self.c.row_factory = sqlite3.Row
         self.c.execute("pragma journal_mode=wal")
+        self.c.execute("pragma synchronous=normal")  # with WAL a crash of VOSA loses nothing and nothing can break; only a power cut may take the last moments. Waiting for the SSD at every small write is gone
+        self.rows = {}  # message id -> its row in the search index, which cannot look up an id without reading all of itself
         self.c.executescript(SCHEMA)
 
     def q(self, sql, *a):
@@ -92,7 +94,7 @@ class DB:
             now = time.time()
             self.c.execute("insert into messages values(?,?,?,?,?,?,?,?,?)", (mid, chat, seq, role, text, json.dumps(blocks or []),
                                                                          json.dumps(llm or []), json.dumps(meta or {}), now))
-            self.c.execute("insert into fts values(?,?,?)", (text, mid, chat))
+            self.rows[mid] = self.c.execute("insert into fts values(?,?,?)", (text, mid, chat)).lastrowid
             self.c.execute("update chats set updated=? where id=?", (now, chat))
             self.c.commit()
         return mid
@@ -101,11 +103,14 @@ class DB:
         with self.lock:
             self.c.execute("update messages set text=?,blocks=?,llm=?,meta=? where id=?",
                            (text, json.dumps(blocks), json.dumps(llm), json.dumps(meta), mid))
-            self.c.execute("update fts set text=? where msg=?", (text, mid))
+            if mid not in self.rows:
+                r = self.c.execute("select rowid from fts where msg=?", (mid,)).fetchone()
+                self.rows[mid] = r[0] if r else -1
+            self.c.execute("update fts set text=? where rowid=? and msg=?", (text, self.rows[mid], mid))
             self.c.commit()
 
     def messages(self, chat, llm=False):
-        out = self.q("select * from messages where chat=? order by seq", chat)
+        out = self.q(f"select id,chat,seq,role,text,blocks,{'llm' if llm else 'null as llm'},meta,created from messages where chat=? order by seq", chat)
         for m in out:
             m["blocks"], m["meta"] = json.loads(m["blocks"]), json.loads(m["meta"] or "{}")
             m["llm"] = json.loads(m["llm"]) if llm else None

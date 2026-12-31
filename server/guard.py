@@ -3,7 +3,7 @@ prompt can switch a question off. Result: allow, ask (red card, work waits) or b
 import os
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from paths import OUTPUT, SYSTEM_DRIVE
 
@@ -128,6 +128,37 @@ def inside(p, folder):
         return False
     a, b = str(p).lower(), str(Path(os.path.realpath(folder))).lower().rstrip("\\")
     return a == b or a.startswith(b + "\\")
+
+
+PATH_KEY = re.compile(r"(?<!pro)file|path|folder|director|(^|_)dir(_|$)", re.I)  # names of arguments that hold a place on the disk
+
+
+def files_named(value, bases, key=""):
+    """The files and folders that the arguments of a plugin's tool name, whatever the arguments are called: each text, or part of one, that exists on the
+    disk (seen from one of the bases), is written like C:\\... or stands under a name like file or path."""
+    if isinstance(value, dict):
+        return list(dict.fromkeys(p for k, v in value.items() for p in files_named(str(k), bases) + files_named(v, bases, str(k))))
+    if isinstance(value, (list, tuple)):
+        return list(dict.fromkeys(p for v in value for p in files_named(v, bases, key)))
+    if not isinstance(value, str):
+        return []
+    parts = re.split(r"[;,|?\n]", value) + [m[2] or m[3] for m in re.finditer(r"""(["'`])(.+?)\1|((?<![A-Za-z])[A-Za-z]:[\\/][^"'`<>|?;,\s]*)""", value)]
+    out = {}
+    for i, s in enumerate([value, *parts]):
+        s = s.strip().strip("\"'`")
+        if s.lower().startswith("file:"):
+            s = unquote(re.sub(r"^file:(//(localhost)?(?=/))?(/(?=[a-z]:))?", "", s, flags=re.I))
+        if not s or re.match(r"[a-z][\w+.-]+://", s, re.I):
+            continue
+        s = os.path.expanduser(os.path.expandvars(s))
+        s = re.sub(r"(?<=[^\\/]{2}):[^\\/]*$", "", s).rstrip(" .") or s  # Windows opens "a.txt::$DATA" and "a.txt." as a.txt
+        there = [p for p in (os.path.join(str(b), s) for b in bases) if os.path.exists(p)]
+        if there and i == 0:  # the whole text is one place: its words are nothing else
+            return list(dict.fromkeys(there))
+        if not there and (ANY_PATH.match(s) or i == 0 and PATH_KEY.search(key)):
+            there = [os.path.join(str(bases[0]), s)]
+        out.update(dict.fromkeys(there))
+    return list(out)
 
 
 def url_risk(url, title="", text=""):

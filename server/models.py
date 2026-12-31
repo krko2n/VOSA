@@ -1,8 +1,10 @@
 """Starts and stops llama-server processes. One main model at a time; a second slot only when it fits."""
 import asyncio
+import contextlib
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -18,6 +20,7 @@ from lowrun import (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT
 from paths import CACHE, LOGS, MODELS_LLM
 
 SAVED = CACHE / "slots"
+HELD = SAVED / f"held-{os.getpid()}.bin"  # with its own number, so that a second VOSA does not touch the file of the first
 SAVED.mkdir(parents=True, exist_ok=True)
 
 PORTS = {k: p + 100 * int(os.environ.get("VOSA_TEST_SLOT") or 0) for k, p in {"main": 11710, "second": 11711, "checker": 11712}.items()}
@@ -85,8 +88,15 @@ class Manager:
     beside = False  # Jarvis is on: every model leaves room for the hearing
 
     def __init__(self, hw, emit=lambda *a: None):
+        import psutil
         self.hw, self.emit = hw, emit
         self.models = catalog.load()
+        self.held = None  # the file with the read state, while a model is loaded again with more memory
+        for old in SAVED.glob("held-*.bin"):  # left behind when VOSA was ended while it held one
+            n = old.stem[5:]
+            if not n.isdigit() or int(n) == os.getpid() or not psutil.pid_exists(int(n)):
+                with contextlib.suppress(OSError):
+                    old.unlink()
         self.slots = {n: Slot(n) for n in PORTS}
         self.history = []  # (time, event, slot, model): the tests read the order of swaps from here
         self.http, self.freed = None, 0.0
@@ -190,6 +200,47 @@ class Manager:
             old.unlink(missing_ok=True)
         return ok
 
+    async def hold(self, mid):
+        """Before the same model is loaded again with more memory: all it has read so far goes to the SSD. Returns the file, or None when it is not worth it or does not fit."""
+        s = self.slots["main"]
+        if s.model != mid or s.state != "ready" or s.used_ctx < 4000:
+            return None
+        f = HELD
+        try:
+            need = s.used_ctx * max(self.models[mid]["kv_bytes_per_token"], 1) * 1.2 + 2 * 2**30  # with room to spare for what hybrid models keep beside it
+            if shutil.disk_usage(SAVED).free < need:
+                return None
+            http = await self.session()
+            async with http.post(s.url + "/slots/0?action=save", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=120)) as r:
+                if r.status == 200:
+                    self.held = f
+                    return f
+                print("hold:", (await r.text())[:300], file=sys.stderr, flush=True)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            print("hold:", type(e).__name__, e, file=sys.stderr, flush=True)
+        finally:
+            if not self.held:  # also after Stop
+                self.drop()
+        return None
+
+    def drop(self):
+        """The held file has several GB and is of no use after the moment it was made for. While the engine still has it open Windows keeps it: then it goes when the engine ends."""
+        self.held = None
+        with contextlib.suppress(OSError):
+            HELD.unlink()
+
+    async def back(self, f):
+        """Give the freshly loaded model what it had read before."""
+        try:
+            http = await self.session()
+            async with http.post(self.slots["main"].url + "/slots/0?action=restore", json={"filename": f.name}, timeout=aiohttp.ClientTimeout(total=120)) as r:
+                if r.status != 200:
+                    print("back:", (await r.text())[:300], file=sys.stderr, flush=True)
+                return r.status == 200
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            print("back:", type(e).__name__, e, file=sys.stderr, flush=True)
+            return False
+
     async def ensure(self, mid, ctx, slot="main", gpu=True, tight=False, low=False):
         """Make sure this model is loaded with at least this context; returns its address."""
         if int(os.environ.get("VOSA_TEST_SLOT") or 0) and not os.environ.get("VOSA_BINS"):  # two test windows with models would fight over the card, the RAM and the ports
@@ -197,6 +248,8 @@ class Manager:
         s = self.slots[slot]
         async with s.lock:
             if s.proc and s.proc.poll() is None and s.model == mid and s.state == "ready" and s.ctx == ctx:
+                if slot == "main" and not self.held:
+                    self.drop()  # Stop came while it was written
                 return s.url
             await self._stop(s)
             m = self.models[mid]
@@ -227,7 +280,7 @@ class Manager:
                 if time.time() - t0 > self.patience:
                     await self._stop(s)
                     raise LoadError(f"{m['name']} took more than {self.patience // 60} minutes to load.")
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.1)
             s.state, s.loaded_at, s.used_ctx = "ready", time.time(), 0
             after = (await asyncio.to_thread(hwmod.gpu_memory))[0] if before else 0
             print(f"{slot}: {mid} loaded in {time.time() - t0:.0f} s, graphics memory {before} MB before, {after} MB after", file=sys.stderr, flush=True)
@@ -288,6 +341,8 @@ class Manager:
                 s.proc.kill()
                 await asyncio.to_thread(s.proc.wait)
             s.proc = s.model = None
+            if s.name == "main" and not self.held:
+                self.drop()
             self.freed = time.time()
             s.state, s.used_ctx = "empty", 0
             self.note("unloaded", s.name, mid)
