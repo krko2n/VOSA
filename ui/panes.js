@@ -42,7 +42,7 @@ const refresh = k => () => { const p = document.querySelector(`.ptab.on[data-tab
 // ---------- status: always shows what is running and what is switched on ----------
 const row = (a, b) => h('div.row', {}, h('span', {}, a), h('span', {}, b));
 const meter = p => h('div.meter', {}, h('i', { style: `width:${Math.min(100, p)}%` }));
-export const switchRows = [['desktop', 'Desktop control'], ['browser', 'Built-in browser'], ['memory', 'Memory', () => `${S.notes} notes`], ['files', 'File tree'], ['rules', 'Project rules', () => 'AGENTS.md, CLAUDE.md'], ['web', 'Web search', () => navigator.onLine ? '' : 'offline'], ['connectors', 'Connectors', () => S.locked === false ? 'unlocked' : 'locked']];
+export const switchRows = [['desktop', 'Desktop control'], ['browser', 'Built-in browser'], ['memory', 'Memory', () => `${S.notes} ${S.notes === 1 ? 'note' : 'notes'}`], ['files', 'File tree'], ['rules', 'Project rules', () => 'AGENTS.md, CLAUDE.md'], ['web', 'Web search', () => navigator.onLine ? '' : 'offline'], ['connectors', 'Connectors', () => S.locked === false ? 'unlocked' : 'locked']];
 bodies.status = () => {
   const m = S.mem, s = S.slots.main || {}, c = S.chat, used = c?.extra?.used || 0, size = c?.ctx || s.ctx || 0;
   return h('div.pbody', { id: 'status' }, h('h2.sh', {}, 'Running now'), row('Model', s.model ? (s.state === 'loading' ? 'Loading ' : '') + s.name : 'none loaded'), row('Speed', s.speed ? `${s.speed} tokens/s` : '-'),
@@ -51,7 +51,7 @@ bodies.status = () => {
     row('Working folder', h('span', { style: 'overflow-wrap:anywhere' }, c?.folder || S.output)), h('div.sep'), h('h2.sh', {}, 'Switched on'),
     switchRows.map(([k, t, n]) => h('div.toggle', {}, h('button.switch', { class: S.switches[k] ?? k === 'files' ? 'on' : '', role: 'switch', 'aria-checked': !!(S.switches[k] ?? k === 'files'), 'aria-label': t, 'data-switch': k, onclick: () => { S.switches[k] = !(S.switches[k] ?? k === 'files'); post('settings', { switch: { [k]: S.switches[k] } }); env.render(); } }), t, n && h('small', {}, n()))));
 };
-on('status', refresh('status'));
+on('status', refresh('status')); on('notes', d => { S.notes = d.n; refresh('status')(); });
 
 // ---------- changes: line by line, keep or reject each piece ----------
 bodies.changes = () => h('div.pbody', { id: 'changes' }, S.changes.length ? [h('div', { style: 'display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap' }, said().length ? h('button.btn.primary', { id: 'send-comments', onclick: sendSaid }, said().length === 1 ? 'Send 1 comment' : `Send ${said().length} comments`) : null, h('button.btn', { id: 'commit', onclick: commit }, 'Commit'), h('button.btn', { onclick: guardErr(async () => { for (const c of S.changes) await post('review', { id: c.id, do: 'keep' }); }) }, 'Keep all')), S.changes.map(file)] : h('p.empty', {}, 'No changes to review. Files the agent changes appear here line by line.'), S.changes.length ? h('p.empty', { style: 'margin-top:4px' }, 'Click a line to comment on it.') : null);

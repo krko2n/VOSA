@@ -477,6 +477,7 @@ class App:
         elif d["do"] == "add":
             mem.save(self.agent, {"id": d.get("chat")}, None, d["text"], "global")
         mem.shrink(self.agent)
+        mem.count(self.agent)
         return _json({})
 
     async def post_review(self, req):
