@@ -11,7 +11,7 @@ async def test_drawn_in_pieces(v):
     r = await v.page.evaluate("""async () => {
       const { grow, markdown } = await import('/ui/blocks.js'), { h } = await import('/ui/core.js');
       const bits = ['word ', 'two words ', '\\n', '\\n\\n', '\\n\\n', '# Title\\n', '- item\\n', '  - deep\\n', '1. one\\n', '```js\\n', '```\\n', '```\\n', '  ```py\\n', '| a | b |\\n', '|---|---|\\n', '| 1 | 2 |\\n', '> quote\\n', '---\\n',
-        '**bold** ', '`code` ', '[x](https://a.b/c) ', '[1] ', '   \\n', '\\r\\n', '[[part: chart | x]]\\n', '[[part: qu', '    more\\n', '#', '-', '|', '   ```js\\n', '   ```\\n', '~~~\\n', '> - q\\n', '  \\n', '***'];
+        '**bold** ', '`code` ', '[x](https://a.b/c) ', '[1] ', '   \\n', '\\r\\n', '[[part: chart | x]]\\n', '[[part: qu', '    more\\n', '#', '-', '|', '   ```js\\n', '   ```\\n', '~~~\\n', '> - q\\n', '  \\n', '***', '$x^2$ ', '$$', '\\\\['];
       let seed = 7, steps = 0; const R = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n, look = e => { const d = e.cloneNode(true); d.normalize(); return d.innerHTML; };
       for (let t = 0; t < 400; t++) {
         let s = ''; for (let i = 5 + R(35); i--;) s += bits[R(bits.length)];
@@ -37,6 +37,8 @@ async def test_markdown(v):
         "````md\n```js\nx\n```\n````": "<pre>```js\nx\n```</pre>",
         "3 * 4 * 5 and __init__ and D:\\_a_\\b": "<p>3 * 4 * 5 and __init__ and D:\\_a_\\b</p>",
         "##### Small": "<h4>Small</h4>",
+        "$x^2$ costs $5 and $10": "<p><math><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow></math> costs $5 and $10</p>",
+        "\\[\n\\frac{a}{\\pi}\n\\]": "<div><math><mrow><mfrac><mi>a</mi><mi>\u03c0</mi></mfrac></mrow></math></div>",
         "[w](https://a.b/P_(d)) <script>x</script>": '<p><a href="https://a.b/P_(d)">w</a> &lt;script&gt;x&lt;/script&gt;</p>'}
     got = await v.page.evaluate("""async l => { const { markdown } = await import('/ui/blocks.js'), { h } = await import('/ui/core.js');
       return l.map(s => { const e = h('div', {}, markdown(s)); e.querySelectorAll('.codebox').forEach(c => c.replaceWith(c.querySelector('pre'))); e.querySelectorAll('*').forEach(x => [...x.attributes].forEach(a => a.name !== 'href' && a.name !== 'start' && x.removeAttribute(a.name))); return e.innerHTML.replaceAll(' start="1"', ''); }); }""", list(want))

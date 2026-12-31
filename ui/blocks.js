@@ -1,10 +1,12 @@
 // Draws one answer: text, steps, plans, questions. Everything from the model goes in as text, never as HTML.
 import { actions, h, icon, post, get, toast, guardErr, S, fire } from './core.js';
 import { own, patch } from './smooth.js';
+import { tex } from './tex.js';
 
 let sources = null;  // numbered sources of the answer being drawn
 export const withSources = (list, f) => { sources = list; try { return f(); } finally { sources = null; } };
-const inlineRe = /\[(\d{1,2})\](?!\()|(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\2(?!`)|\*\*\*(?=\S)([^*\n]+)\*\*\*|\*\*(?=\S)(.+?)\*\*|(?<![\w\\/])__(?!\w+__)(?=\S)([^\n]+?)__(?!\w)|~~(?=\S)([^~\n]+)~~|(?<![\w*])\*(?=\S)([^*\n]+)(?<=\S)\*(?![\w*])|(?<![\w\\/.])_(?=[^\s_])([^_\n]+)(?<=\S)_(?![\w./\\])|\[([^\]\n]{1,500})\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?]|\([^\s<>()]*\)))|(<[bB][rR]\s*\/?>)/g;
+const inlineRe = /\[(\d{1,2})\](?!\()|(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\2(?!`)|\*\*\*(?=\S)([^*\n]+)\*\*\*|\*\*(?=\S)(.+?)\*\*|(?<![\w\\/])__(?!\w+__)(?=\S)([^\n]+?)__(?!\w)|~~(?=\S)([^~\n]+)~~|(?<![\w*])\*(?=\S)([^*\n]+)(?<=\S)\*(?![\w*])|(?<![\w\\/.])_(?=[^\s_])([^_\n]+)(?<=\S)_(?![\w./\\])|\[([^\]\n]{1,500})\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?]|\([^\s<>()]*\)))|(<[bB][rR]\s*\/?>)|\\\((.{1,1000}?)\\\)|\\\[(.{1,2000}?)\\\]|\$\$([^$\n]{1,2000})\$\$|(?<![\w$\\])\$(?=[^\s$])([^$\n]{0,400}?[^\s$\\])\$(?![\w$])/g;
+const formula = (s, big) => { try { return own(tex(s, big), s); } catch { return h('code', {}, s); } };  // thousands of nested signs are no formula
 export function inline(s) {
   const out = []; let at = 0;
   for (const m of s.matchAll(inlineRe)) {
@@ -16,13 +18,15 @@ export function inline(s) {
     else if (m[7]) out.push(h('s', {}, inline(m[7])));
     else if (m[8] || m[9]) out.push(h('em', {}, inline(m[8] || m[9])));
     else if (m[14]) out.push(h('br'));
+    else if (m[15] || m[16] || m[17]) out.push(formula(m[15] || m[16] || m[17]));
+    else if (m[18]) out.push(/[\\^_=+<>'(]|^[A-Za-z]'?$/.test(m[18]) ? formula(m[18]) : m[0]);  // "$5" and "$10" are money
     else { const url = m[11] || m[12] || m[13]; out.push(h('a', { href: url, title: url, onclick: e => { e.preventDefault(); fire('link', url); } }, m[10] || url)); }
   }
   out.push(s.slice(at));
   return out;
 }
 const fence = l => l.match(/^(\s*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/), shuts = (l, f) => { const t = l.trim(); return t.length >= f[2].length && !t.replaceAll(f[2][0], ''); };  // three signs open a code box, as many or more close it: a box may show a smaller one inside
-const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)/, NEXT = /^(\s*(```|~~~)|#{1,6}\s|\s*([-*+]|\d+[.)])\s+|\s*>|\s*\||\s*([-*_])(\s*\4){2,}\s*$)/;
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)/, NEXT = /^(\s*(```|~~~)|#{1,6}\s|\s*([-*+]|\d+[.)])\s+|\s*>|\s*\||\s*([-*_])(\s*\4){2,}\s*$|\s*(\$\$|\\\[))/;
 /** The cells of a table line. "\|" is a sign, not a border; so is one inside `code`, when the line would have too many cells otherwise. */
 function cells(l, most) {
   const cut = re => l.trim().replace(/^\||(?<!\\)\|$/g, '').split(re).map(c => c.trim().replaceAll('\\|', '|')), all = cut(/(?<!\\)\|/);
@@ -40,7 +44,8 @@ function parts(lines, mark, wrap, deep) {
       while (i < lines.length && !shuts(lines[i], m)) { const x = lines[i++]; body.push(x.slice(Math.min(gap, x.length - x.trimStart().length))); }  // a box that stands further in: its code does not
       i++; const code = body.join('\n');
       out.push(h('div.codebox', {}, h('header', {}, m[3] || 'text', h('button.btn.ghost', { style: 'height:26px;font-size:13px', onclick: () => { navigator.clipboard.writeText(code); toast('Copied'); } }, 'Copy')), h('pre', {}, code)));
-    } else if (m = l.match(/^(#{1,6})\s+(.*)/)) { out.push(h(m[1].length < 3 ? 'h3' : 'h4', {}, inline(m[2]))); i++; }
+    } else if ((m = l.match(/^\s*(\$\$|\\\[)(.*)/)) && (m = display(lines, i, m))) { out.push(h('div.formula', {}, formula(m.src, true))); i = m.i; }
+    else if (m = l.match(/^(#{1,6})\s+(.*)/)) { out.push(h(m[1].length < 3 ? 'h3' : 'h4', {}, inline(m[2]))); i++; }
     else if (RULE.test(l)) { out.push(h('hr')); i++; }
     else if (/^\s*>/.test(l) && deep < 12) { const b = []; while (i < lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*> ?/, '')); out.push(h('blockquote', {}, parts(b, null, wrap, deep + 1))); }
     else if (/^\s*\|.*\|/.test(l) && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1] || '')) {
@@ -51,6 +56,11 @@ function parts(lines, mark, wrap, deep) {
     else { const b = [lines[i++]]; while (i < lines.length && lines[i].trim() && !NEXT.test(lines[i])) b.push(lines[i++]); out.push(h('p', {}, inline(b.map(x => x.trimStart()).join('\n').trimEnd().replace(wrap ? / {2,}\n/g : /\s*\n/g, '<br>').replace(/\n/g, ' ')))); }
   }
   return out;
+}
+/** A formula on lines of its own: $$ ... $$ or \\[ ... \\]. Null while its end is missing or when more words stand behind it. */
+function display(lines, i, m) {
+  const end = m[1] === '$$' ? '$$' : '\\]', src = []; let l = m[2];
+  for (;;) { const at = l.indexOf(end); if (at >= 0) return l.slice(at + 2).trim().replace(/^[.,]$/, '') || !(src.push(l.slice(0, at)), src.join(' ').trim()) ? null : { src: src.join(' '), i: i + 1 }; src.push(l); l = lines[++i]; if (!l?.trim()) return null; }
 }
 /** A list. What stands further in than its sign belongs to the item: more text, a code box, a list of its own. */
 function list(lines, i, wrap, deep) {
