@@ -1224,7 +1224,7 @@ async def test_night_stuck(v):
     check(any(b["type"] == "note" and "stopped it and goes on" in b["text"] for b in m["blocks"]) and not any(b["type"] == "stuck" for b in m["blocks"]), f"blocks: {[(b['type'], b.get('text', '')[:80]) for b in m['blocks']]}")
     check((d / "after.txt").exists() and m["blocks"][-1]["type"] == "night", "it did not go on")
     # the PC goes off in the middle: the report says so in the morning
-    await v.post("test_script", chat=c["id"], calls=[{"name": "delete_file", "arguments": {"path": "after.txt"}}, {"name": "run_command", "arguments": {"command": "python -c \"import time; [time.sleep(9) or print(i, flush=True) for i in range(9)]\""}}])
+    await v.post("test_script", chat=c["id"], calls=[{"name": "delete_file", "arguments": {"path": "after.txt"}}, {"name": "run_command", "arguments": {"command": "python -c \"import time; open('late.txt', 'w').write('x'); [time.sleep(9) or print(i, flush=True) for i in range(9)]\""}}])
     await v.post("send", chat=c["id"], text="Once more.", night=["files", "commands"])
     for _ in range(100):
         await asyncio.sleep(0.2)
@@ -1236,6 +1236,16 @@ async def test_night_stuck(v):
     await v.start(fresh=False)
     b = next((b for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"] if b["type"] == "night"), None)
     check(b and b["state"] == "cut" and any("after.txt" in x["what"] for x in b["skipped"]), f"no report of the job that broke off: {b} after {[(b['type'], b.get('kind'), b.get('status'), b.get('text', '')[:60]) for b in B]}")
+    for _ in range(50):  # what the command had made is found a moment after the start
+        if b["files"]:
+            break
+        await asyncio.sleep(0.2)
+        b = next(b for b in (await v.get(f"messages?chat={c['id']}"))[-1]["blocks"] if b["type"] == "night")
+    check(b["files"] == 1, f"the report counts {b['files']} files, the review has late.txt")
+    await v.post("test_script", chat=c["id"], calls=[], say="Going on.")
+    await v.post("send", chat=c["id"], text="continue")
+    h = (await v.get(f"test_prompt?chat={c['id']}"))["history"]
+    check("can be asked again" in str(h[-1]["content"]) or "can be asked again" in str(h[-2]["content"]), f"the model still believes that nobody is there: {h[-2:]}")
     return f"a silent command was stopped after {took:.0f} s (50 minutes in real use) and the job went on; a job that broke off has its report"
 
 

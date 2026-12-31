@@ -6,6 +6,7 @@ import threading
 import time
 
 import guard
+import me
 
 STEPS = 1000            # instead of 60
 COMMAND = 3 * 3600      # seconds one command may take, instead of 10 minutes
@@ -185,6 +186,22 @@ def morning(db):
         done = [{"title": (b.get("detail") or "").split("\n")[0], "answer": b["text"].split(": ", 1)[-1]} for b in B if b["type"] == "step" and b.get("kind") == "decided"]
         B.append({"id": "night", "type": "night", "state": "cut", "start": m["created"], "end": None, "restarts": 0, "skipped": left, "decided": done, **count(db, c["id"], m["id"], B)})
         db.save_message(m["id"], m["text"], B, m["llm"], m["meta"])
+
+
+def recount(db, chat, mid):
+    """What the last command had changed is found only after the report of a job that broke off was written."""
+    m = next((m for m in db.messages(chat, llm=True) if m["id"] == mid), None)
+    b = next((b for b in (m or {}).get("blocks", []) if b["type"] == "night"), None)
+    if b:
+        b.update(count(db, chat, mid, m["blocks"]))
+        db.save_message(mid, m["text"], m["blocks"], m["llm"], m["meta"])
+        return m["blocks"]
+
+
+def over(db, chat):
+    """For the first message after a night job: the model has just read several times that nobody can be asked."""
+    last = next((m for m in reversed(db.messages(chat)) if m["role"] == "assistant"), None)
+    return f" The night job is over; {me.name} is here now and can be asked again." if last and any(b["type"] == "night" for b in last["blocks"]) else ""
 
 
 def begin(agent, chat, turn):

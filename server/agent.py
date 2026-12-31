@@ -23,6 +23,7 @@ import readers
 import rescue
 import tools as toolset
 from models import LoadError, ModelGone, TooLong
+from night import over as night_over
 from paths import BASH, DATA, OUTPUT
 
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
@@ -301,7 +302,8 @@ class Agent:
             if self.mode_for(self.db.chat(chat_id)) == "plan":
                 raise ValueError("Plan first is on, and a plan waits for your yes. Switch it off for a night job.")
             blocks.append({"type": "night", "allow": night})
-        self.db.add_message(chat_id, "user", text, blocks, meta={"note": self.note(self.db.chat(chat_id))})
+        said = self.note(self.db.chat(chat_id)) + ("" if night is not None else night_over(self.db, chat_id))
+        self.db.add_message(chat_id, "user", text, blocks, meta={"note": said})
         mid = self.db.add_message(chat_id, "assistant", "")
         self.tasks[chat_id] = asyncio.create_task(self._run(chat_id, mid))
         return mid
@@ -1172,6 +1174,8 @@ class Agent:
                 cid, mid, folder, alive, before, raw = job
                 if (chat := self.db.chat(cid)) and self.db.one("select 1 from messages where id=?", mid) and os.path.isdir(folder):
                     self._compare(chat, SimpleNamespace(mid=mid, work=craft.Work()), folder, before, raw, alive + journal.SLACK)
+                    if B := night.recount(self.db, cid, mid):
+                        self.emit("blocks", {"chat": cid, "message": mid, "blocks": B})
         except Exception as e:  # never a reason not to open
             print("recover:", type(e).__name__, e, flush=True)
         self.journal.clear()
