@@ -59,7 +59,7 @@ export function thread() {
   sc.addEventListener('load', down, true); sc.addEventListener('loadedmetadata', down, true);
   return [sc, h('div.column.dock', { id: 'dock' }, h('div', { id: 'dock-asks' }, dockAsk()), line(), composer(S.mode === 'code' ? 'Tell the agent what to change next' : 'Reply'))];
 }
-const dockAsk = () => S.msgs.flatMap(m => m.blocks).filter(b => b.type === 'question' && b.slot === 'dock' && b.answer == null).map(b => question(b, false));
+const dockAsk = () => S.msgs.flatMap(m => m.blocks).filter(b => b.type === 'question' && b.slot === 'dock' && b.answer == null && !b.gone).map(b => question(b, false));
 
 // a new block of a running answer comes in with a short move; single words only fade
 const enter = el => el.nodeType === 1 && (el.closest('.answer') ? fade(el) : el.closest('svg, table, .detail') || rise(el, 6));

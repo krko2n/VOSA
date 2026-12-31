@@ -244,6 +244,31 @@ async def test_by_keyboard(v):
     return "renamed, found and written without the mouse; branch and going back complete"
 
 
+async def test_stopped(v):
+    """An answer that is over keeps nothing that turns or waits for a click, and the next message finds a history that is complete."""
+    p, d = v.page, folder("stopped")
+    c = await scripted(v, "work", ("run_command", {"command": "ping -n 20 127.0.0.1 >nul"}), wait=False, folder=str(d))
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await p.keyboard.press("Control+.")
+    await v.until("() => import('/ui/core.js').then(m => !m.S.live)", None, 20)
+    check(not await p.locator(".turn .spin").count(), "something still turns")
+    await v.post("chat", id=c, perm="manual")
+    await v.post("test_script", chat=c, calls=[{"name": "write_file", "arguments": {"path": "a.txt", "content": "x"}}])
+    await v.say("write")
+    await p.wait_for_selector(".ask [data-answer]")
+    await p.keyboard.press("Control+.")
+    await v.until("() => import('/ui/core.js').then(m => !m.S.live) && !document.querySelector('.ask [data-answer]')", None, 20)
+    await v.post("test_script", chat=c, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.say("continue")
+    await v.done(30)
+    h = (await v.get(f"test_prompt?chat={c}"))["history"]
+    roles = [m["role"] for m in h]
+    check("user user" not in " ".join(roles), f"two questions in a row: {roles}")
+    have = {m.get("tool_call_id") for m in h}
+    check(all(x["id"] in have for m in h for x in m.get("tool_calls") or []), "a call without its result")
+    return "two stopped answers, nothing left turning, history whole"
+
+
 async def test_queue(v):
     """Messages written while an answer is running wait in line and can be changed, removed or sent."""
     p, d = v.page, folder("queue")

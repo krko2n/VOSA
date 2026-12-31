@@ -357,13 +357,14 @@ class Agent:
         if cut:
             out.append({"role": "user", "content": "Summary of the earlier part of this chat:\n" + chat["extra"]["summary"]})
             out.append({"role": "assistant", "content": "Understood."})
-        for m in self.db.messages(chat["id"], llm=True):
+        rows = self.db.messages(chat["id"], llm=True)
+        for m in rows:
             if m["seq"] <= cut or m["id"] == without:
                 continue
             if m["role"] == "user":
                 out.append({"role": "user", "content": self.user_content(m, eyes)})
             else:
-                out += m["llm"]
+                out += m["llm"] if m is rows[-1] else complete(m)  # the last one is being written now
         if not craft.on("thoughts") or sum(map(size_of, out)) > THOUGHTS * ctx:
             out = [{k: v for k, v in x.items() if k != "reasoning_content"} if "reasoning_content" in x else x for x in out]
         return out
@@ -1141,6 +1142,39 @@ class Agent:
         self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
+
+
+def complete(m):
+    """What an earlier answer was to the model. One that was stopped, failed or was cut off by the end of VOSA lacks its last piece: the words on screen and the results of tools it had called.
+    Without them the model does not know what "continue" means, and some models refuse a chat in which two questions follow each other."""
+    out = list(m["llm"])
+    have = {x.get("tool_call_id") for x in out}
+    for x in m["llm"]:
+        out += [{"role": "tool", "tool_call_id": c["id"], "content": "(Stopped before there was a result.)"} for c in x.get("tool_calls") or [] if c["id"] not in have]
+    said = [b["text"].strip() for b in m["blocks"] if b["type"] == "text"]
+    if not out or out[-1]["role"] != "assistant":
+        known = "\n".join(str(x.get("content") or "") for x in out)
+        out.append({"role": "assistant", "content": said[-1] if said and said[-1] and said[-1] not in known else "(This answer was stopped here.)" if out else "(There was no answer.)"})
+    return out
+
+
+def at_rest(blocks):
+    """The blocks of an answer that is over. It may have been stopped, or VOSA was closed in the middle: then nothing in it still turns, draws or waits for a click."""
+    out = []
+    for b in blocks:
+        kind = b["type"]
+        if kind == "stuck":
+            continue
+        if kind == "part" and b.get("state") == "waiting":
+            b = {**b, "state": "broken", "data": {"rows": []}}
+        elif kind == "step" and b.get("status") == "running":
+            b = {**b, "status": "failed", "bad": "stopped"}
+        elif kind == "scene" and b.get("state") == "running":
+            b = {**b, "state": "failed", "note": "stopped"}
+        elif kind == "question" and b.get("answer") is None and b.get("color") != "grey":  # the grey ones may be answered at any time
+            b = {**b, "gone": True}
+        out.append(b)
+    return out
 
 
 def wide(s):

@@ -24,7 +24,7 @@ import me
 import memory as mem
 import readers
 import router
-from agent import Agent, slug
+from agent import Agent, at_rest, slug
 from db import DB
 from models import LoadError, Manager
 from paths import DATA, OUTPUT, ROOT, UI
@@ -71,6 +71,10 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
+        for c in self.db.q("select id from chats where state in ('working','needs you')"):  # VOSA ended in the middle of these answers
+            m = (self.db.messages(c["id"], llm=True) or [{"role": ""}])[-1]
+            if m["role"] == "assistant":
+                self.db.save_message(m["id"], m["text"], at_rest(m["blocks"]) + [{"type": "note", "id": uuid.uuid4().hex[:8], "text": "VOSA was closed before this answer was complete. Say 'continue' to go on."}], m["llm"], m["meta"])
         self.db.x("update chats set state='done' where state in ('working','needs you')")
 
     # ---------- events ----------
@@ -233,9 +237,11 @@ class App:
 
     async def get_messages(self, req):
         rows, turn = self.db.messages(req.query["chat"]), self.agent.turns.get(req.query["chat"])
-        for m in rows if turn else ():
-            if m["id"] == turn.mid:  # the answer that is being written: as it is now, not as it was last saved
+        for m in rows:
+            if turn and m["id"] == turn.mid:  # the answer that is being written: as it is now, not as it was last saved
                 m["blocks"], m["meta"] = turn.blocks, turn.meta
+            else:
+                m["blocks"] = at_rest(m["blocks"])
         return _json(rows)
 
     async def get_search(self, req):
