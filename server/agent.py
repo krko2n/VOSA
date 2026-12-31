@@ -884,8 +884,8 @@ class Agent:
     async def tool(self, chat, turn, name, a, sub=None):
         label = {"sub": sub["role"]} if sub else {}
         if self.switched_off(chat, turn, name):
-            turn.add(type="step", icon="shield", text=f"Left out `{name}`: it was switched off", status="blocked", **label)
-            return f"{me.name} has switched this off while you were working. {name} is no longer there. Go on without it, or say what is missing."
+            turn.add(type="step", icon="shield", text=f"Left out `{name}`: it was switched off or locked", status="blocked", **label)
+            return f"{me.name} has switched this off or locked it while you were working. {name} is no longer there. Go on without it, or say what is missing."
         if name.startswith(("browser_", "desktop_")):  # another chat must not change the page or the window in between
             turn.tied = True
         if name in self.extra_tools:
