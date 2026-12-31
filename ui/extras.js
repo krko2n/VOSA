@@ -6,7 +6,7 @@ import { flow, setChat } from './thread.js';
 import { bringOver } from './bringover.js';
 
 drawers.canvas = b => h('button.card.canvascard', { 'data-b': b.id, 'data-canvas': b.name, onclick: () => fire('open-file', b.path) }, icon('canvas'), h('div', {}, h('b', {}, b.name), h('small', {}, 'Open in the canvas')));
-drawers.compare = b => h('div.cmp', { 'data-b': b.id }, b.cols.map(c => h('div.cmpcol', { 'data-col': c.model, 'data-state': c.state }, h('header', {}, h('b', {}, c.name), h('span.t3', {}, { waiting: 'waits', loading: 'loading', writing: 'writing', done: `${c.speed} tokens/s` }[c.state])), h('div.answer', {}, markdown(c.text)))));
+drawers.compare = b => h('div.cmp', { 'data-b': b.id }, b.cols.map(c => h('div.cmpcol', { 'data-col': c.model, 'data-state': c.state }, h('header', {}, h('b', {}, c.name), h('span.t3', {}, { waiting: 'waits', loading: 'loading', writing: 'writing', failed: 'stopped', done: `${c.speed} tokens/s` }[c.state])), h('div.answer', {}, markdown(c.text)))));
 actions.compare = () => {
   const pair = S.pair || [S.models.some(m => m.id === 'qwen4-small') ? 'qwen4-small' : 'qwen4-35b', ['ornith-9b', 'gemma-4-e4b'].find(i => S.models.some(m => m.id === i))], sel = pair.map((v, i) => h('select.field', { 'aria-label': `Model ${i + 1}`, id: 'cmp' + i }, S.models.map(m => h('option', { value: m.id, selected: m.id === v }, m.name))));
   dialog('Compare 2 models', [h('p.t2', {}, 'Both answer the same question. If they do not fit in memory together, they answer one after the other.'), h('label', {}, 'First'), sel[0], h('label', {}, 'Second'), sel[1]],

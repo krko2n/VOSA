@@ -335,6 +335,9 @@ class Agent:
                 turn.night.close(state)
             self.pulse.close(chat_id)
             self.commands.pop(chat_id, None)
+            if turn.stopped or state == "failed":
+                cut_off(turn.blocks)
+                self.emit("blocks", {"chat": chat_id, "message": mid, "blocks": turn.blocks})
             try:
                 self._end(chat_id, turn, state)
             except sqlite3.OperationalError as e:  # the chat must not stay at work for ever because its last line could not be written
@@ -389,7 +392,7 @@ class Agent:
             if m["role"] == "user":
                 out.append({"role": "user", "content": self.user_content(m, eyes)})
             else:
-                out += m["llm"]
+                out += answered(m["llm"])
         if not craft.on("thoughts") or sum(map(size_of, out)) > THOUGHTS * ctx:
             out = [{k: v for k, v in x.items() if k != "reasoning_content"} if "reasoning_content" in x else x for x in out]
         return out
@@ -973,6 +976,7 @@ class Agent:
             return why
         before, raw = await asyncio.to_thread(self._photo, chat["id"], folder)
         b = turn.add(type="step", icon="terminal", kind="command", text=f"Running `{cmd[:160]}`", status="running", **label)
+        turn.save()  # it may take long, and VOSA may be closed meanwhile
         self.emit("terminal", {"chat": chat["id"], "cmd": cmd, "cwd": folder})
         memory = max(3072, min(16384, self.models.hw["ram_mb"] // 5))
         sh["memory"] = memory
@@ -1146,6 +1150,32 @@ class Agent:
         self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
+
+
+def cut_off(blocks):
+    """Nothing works or waits any more in an answer that was stopped: no spinner that turns for ever, no question with buttons that nobody hears."""
+    blocks[:] = [b for b in blocks if b["type"] != "stuck"]
+    for b in blocks:
+        for x in [b, *(b.get("cols") or []), *(b["steps"] if b["type"] == "job" else [])]:
+            if x.get("status") == "running":
+                x["status"] = "failed"
+            if x.get("state") in ("running", "now", "waiting", "loading", "writing"):
+                x["state"] = "failed"
+        if b["type"] == "question" and b.get("answer") is None and b.get("color") != "grey":
+            b["answer"] = ""
+
+
+def answered(llm):
+    """The messages of an answer for the history. A tool call that was stopped has no result, and some models refuse a chat with such a call."""
+    out, lack = [], []
+    for m in [*llm, None]:
+        if m and m["role"] == "tool":
+            lack = [c for c in lack if c != m.get("tool_call_id")]
+        else:
+            out += [{"role": "tool", "tool_call_id": c, "content": "Stopped before it was finished."} for c in lack]
+            lack = [c["id"] for c in (m or {}).get("tool_calls") or []]
+        out += [m] if m else []
+    return out
 
 
 def no_room(e):

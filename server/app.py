@@ -25,7 +25,7 @@ import me
 import memory as mem
 import readers
 import router
-from agent import Agent, no_room, slug
+from agent import Agent, cut_off, no_room, slug
 from db import DB
 from models import LoadError, Manager
 from paths import DATA, OUTPUT, ROOT, UI
@@ -72,6 +72,16 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
+        self.closed_in_the_middle()
+
+    def closed_in_the_middle(self):
+        """Answers that ran when VOSA or the PC ended: say so, instead of an empty answer or a question that nobody hears."""
+        for c in self.db.q("select id from chats where state in ('working','needs you')"):
+            m = next((m for m in reversed(self.db.messages(c["id"], llm=True)) if m["role"] == "assistant"), None)
+            if m:
+                cut_off(m["blocks"])
+                m["blocks"].append({"id": uuid.uuid4().hex[:8], "type": "note", "text": "VOSA was closed before this answer was finished."})
+                self.db.save_message(m["id"], m["text"], m["blocks"], m["llm"], m["meta"])
         self.db.x("update chats set state='done' where state in ('working','needs you')")
 
     # ---------- events ----------
@@ -238,7 +248,11 @@ class App:
         return _json(self.db.chat(req.query["id"]))
 
     async def get_messages(self, req):
-        return _json(self.db.messages(req.query["chat"]))
+        out, turn = self.db.messages(req.query["chat"]), self.agent.turns.get(req.query["chat"])
+        for m in out:
+            if turn and m["id"] == turn.mid:  # what is on the SSD can be minutes old while a command runs
+                m.update(blocks=turn.blocks, meta=turn.meta)
+        return _json(out)
 
     async def get_search(self, req):
         return _json(self.db.search(req.query["q"]))

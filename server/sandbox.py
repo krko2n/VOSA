@@ -77,6 +77,10 @@ class Sandbox:
         await self.proc.stdin.drain()
         try:
             return await fut
+        except asyncio.CancelledError:  # nobody waits for this command any more, so it ends too
+            if op == "command" and self.proc.returncode is None:
+                self.proc.stdin.write((json.dumps({"id": next(self.ids), "op": "stop", "target": i}) + "\n").encode())
+            raise
         finally:
             self.streams.pop(i, None)
 
