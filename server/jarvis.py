@@ -566,7 +566,8 @@ class Jarvis:
 
     async def do_off(self):
         self.close_talk()
-        return "See you. My switch is at the top of VOSA.", True
+        n = len(self.timers())  # they do not ring while he is off
+        return "See you. " + (f"Your {'timer or reminder' if n == 1 else f'{n} timers and reminders'} will wait until you switch me on again. " if n else "") + "My switch is at the top of VOSA.", True
 
     async def off(self):
         """Switched off by voice."""
@@ -946,7 +947,11 @@ class Jarvis:
                     return text
             return text
         voice = asyncio.create_task(talk())
-        open_now = [w for w in (await self.desktop.call("windows"))["windows"] if not self.desktop.mine(w)]
+        try:
+            open_now = [w for w in (await self.desktop.call("windows"))["windows"] if not self.desktop.mine(w)]
+        except (ValueError, OSError) as e:  # without his hands he can still answer
+            open_now = []
+            print("jarvis:", e, file=sys.stderr)
         must = {"tool_choice": "required"} if HERE.search(names.flat(said)) or any(named(w["title"], said) for w in open_now) else {}  # he speaks of an open window: words alone are no answer
         try:
             r = await self.think([{"role": "system", "content": me.fill(SYS + FREE if loose else SYS)}, *self.before(chat, msg["id"]), {"role": "user", "content": f"{said}\n\n(It is {now}.)"}], [*TOOLS, ALONE] if loose else TOOLS, on_delta, max_tokens=400, **must)
