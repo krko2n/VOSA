@@ -249,13 +249,16 @@ class Agent:
         if chat["folder"]:
             return chat["folder"]
         await self.name_chat(chat)
+        if there := (self.db.chat(chat["id"]) or chat)["folder"]:  # picked while the model thought of the name
+            chat["folder"] = there
+            return there
         base = slug(chat["title"]) or "chat"
         p, n = OUTPUT / base, 2
         while p.exists():
             p, n = OUTPUT / f"{base}-{n}", n + 1
-        await self.sandbox.call("mkdir", path=str(p))
         chat["folder"] = str(p)
-        self.db.set_chat(chat["id"], folder=str(p))
+        self.db.set_chat(chat["id"], folder=str(p))  # before the wait, so that a command typed in the terminal at this moment does not make a second one
+        await self.sandbox.call("mkdir", path=str(p))
         self.emit("chat", self.db.chat(chat["id"]))
         return chat["folder"]
 
