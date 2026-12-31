@@ -292,3 +292,6 @@ button.upd-top:hover b { text-decoration: underline; text-decoration-color: #666
 .pop .opt.cur { background: var(--raise-2); } @media (max-width: 760px) { #skills .block { flex-wrap: wrap; } #skills .block .what { flex: 1; } #skills .row-acts { max-width: 100%; margin-left: 0; width: 100%; justify-content: flex-start; } }
 .bring input:disabled { opacity: .35; } .bring-left { margin-top: 18px; font-size: 14px; color: var(--text-2); } .bring-left summary { cursor: pointer; } .bring-left p { margin: 8px 0 0; } .bring-left b { color: var(--text); font-weight: 600; }
 .dlg.wide .acts { position: sticky; bottom: -20px; margin-bottom: -20px; padding: 14px 0 20px; background: #1C1C1C; align-items: center; }
+
+/* Hebrew, Arabic: each paragraph runs in the direction of its own words, so that a full stop or a number stands on the right side of them */
+.thread .mine, .answer :is(p, li, h3, h4, th, td), .composer textarea { unicode-bidi: plaintext; }
