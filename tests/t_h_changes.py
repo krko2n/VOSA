@@ -70,6 +70,10 @@ async def test_mind_changed(v):
     await v.post("send", chat=c, text="waits behind it")
     await v.post("chat", id=c, folder=str(b))
     await p.click(f'[data-chat="{c}"]')
+    for _ in range(150):  # until the first answer is over: its command looks the same in the window
+        if (await v.get(f"chat?id={busy_one}"))["state"] == "done":
+            break
+        await asyncio.sleep(0.2)
     await v.until(busy, None, 30)
     note = (await v.get(f"test_prompt?chat={c}"))["history"][0]["content"]
     check(str(b) in note and str(a) not in note, f"the model was told the old folder: {note[-200:]}")
