@@ -28,10 +28,10 @@ export function card() {
 function show() { const e = document.getElementById('update'); if (e) patch(e, card(), rise); if (S.view === 'settings:updates') fire('render'); }
 
 function details() {
-  const u = S.updates, own = u.found.filter(f => f.kind !== 'new'), picked = new Set((own.length ? own : u.found).map(f => f.id));
+  const u = S.updates, own = u.found.filter(f => f.kind !== 'new'), picked = new Set((own.length ? own : u.found).filter(f => u.card.includes(f.id)).map(f => f.id));  // what he put off or took back is listed, not ticked
   const row = f => h('label.upd-row', {}, h('input', { type: 'checkbox', checked: picked.has(f.id), 'data-pick': f.id, onchange: e => e.target.checked ? picked.add(f.id) : picked.delete(f.id) }), h('div', {}, h('b', {}, f.name), h('small', {}, f.kind === 'new' ? `New model, ${GB(f.size)}` : `${f.from} to ${f.to}, ${GB(f.size)}`), h('p', {}, f.text)));
   const need = run => async () => { if (!picked.size) { toast('Pick at least one.', true); return false; } await run(); };
-  dialog('What is new', [h('div', { id: 'upd-list' }, u.found.map(row)), h('p.t3', { style: 'margin-top:12px;font-size:14px' }, 'The new version takes the place of the old one. Each file is checked against its published SHA-256 and tested first; when a test fails, the old version comes back by itself.')], [
+  dialog('What is new', [h('div', { id: 'upd-list' }, u.found.map(row)), h('p.t3', { style: 'margin-top:12px;font-size:14px' }, 'The new version takes the place of the old one. Each file is checked against its published SHA-256 and tested first; when a test fails, the old version comes back by itself.' + (u.found.some(f => f.kind === 'prompt') ? ' The global prompt is a short text: its shape is checked, and you can go back to the one before in Settings.' : ''))], [
     { label: 'Schedule for 3:00', cls: ' ', run: need(send('schedule', { get ids() { return [...picked]; } })) }, { label: 'Update now', run: need(send('now', { get ids() { return [...picked]; } })) }]);
 }
 
@@ -43,7 +43,7 @@ settings.updates = { title: 'Updates', draw: () => {
     row(u.found.length ? `${u.found.length} new` : 'Everything is up to date', u.last ? `Last look: ${when(u.last)}` : 'Not looked yet', h('div', { style: 'display:flex;gap:8px' }, u.found.length ? h('button.btn', { 'data-update': 'details', onclick: details }, 'Show') : null,
       h('button.btn', { id: 'upd-look', onclick: guardErr(async e => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Looking'; const r = await post('updates', { do: 'look' }); S.updates = r; show(); fire('render'); if (r.wrong.length) toast('Not every list could be fetched. Is there a connection?', true); }) }, 'Look now'))),
     u.old ? row('Go back', `An update replaces the version before. The engine of before (build ${u.old}) stays for one day, in case the new one is worse, and is then deleted by itself.`, h('button.btn', { 'data-update': 'back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'back' }); show(); fire('render'); toast('The old engine is back'); }) }, 'Go back')) : null,
-    u.prompt?.back ? row('Go back to the global prompt of before', `Version ${u.prompt.version} of the rules every chat starts with came with an update. The version before it takes its place again.`, h('button.btn', { 'data-update': 'prompt_back', onclick: guardErr(async () => { S.updates = await post('updates', { do: 'prompt_back' }); show(); fire('render'); toast('The global prompt of before is back'); }) }, 'Go back')) : null)];
+    u.prompt?.back ? row('Go back to the global prompt of before', `Version ${u.prompt.version} of the rules every chat starts with came with an update. The version before it takes its place again.`, h('button.btn', { 'data-update': 'prompt_back', onclick: guardErr(async e => { const b = e.currentTarget; if (b.disabled) return; b.disabled = true; try { S.updates = await post('updates', { do: 'prompt_back' }); } finally { b.disabled = false; } show(); fire('render'); toast('The global prompt of before is back'); }) }, 'Go back')) : null)];
 } };
 on('updates', d => { S.updates = d; show(); });
 get('updates').then(d => { S.updates = d; show(); }).catch(() => {});

@@ -210,7 +210,7 @@ async def test_updates(v):
     await asyncio.sleep(3)
     check(looks() == n, "it looks although that is switched off")
     told = {k: x for _, h in HITS for k, x in h.items() if k not in ("Host", "Accept", "Accept-Encoding", "Range")}
-    check(told == {"User-Agent": "update-check"} and all(h[0].startswith(("/repos/ggml-org/llama.cpp/releases", "/api/models?author=unsloth", "/api/models/test/tiny/tree", "/api/models/unsloth/Shiny-9B-GGUF/tree", "/dl/", "/test/tiny/", "/unsloth/Shiny-9B-GGUF/")) for h in HITS), f"what goes out: {told} {sorted({h[0] for h in HITS})}")
+    check(told == {"User-Agent": "update-check"} and all(h[0].startswith(("/repos/ggml-org/llama.cpp/releases", "/repos/krko2n/VOSA/contents/server/global-prompt.md", "/api/models?author=unsloth", "/api/models/test/tiny/tree", "/api/models/unsloth/Shiny-9B-GGUF/tree", "/dl/", "/test/tiny/", "/unsloth/Shiny-9B-GGUF/")) for h in HITS), f"what goes out: {told} {sorted({h[0] for h in HITS})}")
     await v.home()
     return "looked by itself once, card above the name; put off, planned, waited for a free PC; a bad build and a wrong file were taken back; a good one stayed, going back works; a corrected model replaced; a new model suggested and added"
 
