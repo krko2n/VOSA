@@ -373,8 +373,8 @@ class App:
             if f:
                 self.db.set_chat(d["id"], **f)
             c = self.db.chat(d["id"])
-            if "perm" in f and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to it from its next step on
-                turn.chat["perm"] = f["perm"]
+            if ("perm" in f or "mode" in f) and (turn := self.agent.turns.get(d["id"])):  # the answer that is running keeps to what the window shows from its next step on; Chat and Code start in different modes
+                turn.chat["perm"] = self.agent.mode_for(c)
         else:
             c = self.db.new_chat(**f)
             if d.get("persona"):

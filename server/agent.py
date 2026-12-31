@@ -215,6 +215,8 @@ class Agent:
         verdict, why = guard.decide_for(mode, self.db.get(f"perm.{chat['mode']}.{guard.row(d)}"), d)
         if verdict == "check":
             verdict, why = await self.safety_check(chat, action, d)
+            if self.mode_for(chat) != mode:  # the check may load a model first; what was chosen meanwhile counts
+                return await self.permit(turn, action, title, body, mono, once)
         c_drive = d["protected"] == "c-drive"
         if verdict == "allow":
             return True, "", False
@@ -1265,8 +1267,9 @@ class Agent:
         a = await self.question(turn, "yellow", "Go ahead with this plan?", "Nothing has been changed yet.",
                                 options=[{"id": "go", "label": "Approve and start", "main": True}, {"id": "no", "label": "Keep planning"}], lend=True)
         if a == "go":
-            chat["perm"] = "accept"
-            self.db.set_chat(chat["id"], perm="accept")
+            if self.mode_for(chat) == "plan":  # else the user chose another mode while the plan waited, and that one counts
+                chat["perm"] = "accept"
+                self.db.set_chat(chat["id"], perm="accept")
             self.emit("chat", self.db.chat(chat["id"]))
             m = {"role": "user", "content": "I approve the plan. Plan mode is off now. Carry it out."}
             turn.llm.append(m)
