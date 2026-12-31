@@ -49,7 +49,7 @@ bodies.status = () => {
     m.vram_total_mb ? [row('Graphics memory', `${gb(m.vram_used_mb)} of ${gb(m.vram_total_mb)} GB`), meter(100 * m.vram_used_mb / m.vram_total_mb)] : row('Graphics memory', 'no card, runs on the CPU'),
     row('RAM', `${gb(m.ram_used_mb)} of ${gb(m.ram_total_mb)} GB`), meter(100 * m.ram_used_mb / m.ram_total_mb), size ? [row('Context', `${Math.round(100 * used / size)}% of ${K(size)}`), meter(100 * used / size)] : null,
     row('Working folder', h('span', { style: 'overflow-wrap:anywhere' }, c?.folder || S.output)), h('div.sep'), h('h2.sh', {}, 'Switched on'),
-    switchRows.map(([k, t, n]) => h('div.toggle', {}, h('button.switch', { class: S.switches[k] ?? k === 'files' ? 'on' : '', role: 'switch', 'aria-checked': !!(S.switches[k] ?? k === 'files'), 'aria-label': t, 'data-switch': k, onclick: () => { S.switches[k] = !(S.switches[k] ?? k === 'files'); post('settings', { switches: S.switches }); env.render(); } }), t, n && h('small', {}, n()))));
+    switchRows.map(([k, t, n]) => h('div.toggle', {}, h('button.switch', { class: S.switches[k] ?? k === 'files' ? 'on' : '', role: 'switch', 'aria-checked': !!(S.switches[k] ?? k === 'files'), 'aria-label': t, 'data-switch': k, onclick: () => { S.switches[k] = !(S.switches[k] ?? k === 'files'); post('settings', { switch: { [k]: S.switches[k] } }); env.render(); } }), t, n && h('small', {}, n()))));
 };
 on('status', refresh('status'));
 

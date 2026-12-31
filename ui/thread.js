@@ -168,7 +168,7 @@ export function composer(ph) {
   own(box, [ph, S.mode, S.night, S.files, S.adding, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
   return [box, h('div.under', { id: 'under' }, pickers())];
 }
-const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switches: S.switches }); fire('render'); } }, icon(ic, 'sm'), label);
+const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switch: { [key]: S.switches[key] } }); fire('render'); } }, icon(ic, 'sm'), label);
 function sendButton() {
   const b = document.getElementById('send'); if (!b) return;
   const busy = S.live && S.view === 'chat', has = (S.text || '').trim() || S.files.length;

@@ -448,6 +448,8 @@ class App:
 
     async def post_settings(self, req):
         d = await req.json()
+        if "switch" in d:  # only the ones that were clicked: another window may have changed others
+            d["switches"] = {**(self.db.get("switches") or {}), **d.pop("switch")}
         for k, v in d.items():
             if k.startswith("perm.") and v not in (guard.MODES if k.count(".") == 1 else guard.VALUES):
                 raise ValueError("Unknown permission mode.")
