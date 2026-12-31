@@ -1,63 +1,91 @@
 // Draws one answer: text, steps, plans, questions. Everything from the model goes in as text, never as HTML.
 import { actions, h, icon, post, get, toast, guardErr, S, fire } from './core.js';
 import { own, patch } from './smooth.js';
+import { tex } from './tex.js';
 
 let sources = null;  // numbered sources of the answer being drawn
 export const withSources = (list, f) => { sources = list; try { return f(); } finally { sources = null; } };
-const inlineRe = /(?:\[(\d{1,2})\](?!\())|(`[^`\n]+`)|\*\*(.+?)\*\*|(?<![\w*])\*([^*\n]+)\*(?![\w*])|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?])/g;
+const inlineRe = /\[(\d{1,2})\](?!\()|(?<!`)(`{1,2})(?!`)(.+?)(?<!`)\2(?!`)|\*\*\*(?=\S)([^*\n]+)\*\*\*|\*\*(?=\S)(.+?)\*\*|(?<![\w\\/])__(?!\w+__)(?=\S)([^\n]+?)__(?!\w)|~~(?=\S)([^~\n]+)~~|(?<![\w*])\*(?=\S)([^*\n]+)(?<=\S)\*(?![\w*])|(?<![\w\\/.])_(?=[^\s_])([^_\n]+)(?<=\S)_(?![\w./\\])|\[([^\]\n]{1,500})\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"\n]*")?\)|<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?]|\([^\s<>()]*\)))|(<[bB][rR]\s*\/?>)|\\\((.{1,1000}?)\\\)|\\\[(.{1,2000}?)\\\]|\$\$([^$\n]{1,2000})\$\$|(?<![\w$\\])\$(?=[^\s$])([^$\n]{0,400}?[^\s$\\])\$(?![\w$])/g;
+const formula = (s, big) => { try { return own(tex(s, big), s); } catch { return h('code', {}, s); } };  // thousands of nested signs are no formula
 export function inline(s) {
   const out = []; let at = 0;
   for (const m of s.matchAll(inlineRe)) {
     out.push(s.slice(at, m.index)); at = m.index + m[0].length;
     if (m[1]) { const s = sources?.find(x => x.n === +m[1]); out.push(s ? h('a.src', { href: s.url, title: `${s.title}\n${s.url}`, 'data-src': s.n, onclick: e => { e.preventDefault(); fire('link', s.url); } }, m[1]) : m[0]); }
-    else if (m[2]) out.push(h('code', {}, m[2].slice(1, -1)));
-    else if (m[3]) out.push(h('strong', {}, inline(m[3])));
-    else if (m[4]) out.push(h('em', {}, m[4]));
-    else { const url = m[6] || m[7]; out.push(h('a', { href: url, title: url, onclick: e => { e.preventDefault(); fire('link', url); } }, m[5] || url)); }
+    else if (m[2]) out.push(h('code', {}, m[2].length > 1 ? m[3].trim() : m[3]));
+    else if (m[4]) out.push(h('strong', {}, h('em', {}, inline(m[4]))));
+    else if (m[5] || m[6]) out.push(h('strong', {}, inline(m[5] || m[6])));
+    else if (m[7]) out.push(h('s', {}, inline(m[7])));
+    else if (m[8] || m[9]) out.push(h('em', {}, inline(m[8] || m[9])));
+    else if (m[14]) out.push(h('br'));
+    else if (m[15] || m[16] || m[17]) out.push(formula(m[15] || m[16] || m[17]));
+    else if (m[18]) out.push(/[\\^_=+<>'(]|^[A-Za-z]'?$/.test(m[18]) ? formula(m[18]) : m[0]);  // "$5" and "$10" are money
+    else { const url = m[11] || m[12] || m[13]; out.push(h('a', { href: url, title: url, onclick: e => { e.preventDefault(); fire('link', url); } }, m[10] || url)); }
   }
   out.push(s.slice(at));
   return out;
 }
-/** The parts of a text. mark, when given, learns where the last part begins that more words can still change: after `line` lines, `n` parts. */
-export function markdown(src, mark) {
-  const out = [], lines = src.replace(/\r/g, '').split('\n'); let i = 0, m;
+const fence = l => l.match(/^(\s*)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/), shuts = (l, f) => { const t = l.trim(); return t.length >= f[2].length && !t.replaceAll(f[2][0], ''); };  // three signs open a code box, as many or more close it: a box may show a smaller one inside
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/, ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)/, NEXT = /^(\s*(```|~~~)|#{1,6}\s|\s*([-*+]|\d+[.)])\s+|\s*>|\s*\||\s*([-*_])(\s*\4){2,}\s*$|\s*(\$\$|\\\[))/;
+/** The cells of a table line. "\|" is a sign, not a border; so is one inside `code`, when the line would have too many cells otherwise. */
+function cells(l, most) {
+  const cut = re => l.trim().replace(/^\||(?<!\\)\|$/g, '').split(re).map(c => c.trim().replaceAll('\\|', '|')), all = cut(/(?<!\\)\|/);
+  return all.length > most && l.includes('`') ? cut(/(?<!\\)\|(?=(?:[^`]*`[^`]*`)*[^`]*$)/) : all;
+}
+/** The parts of a text. mark, when given, learns where the last part begins that more words can still change: after `line` lines, `n` parts. A new line stays a new line (poems, addresses, letters) unless wrap says that the text is only broken at a width. */
+export const markdown = (src, mark, wrap) => parts(src.replace(/\r/g, '').split('\n'), mark, wrap, 0);
+function parts(lines, mark, wrap, deep) {
+  const out = []; let i = 0, m;
   while (i < lines.length) {
     const l = lines[i];
-    if (!l.trim()) { i++; if (mark && i < lines.length) Object.assign(mark, { line: i, n: out.length }); continue; }
-    if (m = l.match(/^\s*```(\S*)/)) {
-      const body = []; i++;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
+    if (!l.trim()) { i++; if (mark && i < lines.length && !/^[UO]L$/.test(out.at(-1)?.nodeName)) Object.assign(mark, { line: i, n: out.length }); continue; }  // a list can go on after an empty line
+    if (m = fence(l)) {
+      const body = [], gap = m[1].length; i++;
+      while (i < lines.length && !shuts(lines[i], m)) { const x = lines[i++]; body.push(x.slice(Math.min(gap, x.length - x.trimStart().length))); }  // a box that stands further in: its code does not
       i++; const code = body.join('\n');
-      out.push(h('div.codebox', {}, h('header', {}, m[1] || 'text', h('button.btn.ghost', { style: 'height:26px;font-size:13px', onclick: () => { navigator.clipboard.writeText(code); toast('Copied'); } }, 'Copy')), h('pre', {}, code)));
-    } else if (m = l.match(/^(#{1,4})\s+(.*)/)) { out.push(h(m[1].length < 3 ? 'h3' : 'h4', {}, inline(m[2]))); i++; }
-    else if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) { out.push(h('hr')); i++; }
-    else if (/^\s*>/.test(l)) { const b = []; while (i < lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*> ?/, '')); out.push(h('blockquote', {}, inline(b.join(' ')))); }
+      out.push(h('div.codebox', {}, h('header', {}, m[3] || 'text', h('button.btn.ghost', { style: 'height:26px;font-size:13px', onclick: () => { navigator.clipboard.writeText(code); toast('Copied'); } }, 'Copy')), h('pre', {}, code)));
+    } else if ((m = l.match(/^\s*(\$\$|\\\[)(.*)/)) && (m = display(lines, i, m))) { out.push(h('div.formula', {}, formula(m.src, true))); i = m.i; }
+    else if (m = l.match(/^(#{1,6})\s+(.*)/)) { out.push(h(m[1].length < 3 ? 'h3' : 'h4', {}, inline(m[2]))); i++; }
+    else if (RULE.test(l)) { out.push(h('hr')); i++; }
+    else if (/^\s*>/.test(l) && deep < 12) { const b = []; while (i < lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*> ?/, '')); out.push(h('blockquote', {}, parts(b, null, wrap, deep + 1))); }
     else if (/^\s*\|.*\|/.test(l) && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1] || '')) {
-      const cells = x => x.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim()); const head = cells(l); i += 2; const rows = [];
-      while (i < lines.length && /\|/.test(lines[i])) rows.push(cells(lines[i++]));
+      const head = cells(l, 99); i += 2; const rows = [];
+      while (i < lines.length && /\|/.test(lines[i])) rows.push(cells(lines[i++], head.length));
       out.push(h('table', {}, h('tr', {}, head.map(c => h('th', {}, inline(c)))), rows.map(r => h('tr', {}, r.map(c => h('td', {}, inline(c)))))));
-    } else if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) { const r = list(lines, i); out.push(r.el); i = r.i; }
-    else { const b = []; while (i < lines.length && lines[i].trim() && !/^(\s*```|#{1,4}\s|\s*([-*+]|\d+[.)])\s+|\s*>|\s*\|)/.test(lines[i])) b.push(lines[i++]); if (!b.length) b.push(lines[i++]); out.push(h('p', {}, inline(b.join('\n').replace(/\n/g, ' ')))); }
+    } else if (ITEM.test(l) && deep < 12) { const r = list(lines, i, wrap, deep); out.push(r.el); i = r.i; }
+    else { const b = [lines[i++]]; while (i < lines.length && lines[i].trim() && !NEXT.test(lines[i])) b.push(lines[i++]); out.push(h('p', {}, inline(b.map(x => x.trimStart()).join('\n').trimEnd().replace(wrap ? / {2,}\n/g : /\s*\n/g, '<br>').replace(/\n/g, ' ')))); }
   }
   return out;
 }
-function list(lines, i) {
-  const re = /^(\s*)([-*+]|\d+[.)])\s+(.*)/, first = lines[i].match(re), ind = first[1].length, el = h(/\d/.test(first[2]) ? 'ol' : 'ul', /\d/.test(first[2]) ? { start: parseInt(first[2]) } : {});
+/** A formula on lines of its own: $$ ... $$ or \\[ ... \\]. Null while its end is missing or when more words stand behind it. */
+function display(lines, i, m) {
+  const end = m[1] === '$$' ? '$$' : '\\]', src = []; let l = m[2];
+  for (;;) { const at = l.indexOf(end); if (at >= 0) return l.slice(at + 2).trim().replace(/^[.,]$/, '') || !(src.push(l.slice(0, at)), src.join(' ').trim()) ? null : { src: src.join(' '), i: i + 1 }; src.push(l); l = lines[++i]; if (!l?.trim()) return null; }
+}
+/** A list. What stands further in than its sign belongs to the item: more text, a code box, a list of its own. */
+function list(lines, i, wrap, deep) {
+  const far = l => l.match(/^\s*/)[0].replaceAll('\t', '    ').length, first = lines[i].match(ITEM), ind = far(lines[i]), num = /\d/.test(first[2]), el = h(num ? 'ol' : 'ul', num ? { start: parseInt(first[2]) } : {});
   while (i < lines.length) {
-    const m = lines[i].match(re);
-    if (m && m[1].length > ind + 1) { const r = list(lines, i); (el.lastChild || el).append(r.el); i = r.i; }
-    else if (m && m[1].length >= ind) { el.append(h('li', {}, inline(m[3]))); i++; }
-    else if (lines[i].trim() && /^\s+/.test(lines[i]) && !m && el.lastChild) { el.lastChild.append(' ', ...inline(lines[i].trim())); i++; }
-    else break;
+    const m = lines[i].match(ITEM); if (!m || RULE.test(lines[i]) || far(lines[i]) < ind || /\d/.test(m[2]) !== num) break;
+    const body = [m[3]], w = far(lines[i]) + m[2].length + 1; let box = fence(m[3]); i++;
+    while (i < lines.length) {
+      const l = lines[i]; let k = i; while (k < lines.length && !lines[k].trim()) k++;
+      if (!box && (k === lines.length || (ITEM.test(lines[k]) || k > i ? far(lines[k]) <= ind + 1 : !far(lines[k])))) break;
+      const n = far(l); body.push(' '.repeat(Math.max(0, n - w)) + l.trimStart()); i++;
+      if (box) { if (shuts(l, box)) box = null; } else box = fence(l);
+    }
+    const kids = parts(body, null, wrap, deep + 1); el.append(h('li', {}, kids[0]?.nodeName === 'P' ? [...kids.shift().childNodes] : null, kids));
+    let k = i; while (k < lines.length && !lines[k].trim()) k++;
+    if (k > i && k < lines.length && ITEM.test(lines[k]) && !RULE.test(lines[k]) && far(lines[k]) >= ind && far(lines[k]) <= ind + 1 && /\d/.test(lines[k].match(ITEM)[2]) === num) i = k;  // an empty line between two items
   }
   return { el, i };
 }
 
 const COLOR = { red: 'danger', yellow: 'decide', grey: 'feedback' };
 export function question(b, big = true) {
-  const done = b.answer != null, answer = guardErr(async o => { if (b.color === 'grey') { b.answer = o.id; fire('say', o.label); } const r = await post('answer', { id: b.id, value: o.id }); if (b.color !== 'grey' && !r.ok) toast('This question is no longer waiting.', true); });
+  const done = b.answer != null || b.gone, answer = guardErr(async o => { if (b.color === 'grey') { b.answer = o.id; fire('say', o.label); } const r = await post('answer', { id: b.id, value: o.id }); if (b.color !== 'grey' && !r.ok) toast('This question is no longer waiting.', true); });
   const label = b.options.find(o => o.id === b.answer)?.label || b.answer;
-  const acts = done ? h('span.said', {}, 'You said: ' + label) : b.options.map(o => h('button.btn', { class: o.main ? (b.color === 'red' ? 'red' : b.color === 'yellow' ? 'primary' : '') : '', 'data-answer': o.id, onclick: () => answer(o) }, o.label));
+  const acts = done ? h('span.said', {}, b.answer != null ? 'You said: ' + label : 'This was not answered.') : b.options.map(o => h('button.btn', { class: o.main ? (b.color === 'red' ? 'red' : b.color === 'yellow' ? 'primary' : '') : '', 'data-answer': o.id, onclick: () => answer(o) }, o.label));
   if (b.look === 'pick' && !done) {  // a list to choose from: the choice first, then one button to confirm it
     const main = b.options.filter(o => o.id !== 'cancel'), sel = main.find(o => o.id === b.sel) || main.find(o => o.main) || main[0], e = h('div.ask.decide', { 'data-q': b.id, 'data-color': b.color }, h('h4', {}, b.title), b.body && h('p', {}, b.body),
       h('div.opts-list', {}, main.map(o => h('div.optrow', {}, h('button.choice', { style: 'flex:1', class: o === sel ? 'sel' : '', 'data-pick': o.id, onclick: () => { b.sel = o.id; e.replaceWith(question(b, big)); } }, h('span.rd'), h('div', {}, o.label, o.tag && h('span.tag2', {}, o.tag), o.note && h('small', {}, o.note))), /^(image|edit|video|music|3d)-|^voice:/.test(o.id) && actions.info?.(o.id)))),

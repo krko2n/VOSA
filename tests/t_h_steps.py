@@ -70,7 +70,8 @@ async def test_other_file_same_time(v):
     for name, text in (("a.txt", "one"), ("b", "two")):
         (d / name).write_text(text, "utf8")
         os.utime(d / name, (1_500_000_000,) * 2)
-    look = lambda: folders.contents(str(d), folders.scan(str(d), set()))[str(d / "a.txt")]
+    p = str(d / "a.txt")
+    look = lambda: folders.contents(str(d), {p: folders.signs([p])[0]})[p]
     check(look() == b"one", "the first file")
     os.replace(d / "b", d / "a.txt")
     check(look() == b"two", "the old bytes were taken from memory")

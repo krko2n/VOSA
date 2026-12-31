@@ -133,6 +133,8 @@ class Desktop:
         a = {"module": "desktop", "kind": kind, "url": w.get("address", ""), "title": w["title"], "text": w.get("text", "")}
         if SYSTEM_PLACE.match(w.get("address", "")):  # an Explorer window on the system drive
             a["title"], a["url"] = w["address"], ""
+        elif w.get("class") == "CabinetWClass" and not w.get("address"):  # Windows did not say which folder it shows: it may be the system drive, so ask
+            a["title"], a["url"] = SYSTEM_DRIVE + "\\", ""
         ok, why, _ = await self.agent.permit(turn, a, title, f"In the window \"{w['title'][:80]}\".", mono)
         return ok, why
 

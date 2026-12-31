@@ -44,10 +44,15 @@ export const goBack = guardErr(async m => {
   const box = h('div', { style: 'display:grid;gap:8px;margin-top:10px' }), draw = () => box.replaceChildren(...[['both', 'Files and chat', 'as if this message was never sent'], ['files', 'Only the files', 'the chat stays as it is'], ['chat', 'Only the chat', 'the files stay as they are']].map(([k, t, s]) => h('button.choice', { class: what === k ? 'sel' : '', 'data-rewind': k, disabled: k !== 'chat' && !some, onclick: () => { what = k; draw(); } }, h('span.rd'), h('div', {}, t, h('small', {}, s))))); draw();
   dialog('Go back to before this message', [h('p.t2', {}, 'The chat as it is now stays in the sidebar as a copy.'), box, files.length ? list : h('p.t3', { style: 'margin-top:12px;font-size:14px' }, 'No files were changed after this message.')], [{ label: 'Go back', run: async () => {
     const r = await post('rewind', { chat: id, seq: m.seq, do: what });
-    if (what !== 'files') { S.text = r.text; S.chats = (await get('state')).chats; fire('open-chat', id); }
+    if (what !== 'files') { const typed = (S.text || '').trim(); S.text = [r.text, typed !== r.text.trim() && typed].filter(Boolean).join('\n'); S.files = [...r.attached, ...S.files.filter(f => !r.attached.some(x => x.path === f.path))]; S.chats = (await get('state')).chats; fire('open-chat', id); setTimeout(() => document.querySelector('.composer textarea')?.focus()); }
     const say = [r.files.length ? `${r.files.length} ${r.files.length === 1 ? 'file is' : 'files are'} back` : '', r.failed.length ? `${r.failed.length} could not be changed` : ''].filter(Boolean).join(', ') || 'Done';
-    toast(say, !!r.failed.length, r.files.length && ['Undo', guardErr(async () => { await post('rewind', { chat: id, do: 'undo' }); toast('The files are as they were'); })]);
+    toast(say, !!r.failed.length, r.files.length && ['Undo', () => undo(id)]);
   } }]);
+});
+/** Takes back the last going back (it is also offered in the pane Changes), or the last Reject. */
+export const undo = guardErr(async (id, kind) => {
+  const r = await post('rewind', { chat: id, do: 'undo', kind }), n = (l, s) => l.length ? `${l.length} ${l.length === 1 ? 'file' : 'files'} ${s}` : '';
+  toast([n(r.changed, 'changed since and stayed as ' + (r.changed.length === 1 ? 'it is' : 'they are')), n(r.failed, 'could not be changed')].filter(Boolean).join(', ') || 'The files are as they were', !!(r.changed.length || r.failed.length));
 });
 
 // ---------- @ names a file of the project ----------

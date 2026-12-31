@@ -51,7 +51,7 @@ class Project:
         for a, b in NAME.findall(text) if folder else []:
             name = a or b.rstrip(".,;:!?)")
             p = guard.norm(name, folder)
-            if any(x["path"] == str(p) for x in out) or not p.is_file() or not guard.inside(p, folder) or guard.SECRET_FILE.search(p.name):
+            if any(x["path"] == str(p) for x in out) or not guard.inside(p, folder) or not p.is_file() or guard.secret(p.name):
                 continue
             try:
                 t = readers.as_text(p)
@@ -74,7 +74,7 @@ class Project:
                 n += 1
                 r = os.path.relpath(os.path.join(d, f), folder)
                 low, base = r.lower(), f.lower()
-                if q in low and not guard.SECRET_FILE.search(f):
+                if q in low and not guard.secret(f):
                     hits.append((0 if base.startswith(q) else 1 if q in base else 2, r.count("\\"), low, r))
             if n > 20000:
                 break
@@ -98,12 +98,15 @@ class Project:
     async def commit(self, req):
         """The user's own commit of the files this chat changed. Other changes in the folder stay out of it."""
         d = await req.json()
-        chat, message = self.db.chat(d["chat"]), (d.get("message") or "").strip()
-        rows = [c for c in self.db.q("select id, path from changes where chat=? and status='open'", d["chat"]) if guard.inside(guard.norm(c["path"]), chat["folder"])]
+        chat, message = self.app.there(d["chat"]), (d.get("message") or "").strip()
+        rows = [c for c in self.db.q("select id, path, after from changes where chat=? and status='open'", d["chat"]) if guard.inside(guard.norm(c["path"]), chat["folder"])]
         if not message:
             raise ValueError("Write what this commit is about.")
         if not rows:
             raise ValueError("There is nothing to commit.")
+
+        seen = {c["path"] for c in self.db.q("select path from changes where chat=?", d["chat"])}
+        more = [s["path"] for s in self.db.q("select distinct path from snaps where chat=?", d["chat"]) if s["path"] not in seen and os.path.isfile(s["path"]) and guard.inside(guard.norm(s["path"]), chat["folder"])]
 
         async def git(args):
             r = await self.app.sandbox.call("command", cmd="git " + args, cwd=chat["folder"], timeout=120)
@@ -114,12 +117,28 @@ class Project:
             ok, out = await git("init -b main")
             if not ok:
                 raise ValueError(out[-600:])
+        for p in more[:40]:  # pictures and other files that are no text are not in the review, but they belong to the work
+            if all(await git(f'--literal-pathspecs status --porcelain -- "{os.path.relpath(p, chat["folder"])}"')):
+                rows.append({"id": None, "path": p})
         who = "" if (await git("config user.email"))[0] else f'-c user.name="{re.sub(chr(34), "", me.name)}" -c user.email=vosa@localhost '
         n = uuid.uuid4().hex[:8]
         msg, lst = SCRATCH / f"commit-{n}.txt", SCRATCH / f"commit-{n}-files.txt"
         await self.app.sandbox.call("write", path=str(msg), text=message + "\n")
         await self.app.sandbox.call("write", path=str(lst), text="\n".join(os.path.relpath(c["path"], chat["folder"]).replace("\\", "/") for c in rows) + "\n")
         try:
+            # one file that git does not know or ignores would make it refuse all the others
+            _, out = await git(f'-c core.quotepath=off check-ignore --stdin < "{lst}"')
+            known = set(out.splitlines())
+            for c in rows:
+                n = os.path.relpath(c["path"], chat["folder"]).replace("\\", "/")
+                if not os.path.exists(c["path"]) and not (await git(f'--literal-pathspecs ls-files --error-unmatch -- "{n}"'))[0]:
+                    known.add(n)
+            left = [c for c in rows if os.path.relpath(c["path"], chat["folder"]).replace("\\", "/") in known]
+            if left:
+                rows = [c for c in rows if c not in left]
+                if not rows:
+                    raise ValueError("Git ignores these files (.gitignore), or never knew them. There is nothing to commit; press Keep.")
+                await self.app.sandbox.call("write", path=str(lst), text="\n".join(os.path.relpath(c["path"], chat["folder"]).replace("\\", "/") for c in rows) + "\n")
             ok, out = await git(f'--literal-pathspecs add -A --pathspec-from-file="{lst}"')
             if ok:
                 ok, out = await git(f'--literal-pathspecs {who}commit -F "{msg}" --pathspec-from-file="{lst}"')
@@ -130,9 +149,9 @@ class Project:
             for f in (msg, lst):
                 await self.app.sandbox.call("delete", path=str(f))
         for c in rows:
-            self.db.x("update changes set status='kept' where id=?", c["id"])
+            self.db.x("update changes set status='kept' where id=? and after is ?", c["id"], c.get("after"))  # changed again while git worked: that stays in the review
         self.app.emit("changes", {"chat": chat["id"]})
-        return web.json_response({"commit": h.split()[-1] if h else "", "files": len(rows)})
+        return web.json_response({"commit": h.split()[-1] if h else "", "files": len(rows), "left": len(left)})
 
 
 def install(app):

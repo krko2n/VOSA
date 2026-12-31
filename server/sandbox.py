@@ -40,17 +40,20 @@ async def open_own():
 
 
 class Sandbox:
-    def __init__(self):
-        self.proc = None
-        self.ids = itertools.count(1)
+    def __init__(self, ids=None):
+        """ids: this one works outside the sandbox, for a single command that the user allowed there; the numbers of the commands go on."""
+        self.proc, self.low = None, ids is None
+        self.ids = ids or itertools.count(1)
+        self.outside = {}  # id of a command -> the Sandbox object that runs it at normal rights
         self.wait, self.streams = {}, {}
         self.lock = asyncio.Lock()
+        self.on_end = lambda i: None  # a program that outlived its command has ended
 
     async def start(self):
         await open_own()
         self.proc = await asyncio.create_subprocess_exec(
-            str(PYTHON), "-I", str(HERE / "lowrun.py"), str(PYTHON), "-I", str(HERE / "worker.py"),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(LOGS / "app" / "worker.log", "wb"),
+            *([str(PYTHON), "-I", str(HERE / "lowrun.py")] if self.low else []), str(PYTHON), "-I", str(HERE / "worker.py"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(LOGS / "app" / "worker.log", "wb") if self.low else subprocess.DEVNULL,
             env=tool_env(), cwd=str(SCRATCH), creationflags=NO_WINDOW, limit=2**26)
         asyncio.create_task(self._read(self.proc))
 
@@ -64,6 +67,8 @@ class Sandbox:
                 cb = self.streams.get(m["id"])
                 if cb:
                     cb(m["stream"])
+            elif "ended" in m:
+                self.on_end(m["id"])
             elif m["id"] in self.wait:
                 f = self.wait.pop(m["id"])
                 if not f.done():  # whoever asked may have given up meanwhile
@@ -80,6 +85,8 @@ class Sandbox:
                 await self.start()
 
     async def call(self, op, on_stream=None, on_start=None, **args):
+        if op == "stop" and args["target"] in self.outside:
+            return await self.outside[args["target"]].call(op, **args)
         await self.ready()
         i = next(self.ids)
         fut = asyncio.get_running_loop().create_future()
@@ -92,20 +99,55 @@ class Sandbox:
         await self.proc.stdin.drain()
         try:
             return await fut
+        except asyncio.CancelledError:  # nobody waits for this command any more, so it ends too
+            if op == "command" and self.proc.returncode is None:
+                self.proc.stdin.write((json.dumps({"id": next(self.ids), "op": "stop", "target": i}) + "\n").encode())
+            raise
         finally:
             self.streams.pop(i, None)
 
+    async def outside_command(self, reason, on_start=None, **args):
+        """One command that the user allowed outside the sandbox. It has a worker of its own at normal rights, and Stop reaches it and what it leaves running like every other command."""
+        self._log("command", reason, args)
+        box, mine = Sandbox(self.ids), []
+
+        def started(i):
+            mine.append(i)
+            self.outside[i] = box
+            if on_start:
+                on_start(i)
+
+        def over():
+            self.outside.pop(mine[0], None) if mine else None
+            box.closing = asyncio.create_task(box.stop())
+
+        def ended(i):
+            over()
+            self.on_end(i)
+        box.on_end, r = ended, {}
+        try:
+            r = await box.call("command", on_start=started, **args)
+            return r
+        finally:
+            if not r.get("left"):
+                over()
+
+    def _log(self, op, reason, args):
+        with open(LOGS / "app" / "outside-sandbox.log", "a", encoding="utf8") as f:
+            shown = {k: (v if len(str(v)) < 300 else str(v)[:300] + "...") for k, v in args.items() if not callable(v)}
+            f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "op": op, "reason": reason, **shown}) + "\n")
+
     async def outside_once(self, op, reason, **args):
         """One action that the user allowed outside the sandbox. It runs alone at normal rights and is written to the log."""
-        with open(LOGS / "app" / "outside-sandbox.log", "a", encoding="utf8") as f:
-            shown = {k: (v if len(str(v)) < 300 else str(v)[:300] + "...") for k, v in args.items()}
-            f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "op": op, "reason": reason, **shown}) + "\n")
+        self._log(op, reason, args)
         p = await asyncio.create_subprocess_exec(str(PYTHON), "-I", str(HERE / "worker.py"), "--once", stdin=subprocess.PIPE,
                                                  stdout=subprocess.PIPE, env=tool_env(), creationflags=NO_WINDOW, limit=2**26)
         out, _ = await p.communicate((json.dumps({"id": 0, "op": op, **args}) + "\n").encode())
         return json.loads(out.decode("utf8").strip().splitlines()[-1])
 
     async def stop(self):
+        for box in list(self.outside.values()):
+            await box.stop()
         if self.proc and self.proc.returncode is None:
             self.proc.stdin.close()
             try:

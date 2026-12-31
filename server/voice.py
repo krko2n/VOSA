@@ -136,6 +136,12 @@ def once(text):
     return "".join(out).strip()
 
 
+def there(folder, what):
+    """A clear sentence instead of "file not found" when somebody did not install this part."""
+    if not (BIN / folder).exists():
+        raise RuntimeError(f"{what} is not installed: the folder bin\\{folder} is missing. SETUP.md says where to get it.")
+
+
 class Voice:
     def __init__(self, app):
         self.app = app
@@ -153,6 +159,7 @@ class Voice:
         return v if v in VOICES or v == "cs_jirka" else DEFAULT
 
     def _kokoro(self):
+        there("kokoro", "The voice")
         if self.kokoro is None:
             from kokoro_onnx import Kokoro
             pack = BIN / "kokoro" / "voices.npz"
@@ -162,6 +169,7 @@ class Voice:
         return self.kokoro
 
     def _czech(self, text):
+        there("piper", "The Czech voice")
         import espeakng_loader
         import onnxruntime as ort
         from phonemizer.backend.espeak.wrapper import EspeakWrapper
@@ -232,6 +240,7 @@ class Voice:
     # ---------- hearing ----------
     async def start_hearing(self, gpu=None):
         """One whisper server; on the graphics card when there is room, else on the CPU."""
+        there("whisper", "Hearing")
         async with self.hear_lock:
             if gpu is None:
                 used, total = await asyncio.to_thread(hwmod.gpu_memory)

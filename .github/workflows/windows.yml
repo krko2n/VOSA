@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [basics, features, long, jarvis, engine]
+        part: [basics, features, long, handling, jarvis, engine]
     defaults:
       run:
         working-directory: AI/VOSA

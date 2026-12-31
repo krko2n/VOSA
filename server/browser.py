@@ -27,6 +27,11 @@ TOOLS = [
 ]
 
 
+def web_address(url):
+    """What is typed without http: a program on this PC or in the house has no certificate."""
+    return ("http://" if re.match(r"(localhost|127\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|\[::1\])([:/]|$)", url, re.I) else "https://") + url
+
+
 class Browser:
     def __init__(self, app):
         self.app, self.agent = app, app.agent
@@ -66,9 +71,12 @@ class Browser:
             f = self.wait[i] = asyncio.get_running_loop().create_future()
             self.proc.stdin.write((json.dumps({"id": i, "op": op, **a}) + "\n").encode())
             await self.proc.stdin.drain()
-            r = await asyncio.wait_for(f, 60)
+            try:
+                r = await asyncio.wait_for(f, 60)
+            except asyncio.TimeoutError:
+                raise ValueError("Browser: the page did not answer for a minute. Open it again or try another one.") from None
         if not r["ok"]:
-            raise ValueError("Browser: " + r["error"])
+            raise ValueError("The built-in browser needs Microsoft Edge, and Edge is not installed on this PC." if "'msedge' is not found" in r["error"] else "Browser: " + r["error"])
         if "items" in r:
             self.now = r
             self.app.emit("browser", {"url": r["url"], "title": r["title"]})
@@ -107,7 +115,7 @@ class Browser:
 
     async def tool_open(self, chat, turn, a):
         url = a["url"].strip()
-        url = url if "://" in url else "https://" + url
+        url = url if "://" in url else web_address(url)
         if not re.match(r"https?://", url, re.I):
             return "Only http and https addresses can be opened."
         ok, why, _ = await self.allowed(turn, "open", "Open this page?", url, url)
@@ -166,7 +174,7 @@ class Browser:
         if d["do"] == "open":
             url = d["url"].strip()
             if not re.match(r"https?://", url, re.I):
-                url = "https://" + url
+                url = web_address(url)
             await self.call("open", url=url)
         elif d["do"] == "back":
             await self.call("back")

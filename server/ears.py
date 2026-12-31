@@ -77,6 +77,8 @@ class Wake:
         import onnxruntime as ort
         o = ort.SessionOptions()
         o.intra_op_num_threads = o.inter_op_num_threads = 1
+        if not path and not (BIN / "wake" / "hey_jarvis.onnx").exists():  # else the words of the library, with an error number
+            raise RuntimeError("the file bin\\wake\\hey_jarvis.onnx is missing. SETUP.md says where to get it.")
         self.s = ort.InferenceSession(str(path or BIN / "wake" / "hey_jarvis.onnx"), o, providers=["CPUExecutionProvider"])
         self.names = [x.name.removesuffix("_out") for x in self.s.get_outputs()[1:]]
         self.state = {i.name: np.zeros(i.shape, np.int64 if "int64" in i.type else np.float32) for i in self.s.get_inputs() if i.name != "chunk"}

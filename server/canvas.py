@@ -49,8 +49,8 @@ def install(app):
 
     async def forget(chat, turn, msgs):
         c = app.db.chat(chat["id"])
-        if c["extra"].get("hand"):
-            app.db.set_chat(chat["id"], extra={k: v for k, v in c["extra"].items() if k != "hand"})
+        if c["extra"].get("hand"):  # what was changed while this answer ran, it was not told: that waits for the next message
+            app.db.set_chat(chat["id"], extra={**{k: v for k, v in c["extra"].items() if k != "hand"}, **({"hand": sorted(turn.by_hand)} if turn.by_hand else {})})
     agent.after_answer.append(forget)
 
     def by_hand(path):
@@ -58,6 +58,8 @@ def install(app):
             if str(path).lower().startswith(c["folder"].lower() + "\\"):
                 x = json.loads(c["extra"] or "{}")
                 n = str(path)[len(c["folder"]) + 1:]
+                if turn := agent.turns.get(c["id"]):
+                    turn.by_hand.add(n)
                 if n not in x.get("hand", []):
                     app.db.set_chat(c["id"], extra={**x, "hand": [*x.get("hand", []), n]})
     app.by_hand = by_hand

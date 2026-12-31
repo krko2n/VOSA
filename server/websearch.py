@@ -28,6 +28,7 @@ class Search:
         url = (self.app.db.get("searxng") or "").rstrip("/")
         if not url:
             raise Unreachable(UNSET)
+        url = url if "://" in url else "http://" + url
         why = ""
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12, sock_connect=5)) as s:
@@ -35,9 +36,9 @@ class Search:
                     if r.status == 200 and "json" in r.headers.get("Content-Type", ""):
                         d = await r.json()
                         return [{"title": x.get("title") or x["url"], "url": x["url"], "text": (x.get("content") or "")[:500]} for x in d.get("results", []) if x.get("url")][:n]
-                    why = "it refuses JSON answers; add json to search.formats in its settings.yml" if r.status == 403 else f"it answered {r.status}"
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-            why = "no answer in time" if isinstance(e, asyncio.TimeoutError) else "no connection"
+                    why = "it refuses JSON answers; add json to search.formats in its settings.yml" if r.status == 403 else "it sent a page instead of results; is this the address of a SearXNG?" if r.status == 200 else f"it answered {r.status}"
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, AttributeError, TypeError) as e:
+            why = "no answer in time" if isinstance(e, asyncio.TimeoutError) else "this is not a web address" if isinstance(e, aiohttp.InvalidURL) else "no connection" if isinstance(e, (aiohttp.ClientError, OSError)) else "its answer is no search result"
         raise Unreachable(DOWN.format(url=url, why=why))
 
     def cite(self, turn, results):
@@ -132,8 +133,7 @@ class Search:
 
         async def on_delta(kind, piece):
             if kind == "text":
-                b["text"] += piece
-                self.agent.emit("delta", {"chat": chat["id"], "message": turn.mid, "id": b["id"], "text": piece})
+                turn.write(b, piece)
         ask = (f"Write a report that answers: {q}\n\nUse only these notes. After every fact put its source number like [2]. Say where sources disagree and what they do not answer. "
                "Start with the answer in 2 sentences, then short sections with headings. No source list at the end.\n\n" + "\n\n".join(notes))
         r = await self.app.models.chat("main", [{"role": "user", "content": ask}], None, on_delta, temperature=0.3, max_tokens=2500, chat_template_kwargs={"enable_thinking": False})
@@ -157,12 +157,14 @@ def install(app):
 
     async def test(req):
         d = await req.json()
-        old = app.db.get("searxng")
-        app.db.set("searxng", d["url"].strip())
+        old, url = app.db.get("searxng"), d["url"].strip()
+        if url and "://" not in url:  # written the way people write it: 192.168.1.5:8080
+            url = "http://" + url
+        app.db.set("searxng", url)
         try:
-            return web.json_response({"found": len(await s.find("test"))})
+            return web.json_response({"found": len(await s.find("test")), "url": url})
         except Unreachable as e:
-            return web.json_response({"error": str(e)})
+            return web.json_response({"error": str(e), "url": url})
         finally:
             if d.get("only_test"):
                 app.db.set("searxng", old)

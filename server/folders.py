@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import guard
 import readers
 
-ROOM = 100_000_000  # bytes kept for all projects together
+ROOM = 200_000_000  # bytes kept for all projects together
 FRESH = 3  # seconds: a file changed just now is read again the next time. Some SSD formats keep the time so roughly that a second change may look like the first
 MANY = ThreadPoolExecutor(8, "files")  # only for short looks at files; nothing in here waits for something else in here
 _kept, _size, _lock = OrderedDict(), 0, threading.Lock()  # folder -> path -> (sign, bytes, or the text of a PDF or an Office file)
@@ -37,15 +37,24 @@ def signs(paths):
     return _together(_sign, paths, 100)
 
 
-def scan(folder, skip, most=3000):
-    """path -> sign of every file in the folder. None: there are too many."""
-    paths = []
-    for d, dirs, files in os.walk(folder):
-        dirs[:] = [x for x in dirs if x not in skip]
-        paths += [os.path.join(d, f) for f in files]
-        if len(paths) > most:
+def scan(folder, skip, most):
+    """path -> (time, size) of every file in the folder. None: there are too many. Windows gives these with the names, so no file is asked by itself: that took seconds in a folder with thousands."""
+    out, todo = {}, [str(folder)]
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as here:
+                for e in here:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name not in skip and not e.is_junction():
+                            todo.append(e.path)
+                    elif not e.is_symlink():
+                        st = e.stat()
+                        out[e.path] = st.st_mtime_ns, st.st_size
+        except OSError:
+            continue
+        if len(out) > most:
             return None
-    return {p: s for p, s in zip(paths, signs(paths)) if s}
+    return out
 
 
 def _keep(root, p, sign, data):
@@ -137,7 +146,7 @@ def search(path, needle, skip, root):
     rows, batch = [], 32  # a common word is found in the first files; a rare one goes on in bigger steps
     for d, dirs, files in os.walk(path):
         dirs[:] = [x for x in dirs if x not in skip]
-        rows += [os.path.join(d, f) for f in files if not guard.SECRET_FILE.search(f)]
+        rows += [os.path.join(d, f) for f in files if not guard.secret(f)]
         while len(rows) >= batch:
             if look(rows[:batch]):
                 return "\n".join(out[:100]) + "\n... more matches"

@@ -1,5 +1,6 @@
 """Google, Discord, Spotify and GitHub. Tokens come from the vault, so a locked VOSA has no connectors. Reading follows the permission mode;
 everything that sends, posts or changes shows a question each time, in every mode."""
+import asyncio
 import base64
 import hashlib
 import json
@@ -215,13 +216,19 @@ class Connectors:
         if d["do"] == "forget":
             self.vault.put(s, None)
         elif d["do"] == "token":
+            if not d["token"].strip():
+                raise ValueError("Paste the token first.")
+            old = self.vault.tokens().get(s)
             self.vault.put(s, {"token": d["token"].strip()})
-            try:  # a wrong token is not kept
+            try:  # a wrong token is not kept, and one that could not be checked is not either
                 await self.call(s, "GET", url(s, "/users/@me" if s == "discord" else "/user"))
-            except ValueError:
-                self.vault.put(s, None)
-                raise ValueError(f"{SERVICES[s][0]} does not accept this token.") from None
+            except (ValueError, OSError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+                self.vault.put(s, old)
+                bad = isinstance(e, ValueError) and not re.search(r"answered (429|5\d\d):", str(e))
+                raise ValueError(f"{SERVICES[s][0]} " + ("does not accept this token." if bad else "could not be reached, so the token was not checked and not saved. Look at the internet connection and try again.")) from None
         elif d["do"] == "login":  # sign-in happens in his normal browser, VOSA only gets the token back
+            if not d["client"].strip():
+                raise ValueError("Paste the client ID first.")
             state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
             back = f"http://127.0.0.1:{self.app.port}/oauth"
             self.logins[state] = {"service": s, "verifier": verifier, "client": d["client"].strip(), "secret": (d.get("secret") or "").strip(), "back": back, "t": time.time()}

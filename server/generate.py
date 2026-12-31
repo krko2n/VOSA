@@ -15,7 +15,7 @@ import catalog
 import comfy
 from agent import slug
 from graphs import GENERATORS
-from paths import COMFY
+from paths import BIN, COMFY
 from tools import S, fn
 
 KINDS = {"image": "an image", "edit": "a changed picture", "video": "a video", "music": "music", "voice": "a voice file", "3d": "a 3D model"}
@@ -51,7 +51,8 @@ class Studio:
 
     def options(self, kind):
         if kind == "voice":
-            return [{"id": v["id"], "kind": "voice", "name": v["name"], "model": v["model"], "uncensored": False, "good": v["good"]} for v in (self.voices.list() if self.voices else [])]
+            return [{"id": v["id"], "kind": "voice", "name": v["name"], "model": v["model"], "uncensored": False, "good": v["good"]} for v in (self.voices.list() if self.voices else [])
+                    if (BIN / v["model"].split()[0].lower()).exists()]
         return [g for g in self.found if g["kind"] == kind]
 
     def picture(self, chat, msg):
@@ -78,7 +79,9 @@ class Studio:
         m = self.app.models
         opts = self.options(kind)
         if not opts:
-            turn.add(type="text", text=f"There is no generator for {KINDS[kind]} on this SSD.")
+            files = sorted({g[5] for g in GENERATORS.values() if g[0] == kind and g[5]})
+            turn.add(type="text", text=f"There is no generator for {KINDS[kind]} on this SSD yet. " + ("VOSA needs `kokoro` (English) or `piper` (Czech) in its `bin` folder for that; SETUP.md says where to get them." if kind == "voice" else
+                     f"VOSA needs ComfyUI in `{COMFY}`, with {'this model' if len(files) == 1 else 'one of these models'} in `ComfyUI\\models\\diffusion_models`: {', '.join(f'`{f}`' for f in files)}. Start VOSA again after adding it."))
             return
         pic = self.picture(chat, msg) if kind in ("edit", "3d", "video") else None
         if kind in ("edit", "3d") and not pic:

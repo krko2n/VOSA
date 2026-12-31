@@ -222,6 +222,25 @@ class Updates:
         return []
 
     # ---------- doing it ----------
+    def undo(self):
+        """VOSA was closed in the middle of the test of a new version: at the next start the one before, which is known to work, takes its place again."""
+        u = self.db.get("updates.undo")
+        if not u:
+            return
+        try:
+            if u == "engine":
+                if any((BINS / ".old" / n).exists() for n in ENGINE):
+                    self.swap_back()
+            else:
+                for here, keep in u:
+                    if (MODELS_LLM / keep).exists():
+                        (MODELS_LLM / keep).replace(MODELS_LLM / here)
+                self.app.models.models = catalog.load()
+            self.db.set("updates", {**self.s, "result": {"time": time.time(), "done": [], "bad": ["VOSA was closed before the new version had passed its test."]}})
+        except OSError as e:
+            print("undo:", repr(e), file=sys.stderr)
+        self.db.set("updates.undo", None)
+
     def step(self, text, part=None):
         self.job.update(text=text, part=part)
         self.app.emit("updates", self.shown())
@@ -341,6 +360,7 @@ class Updates:
         shutil.rmtree(old, ignore_errors=True)
         old.mkdir()
         moved = []
+        self.db.set("updates.undo", "engine")
         try:
             for n in names:
                 if (BINS / n).exists():
@@ -362,6 +382,7 @@ class Updates:
                 await self.app.models.ensure(*was)
             raise ValueError(f"the new version did not pass its test, the old one is back ({e})") from e
         finally:
+            self.db.set("updates.undo", None)
             shutil.rmtree(new, ignore_errors=True)
         self.build = u["build"]
 
@@ -405,6 +426,7 @@ class Updates:
             for f in u["files"]:
                 here = next((p for p in (folder / f["name"], *(MODELS_LLM / x for x in (m["vision"], m["extra"]) if x and Path(x).name == f["name"])) if p.exists()), folder / f["name"])
                 keep = here.with_name(here.name + ".old")
+                self.db.set("updates.undo", [[os.path.relpath(p, MODELS_LLM) for p in x] for x in (*moved, (here, keep))])
                 if here.exists():
                     here.rename(keep)
                 moved.append((here, keep))
@@ -420,7 +442,9 @@ class Updates:
                 if keep.exists():
                     keep.rename(here)
             self.app.models.models = catalog.load()
+            self.db.set("updates.undo", None)
             raise ValueError(f"the new file did not pass its test, the old one is back ({e})") from e
+        self.db.set("updates.undo", None)
         for _, keep in moved:
             keep.unlink(missing_ok=True)
         self.db.set("updates", {**self.s, "hashes": {**self.s["hashes"], **{f"{u['id']}/{f['name']}": f["sha256"] for f in u["files"]}}})
@@ -544,6 +568,7 @@ class Updates:
 
 def install(app):
     u = app.updates = Updates(app)
+    u.undo()
     app.web.router.add_get("/api/updates", lambda r: _shown(u))
     app.web.router.add_post("/api/updates", u.post)
 

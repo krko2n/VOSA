@@ -122,6 +122,7 @@ async def test_connectors(v):
     await ready(v)
     p = v.page
     await v.shot("connectors")
+    check("not accept" in (await v.post("connect", do="token", service="github", token="wrong")).get("error", "") and "github" in (await v.get("vault"))["services"], "a wrong token leaves the good one alone")
     raw = b"".join(f.read_bytes() for f in DATA.rglob("*") if f.is_file())
     check(SECRET.encode() not in raw and b"client-secret-1" not in raw and PW.encode() not in raw, "no token, secret or password is readable on the SSD")
     c = await new(v, perm="yolo", title="connectors")
@@ -258,3 +259,30 @@ async def test_unlock(v):
 
 test_unlock.env = ENV
 test_unlock.fresh = True
+
+
+async def test_vault_mishaps(v):
+    """Two clicks at once, a forgotten password and a damaged file: none of them may lock him out for good."""
+    f = DATA / "vault.json"
+    await asyncio.gather(*(v.post("vault", do="add", kind="password", password=PW) for _ in range(2)))
+    await v.post("vault", do="lock")
+    r = await v.post("vault", do="enter", kind="password", password=PW)
+    check(r.get("open"), f"two first passwords at once leave a box that opens: {r}")
+    await v.post("vault", do="lock")
+    await page(v)
+    p = v.page
+    await p.click("#vault-reset")
+    await p.click('.dlg button:has-text("Delete the logins")')
+    await v.until("() => !document.querySelector('#lockstate') && document.querySelector('[data-setup=\"password\"] button')", None, 10)
+    check(not f.exists() and not (await v.get("vault"))["exists"], "after a forgotten password there is a way to start again")
+    f.write_text('{"doors": {"passw', "utf8")
+    await v.restart()
+    await page(v)
+    check(await v.page.locator("#vault-damaged").count() == 1 and (DATA / "vault-damaged.json").exists(), "VOSA opens with a damaged file, says so and keeps the file")
+    await v.post("vault", do="add", kind="password", password=PW)
+    check(not (await v.get("vault"))["damaged"], "the word goes away with a new way in")
+    await v.home()
+    return "two clicks make one box; forgotten: start again; a damaged file does not keep VOSA closed"
+
+
+test_vault_mishaps.fresh = True

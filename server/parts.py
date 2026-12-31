@@ -322,6 +322,10 @@ def install(app):
         m = next(m for m in app.db.messages(d["chat"], llm=True) if m["id"] == d["message"])
         b = next(b for b in m["blocks"] if b["id"] == d["id"] and b["type"] == "part")
         b["kept"] = d["kept"]
+        turn = agent.turns.get(d["chat"])
+        for x in turn.blocks if turn and turn.mid == d["message"] else ():  # other parts of this answer are still being made, and it is saved again
+            if x["id"] == d["id"]:
+                x["kept"] = d["kept"]
         app.db.save_message(m["id"], m["text"], m["blocks"], m["llm"], m["meta"])
         return web.json_response({})
     app.web.router.add_post("/api/part", post_part)

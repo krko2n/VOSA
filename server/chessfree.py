@@ -141,20 +141,22 @@ def check_end_rules(g, moves):
     fen = sf.get_fen(v, s, moves)
     stm = side_to_move(fen)
     other = "b" if stm == "w" else "w"
-    end, val = sf.is_immediate_game_end(v, s, moves)
+    end, val = by_rule = sf.is_immediate_game_end(v, s, moves)
     if not end and not sf.legal_moves(v, s, moves):
         end, val = True, sf.game_result(v, s, moves)
     if not end:
         opt, oval = sf.is_optional_game_end(v, s, moves)
         if opt and abs(oval) < sf.VALUE_MATE:
             return "1/2-1/2", "draw (repetition / move rule)"
+        if opt:  # in xiangqi and shogi whoever gives check for ever loses; before, such a game had no end
+            return result_text(stm if oval > 0 else other), "the rules forbid the other side to repeat this"
         if sf.has_insufficient_material(v, fen, []) == (True, True):
             return "1/2-1/2", "draw (insufficient material)"
         return None
     if val == 0:
         return "1/2-1/2", "draw"
     winner = stm if val > 0 else other
-    reason = "checkmate" if sf.gives_check(v, s, moves) and not sf.legal_moves(v, s, moves) else "game over by the variant's rules"
+    reason = "checkmate" if not by_rule[0] and sf.gives_check(v, s, moves) and not sf.legal_moves(v, s, moves) else "game over by the variant's rules"
     return result_text(winner), reason
 
 
