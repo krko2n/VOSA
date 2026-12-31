@@ -17,18 +17,24 @@ HUB = os.environ.get("VOSA_HUB") or "https://huggingface.co"
 TARGET = Path(os.environ.get("VOSA_MODELS_NEW") or MODELS_LLM)
 
 
+NO_NET = "Hugging Face cannot be reached. Is there a connection to the internet?"
+
+
 def install(app):
     jobs = app.downloads = {}
 
     async def tree(repo):
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s, s.get(f"{HUB}/api/models/{repo}/tree/main?recursive=true") as r:
-            if r.status != 200:
-                raise ValueError(f"There is no public model {repo} (answer {r.status}).")
-            return await r.json(content_type=None)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s, s.get(f"{HUB}/api/models/{repo}/tree/main?recursive=true") as r:
+                if r.status != 200:
+                    raise ValueError(f"There is no public model {repo} (answer {r.status}).")
+                return await r.json(content_type=None)
+        except (aiohttp.ClientError, OSError):
+            raise ValueError(NO_NET) from None
 
     async def look(req):
         t = req.query["repo"].strip()
-        m = re.search(r"(?:https?://[^/]+/)?([\w.\-]+/[\w.\-]+)", t)
+        m = re.search(r"(?:https?://[^/]+/|(?:www\.)?(?:huggingface\.co|hf\.co)/)?([\w.\-]+/[\w.\-]+)", t)
         if not m:
             raise ValueError("Write it as owner/name, or paste the page address from Hugging Face.")
         repo, files = m[1], {}
@@ -81,6 +87,8 @@ def install(app):
             app.emit("models", list(app.models.models.values()))
         except asyncio.CancelledError:
             job.update(state="stopped", error="Stopped. Starting it again goes on from here.")
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            job.update(state="failed", error="The connection broke off. Download it again: it goes on from here.")
         except Exception as e:
             job.update(state="failed", error=str(e) or type(e).__name__)
             if part_dir.exists() and not any(part_dir.iterdir()):
