@@ -595,6 +595,7 @@ class App:
             raise ValueError("Give the project a name.")
         if d.get("id"):
             self.db.x("update projects set name=?, instructions=? where id=?", name, d.get("instructions", ""), d["id"])
+            self.emit("project", {"id": d["id"]})
             return _json(self.db.one("select * from projects where id=?", d["id"]))
         folder, n = _folder(d["folder"]) if (d.get("folder") or "").strip() else "", 1
         if not folder:

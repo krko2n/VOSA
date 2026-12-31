@@ -96,6 +96,7 @@ class Rewind:
             chat = self.app.there(chat["id"])
             out["branch"] = self.cut(chat, seq, d["do"] == "chat")
             out["text"], out["attached"] = self.said
+            self.app.emit("rewound", {"chat": chat["id"]})  # another window may show the messages that are gone
         self.db.record("rewind", do=d["do"], files=len(out["files"]))
         return web.json_response(out)
 
