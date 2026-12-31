@@ -1,5 +1,6 @@
 """Fills bin/ on an empty Windows PC with what VOSA's tests need, for .github/workflows/windows.yml. Everything comes from its maker; no language model.
 Runs with any Python; needs the program gh and GH_TOKEN."""
+import json
 import os
 import shutil
 import subprocess
@@ -26,6 +27,15 @@ def release(repo, pattern, tag=None):
     return sorted(d.iterdir())[0]
 
 
+def llama():
+    """The newest llama.cpp whose Windows files are there: a release appears before its files do."""
+    out = subprocess.run(["gh", "api", "repos/ggml-org/llama.cpp/releases?per_page=30"], check=True, capture_output=True, text=True, encoding="utf8").stdout
+    for r in json.loads(out):
+        if a := next((a["name"] for a in r["assets"] if a["name"].endswith("-bin-win-cpu-x64.zip")), None):
+            return release("ggml-org/llama.cpp", a, r["tag_name"])
+    raise SystemExit("no llama.cpp for Windows in the last 30 releases")
+
+
 def unzip(f, to):
     with zipfile.ZipFile(f) as z:
         z.extractall(to)
@@ -47,7 +57,7 @@ def main():
     (BIN / "chess").mkdir(exist_ok=True)
     shutil.copy(release("fairy-stockfish/Fairy-Stockfish", "fairy-stockfish-largeboard_x86-64.exe", "fairy_sf_14"), BIN / "chess/fairy-stockfish.exe")
     (BIN / "llama-cpu").mkdir(exist_ok=True)
-    unzip(release("ggml-org/llama.cpp", "llama-*-bin-win-cpu-x64.zip"), BIN / "llama-cpu")
+    unzip(llama(), BIN / "llama-cpu")
     tiny = R / "cache/testmodels/Qwen3-0.6B-Q8_0.gguf"  # the test of the updates cuts its fixture from this one
     tiny.parent.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen("https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf", timeout=300) as a, open(tiny, "wb") as b:
