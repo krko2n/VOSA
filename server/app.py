@@ -218,7 +218,7 @@ class App:
 
     # ---------- reading ----------
     async def get_state(self, req):
-        return _json({"hw": self.hw, "memory": await asyncio.to_thread(hwmod.memory, self.hw), "models": list(self.models.models.values()), "damaged": catalog.damaged,
+        return _json({"hw": self.hw, "memory": await asyncio.to_thread(hwmod.memory, self.hw), "models": list(self.models.models.values()), "damaged": catalog.damaged, "ctxFor": self.db.get(f"ctx_for.{self.hw['computer']}") or {},
                       "slots": self.models.status(), "busy": self.agent.gpu.locked(), "chats": self.db.q("select * from chats order by updated desc limit 400"),
                       "projects": self.db.q("select * from projects order by name"), "switches": self.agent.switches(),
                       "output": str(OUTPUT), "root": str(ROOT), "layout": self.db.get("layout") or {}, "speeds": self.db.get(f"speeds.{self.hw['computer']}") or {}, "visual": self.db.get("visual") or "rich",

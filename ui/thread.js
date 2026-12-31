@@ -157,7 +157,7 @@ export const setChat = guardErr(async f => {
 const cur = () => S.view === 'chat' && S.chat ? S.chat : { ...S.draft, mode: S.mode, extra: {} };
 function pickers() {
   const c = cur(), auto = !c.model || c.model === 'auto', last = [...S.msgs].reverse().find(m => m.meta?.model), id = auto ? (S.view === 'chat' && last?.meta.model) || S.auto[S.mode] : c.model;
-  const p = PERMS.find(x => x[0] === permOf(c)), used = c.extra?.used || 0, size = c.ctx || c.extra?.ctx_now || S.ctx, pc = Math.round(100 * used / size);
+  const p = PERMS.find(x => x[0] === permOf(c)), used = c.extra?.used || 0, size = c.ctx || c.extra?.ctx_now || S.ctxFor?.[c.model] || S.ctx, pc = Math.round(100 * used / size);
   const short = (model(id)?.name || id || 'no model yet').replace(/ (80B|119B|320B)?(-A3B)?$/, '').replace('35B-A3B', '35B');
   const folder = c.folder || S.output + '\\';
   return [h('button.pick', { id: 'pick-model', onclick: e => modelMenu(e.currentTarget, c, auto, id) }, auto && 'Auto ', h('b', {}, short), c.thinking && c.thinking !== 'low' ? ', thinking ' + c.thinking : '', icon('down', 'xs')),

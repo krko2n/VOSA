@@ -450,6 +450,8 @@ class Agent:
 
     def default_ctx(self, mid):
         """The memory a chat starts with: 64K where that costs no speed (measured on 25 Dec 2026), else 32K. A model that is loaded with more keeps it, because loading it again takes a minute."""
+        if own := (self.db.get(f"ctx_for.{self.models.hw['computer']}") or {}).get(mid):  # set on the page Models, for this PC; the slider lets nothing through that does not fit
+            return int(own)
         main, lim = self.models.slots["main"], self.models.limits(mid)
         start = min(16384 if self.models.hw["vram_mb"] < 8000 else 65536 if self.models.models[mid]["experts"] and lim["fast"] >= 65536 else 32768, self.models.models[mid]["ctx_train"] if main.proc else lim["max"])
         return main.ctx if main.proc and main.model == mid and 32768 <= main.ctx <= max(start, lim["fast"]) else start

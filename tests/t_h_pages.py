@@ -1,4 +1,5 @@
 """The pages around the chat, used in a hurry: double clicks, empty fields, notes, projects and settings with odd values."""
+import asyncio
 import json
 import sqlite3
 
@@ -161,3 +162,44 @@ async def test_damaged_settings(v):
 
 
 test_damaged_settings.fresh = True
+
+
+async def test_by_keyboard(v):
+    """The Models page and a switch without a mouse; the size of the context that was set there holds."""
+    p = v.page
+    await v.home()
+    await p.click('[data-nav="models"]')
+    last = p.locator("[data-model]").last
+    mid = await last.get_attribute("data-model")
+    await last.focus()
+    await p.keyboard.press("Enter")
+    await v.until("m => document.querySelector(`[data-model='${m}']`).getAttribute('aria-current') === 'true' && document.querySelector('#ctx-range')", mid, 10)
+    await p.focus("#ctx-range")
+    was = await p.locator("#model-detail b").first.inner_text()
+    for _ in range(3):
+        await p.keyboard.press("ArrowLeft")
+    now = await p.locator("#model-detail b").first.inner_text()
+    check(int(now[:-1]) < int(was[:-1]), f"the arrow keys move the slider: {was}, then {now}")
+    await v.until("() => import('/ui/core.js').then(m => Object.keys(m.S.ctxFor || {}).length === 1)", None, 10)
+    await asyncio.sleep(0.5)
+    await v.restart()
+    p = v.page
+    check((await v.get("state"))["ctxFor"].get(mid) == int(now[:-1]) * 1024, "the size is still there after a restart")
+    await p.click('[data-nav="models"]')
+    await p.click(f'[data-model="{mid}"]')
+    await p.wait_for_selector("#ctx-usual:visible")
+    await p.click("#ctx-usual")
+    await v.until("() => import('/ui/core.js').then(m => !Object.keys(m.S.ctxFor).length)", None, 10)
+    await p.click("#settings")
+    await p.click('[data-setting="updates"]')
+    await p.focus("#upd-new")
+    await p.keyboard.press("Space")
+    await v.until("() => document.querySelector('#upd-new').getAttribute('aria-checked') === 'false'", None, 10)
+    await asyncio.sleep(0.8)
+    check(await p.evaluate("document.activeElement.id") == "upd-new", "the switch keeps the focus")
+    await p.keyboard.press("Space")
+    await v.home()
+    return "models are picked, the slider moves, its size stays, a switch keeps the focus"
+
+
+test_by_keyboard.fresh = True
