@@ -16,7 +16,7 @@ PARTS = {
     "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room thinks-aloud bash writes-in-circles quick-settings craft "
             "grow question-waits design",
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first same-words-again night-stuck make-room",
-    "handling": "attach-kinds attach-odd back-while-compacting by-keyboard chess-edges dialogs guard-words library-page markdown mind-changed mode-midway night-plugins night-sends no-browser notes-and-names odd-files pages-by-keyboard plan-midway plugin-leaves projects-by-hand quick-hands stopped switched-off unload-while-working",
+    "handling": "attach-kinds attach-odd back-while-compacting by-keyboard chess-edges dialogs guard-words library-page markdown mind-changed mode-midway night-plugins night-sends no-browser notes-and-names odd-files pages-by-keyboard plan-midway plugin-leaves projects-by-hand quick-hands settings-list stopped switched-off unload-while-working",
     "keeping": "as-written back-again call-cut-off closed-in-the-middle copy-of-chats damaged-chats damaged-journal damaged-settings files-stay film-cut-off folder-back killed-in-a-command left-running links-and-names many-files model-files other-letter second-thoughts unsaved-text vault-mishaps",
     "engine": "questions subagents search-model "
               "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump opened-as-it-begins start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename",

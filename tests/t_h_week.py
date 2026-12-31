@@ -70,5 +70,27 @@ async def test_night_plugins(v):
     return "a plugin's tool waits for the morning"
 
 
+async def test_settings_list(v):
+    """With the sidebar hidden, the settings still have their list and the way back; hiding it there does not count elsewhere."""
+    p = v.page
+    seen = lambda s: p.locator(s).first.is_visible()
+    await v.home()
+    await p.keyboard.press("Control+b")
+    try:
+        await p.wait_for_selector("#new-project", state="detached")
+        await p.keyboard.press("Control+,")
+        await p.click('[data-setting="memory"]')
+        await p.keyboard.press("Control+b")
+        await p.wait_for_selector("#back", state="detached")
+        await p.keyboard.press("Control+b")
+        await p.click("#back")
+        await p.wait_for_selector(".composer")
+        check(not await seen("#new-project"), "the sidebar came back although it was hidden")
+    finally:
+        await p.keyboard.press("Control+b")
+    await p.wait_for_selector("#new-project")
+    return "list and way back are there"
+
+
 for t in (test_plugin_leaves, test_night_plugins):
     t.env = {"VOSA_PLUGINS": str(W / "plugins"), "VOSA_SKILLS": str(W / "skills"), "VOSA_HELPERS": str(W / "helpers")}
