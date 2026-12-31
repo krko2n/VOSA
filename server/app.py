@@ -86,7 +86,9 @@ class App:
         for c in self.db.q("select id from chats where state in ('working','needs you')"):
             m = next((m for m in reversed(self.db.messages(c["id"], llm=True)) if m["role"] == "assistant"), None)
             if m and not any(b.get("closed") for b in m["blocks"]):
-                blocks = at_rest(m["blocks"]) + [{"id": uuid.uuid4().hex[:8], "type": "note", "closed": True, "text": "VOSA was closed before this answer was complete. What was done until then is kept; write 'continue' to go on."}]
+                blocks = at_rest(m["blocks"])
+                if not any(b["type"] == "night" for b in blocks):  # the report of a night job says it already
+                    blocks += [{"id": uuid.uuid4().hex[:8], "type": "note", "closed": True, "text": "VOSA was closed before this answer was complete. What was done until then is kept; write 'continue' to go on."}]
                 self.db.save_message(m["id"], m["text"], blocks, m["llm"], m["meta"])
         self.db.x("update chats set state='done' where state in ('working','needs you')")
 
