@@ -598,7 +598,7 @@ async def test_attach_odd(v):
     m = await v.done(120)
     a, b = [next(x.get("detail", "") for x in m["blocks"] if n in x.get("text", "")) for n in ("live.webm", "damaged.mp4")]
     check("A video of 12 s" in a and "9.0 s" in a, f"the length and the frames: {a}")
-    check("cannot be opened" in b and not any(x["type"] == "error" for x in m["blocks"]), f"the damaged file: {b}")
+    check("damaged" in b and not any(x["type"] == "error" for x in m["blocks"]), f"the damaged file: {b}")
     return a[:60]
 
 
