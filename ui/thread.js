@@ -48,10 +48,10 @@ const atEnd = sc => { sc._follow = sc.scrollHeight - sc.scrollTop - sc.clientHei
 // What did not change since the last look keeps its objects, what the reader opened stays open, and with them its place on the screen (see drawn).
 const known = all => { const old = new Map(S.msgs.map(m => [m.id, m])), out = all.map(m => { const o = old.get(m.id); for (const b of o?.blocks || []) if (b.open) { const n = m.blocks.find(x => x.id === b.id); if (n) n.open = true; } return o && JSON.stringify(o) === JSON.stringify(m) ? o : m; }); out.no = all.no; return out; };
 const PLAIN = new Set(['text', 'think', 'step', 'plan', 'note', 'error', 'saved', 'file', 'mention']);  // drawn from their own words only
-/** A message for the whole picture. One that stands there already as it is gets a stand-in, so a toggle or a new message in a chat of 300 messages does not draw all of them again. */
+/** A message for the whole picture. One that stands there already as it is gets a stand-in, so a toggle or a new message in a chat of 300 messages does not draw all of them again. The last one counts as another: only there an empty answer offers "Answer again". */
 function drawn(m, there) {
   const make = () => m.role === 'user' ? mine(m) : turn(m); if (S.live === m.id || !m.blocks.every(b => PLAIN.has(b.type))) return make();
-  const sig = JSON.stringify(m), old = there?.get(m.id); if (old && old._sig?.[0] === m && old._sig[1] === sig) { const s = document.createElement(old.nodeName); s.dataset.id = m.id; s._same = true; return s; }
+  const sig = JSON.stringify(m) + (m === S.msgs.at(-1)), old = there?.get(m.id); if (old && old._sig?.[0] === m && old._sig[1] === sig) { const s = document.createElement(old.nodeName); s.dataset.id = m.id; s._same = true; return s; }
   const el = make(); el._sig = [m, sig]; return el;
 }
 const mine = m => h('div.mine', { 'data-seq': m.seq, 'data-id': m.id }, m.text, m.blocks.some(b => b.type === 'file' || b.type === 'mention') ? h('div.files-row', { style: 'padding:8px 0 0' }, m.blocks.filter(b => b.type === 'file' || b.type === 'mention').map(fchip)) : null,
