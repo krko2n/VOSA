@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 from functools import lru_cache
@@ -79,10 +80,15 @@ class Turn:
         if time.time() - self.saved > 2:
             self.save()
 
-    def save(self):
+    def save(self, last=False):
         self.saved = time.time()
         text = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text")
-        self.agent.db.save_message(self.mid, text, self.blocks, self.llm, self.meta)
+        try:
+            self.agent.db.save_message(self.mid, text, self.blocks, self.llm, self.meta)
+        except sqlite3.OperationalError as e:  # the SSD is full, or a backup program holds the file: the answer goes on, and its end is saved in any case
+            if last:
+                raise
+            print("save:", e, flush=True)
 
 
 class Agent:
@@ -106,6 +112,7 @@ class Agent:
         self.before_answer = []  # async (chat, turn, message): prepares what was attached
         self.pulse = self.rewind = self.inbox = self.project = self.learn = None  # set by the modules of these names
         self.turns = {}         # chat id -> Turn, while it runs
+        self.ends = {}          # chat id -> task that still tries to save an answer
         self.after_answer = []  # async (chat, turn, msgs), run when an answer's text is complete
 
     # ---------- settings ----------
@@ -289,11 +296,11 @@ class Agent:
         chat = self.db.chat(chat_id)
         turn = self.turns[chat_id] = Turn(self, chat, mid)
         self.pulse.open(chat_id, turn)
-        self.db.set_chat(chat_id, state="working")
-        self.emit("chat", self.db.chat(chat_id))
-        self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
         state = "done"
         try:
+            self.db.set_chat(chat_id, state="working")
+            self.emit("chat", self.db.chat(chat_id))
+            self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
             await self.gpu.acquire()
             turn.holds = True
             self.pulse.main = chat_id
@@ -307,25 +314,46 @@ class Agent:
             turn.stopped = True
         except Exception as e:
             state = "failed"
-            turn.add(type="error", text=str(e) or type(e).__name__)
+            turn.add(type="error", text=no_room(e) if isinstance(e, sqlite3.OperationalError) else str(e) or type(e).__name__)
         finally:
             if turn.holds:  # stopped while a question was open: then somebody else may have the model
                 turn.holds = False
                 self.gpu.release()
             if turn.night:
                 turn.night.close(state)
-            turn.save()
             self.pulse.close(chat_id)
-            self.turns.pop(chat_id, None)
-            self.tasks.pop(chat_id, None)
-            self.db.set_chat(chat_id, state=state)
-            self.emit("chat", self.db.chat(chat_id))
-            self.emit("turn", {"chat": chat_id, "message": mid, "state": "end", "stopped": turn.stopped,
-                               "text": next((b["text"] for b in reversed(turn.blocks) if b["type"] == "text"), "")[:160]})
-            if state == "done" and not turn.stopped:
-                for t in turn.steers:  # came too late to change this answer
-                    self.inbox.add(chat_id, t["text"])
-                asyncio.get_running_loop().call_soon(self.inbox.next, chat_id)
+            self.commands.pop(chat_id, None)
+            try:
+                self._end(chat_id, turn, state)
+            except sqlite3.OperationalError as e:  # the chat must not stay at work for ever because its last line could not be written
+                print("end:", e, flush=True)
+                turn.add(type="error", text=f"This answer is not saved yet: {no_room(e)} VOSA tries again every few seconds.")
+                self.ends[chat_id] = asyncio.create_task(self._end_later(chat_id, turn, state))
+
+    def _end(self, chat_id, turn, state):
+        turn.save(last=True)
+        self.db.set_chat(chat_id, state=state)
+        self.turns.pop(chat_id, None)
+        self.tasks.pop(chat_id, None)
+        self.emit("chat", self.db.chat(chat_id))
+        self.emit("turn", {"chat": chat_id, "message": turn.mid, "state": "end", "stopped": turn.stopped,
+                           "text": next((b["text"] for b in reversed(turn.blocks) if b["type"] == "text"), "")[:160]})
+        if state == "done" and not turn.stopped:
+            for t in turn.steers:  # came too late to change this answer
+                self.inbox.add(chat_id, t["text"])
+            asyncio.get_running_loop().call_soon(self.inbox.next, chat_id)
+
+    async def _end_later(self, chat_id, turn, state):
+        note = turn.blocks[-1]
+        while True:
+            await asyncio.sleep(3)
+            turn.blocks = [b for b in turn.blocks if b is not note]
+            try:
+                self._end(chat_id, turn, state)
+            except sqlite3.OperationalError:
+                turn.blocks.append(note)
+            else:
+                return self.ends.pop(chat_id, None)
 
     def note(self, chat):
         """What is true at this moment. It is kept with the message, so that the instructions before it never change."""
@@ -1106,6 +1134,11 @@ class Agent:
         self.db.set_chat(chat_id, extra={**chat["extra"], "summary": text, "compact_seq": old[-1]["seq"], "used": used})
         self.emit("chat", self.db.chat(chat_id))
         return used
+
+
+def no_room(e):
+    """What an error of the database means for the user."""
+    return "The SSD is full. Make some room." if "full" in str(e) else "Another program holds VOSA's database, for example a backup or a virus scan." if "locked" in str(e) else f"The database reports: {e}."
 
 
 def size_of(m):

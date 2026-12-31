@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -24,7 +25,7 @@ import me
 import memory as mem
 import readers
 import router
-from agent import Agent, slug
+from agent import Agent, no_room, slug
 from db import DB
 from models import LoadError, Manager
 from paths import DATA, OUTPUT, ROOT, UI
@@ -114,6 +115,9 @@ class App:
             raise
         except (KeyError, ValueError, RuntimeError, LoadError, OSError) as e:
             return web.json_response({"error": str(e) or type(e).__name__}, status=400)
+        except sqlite3.OperationalError as e:
+            print("database:", e, file=sys.stderr, flush=True)
+            return web.json_response({"error": no_room(e)}, status=503)
         except Exception as e:  # a bug: say what it was instead of a bare "500"
             import traceback
             traceback.print_exc()
