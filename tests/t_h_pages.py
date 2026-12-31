@@ -265,7 +265,7 @@ async def test_damaged_chats(v):
 test_damaged_chats.fresh = True
 
 
-async def test_by_keyboard(v):
+async def test_pages_by_keyboard(v):
     """The Models page and a switch without a mouse; the size of the context that was set there holds."""
     p = v.page
     await v.home()
@@ -303,10 +303,10 @@ async def test_by_keyboard(v):
     return "models are picked, the slider moves, its size stays, a switch keeps the focus"
 
 
-test_by_keyboard.fresh = True
+test_pages_by_keyboard.fresh = True
 
 
-async def test_library(v):
+async def test_library_page(v):
     """A picture stays reachable after its chat was deleted; a file that is gone leaves a card, not a broken picture."""
     p = v.page
     OUT.mkdir(parents=True, exist_ok=True)
