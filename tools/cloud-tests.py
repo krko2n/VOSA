@@ -18,7 +18,7 @@ PARTS = {
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first same-words-again night-stuck make-room",
     "handling": "attach-odd back-while-compacting by-keyboard chess-edges closed-in-the-middle damaged-chats damaged-settings dialogs files-stay folder-back guard-words killed-in-a-command left-running library-page markdown mind-changed mode-midway model-files night-sends notes-and-names odd-files other-letter pages-by-keyboard plan-midway projects-by-hand quick-hands second-thoughts stopped switched-off unload-while-working vault-mishaps",
     "engine": "questions subagents search-model "
-              "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename",
+              "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename case-undo too-long-grows stop-pressed-twice start-trial-stays answer-again-moves",
 }
 
 
