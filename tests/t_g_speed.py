@@ -1,5 +1,6 @@
 """Speed: what VOSA remembers instead of doing it again must be right all the same. No model needed."""
 import asyncio
+import contextlib
 import os
 import time
 
@@ -90,3 +91,89 @@ async def test_found_again(v):
     db.c.close()
     check(hits == {"pelican": [], "flamingo": [m], "walrus": [other]}, f"found: {hits}")
     return "found under its last words only"
+
+
+async def test_held_file_goes(v):
+    """The read state of a model has several GB: it is gone after every way out of growing, also after Stop, and a second VOSA leaves the one of the first alone."""
+    import agent
+    import models
+    from db import DB
+
+    class Models(models.Manager):
+        def __init__(self, ensure):
+            self.held, self.ensure = None, ensure
+            self.slots = {"main": type("Slot", (), {"model": "m", "state": "ready", "used_ctx": 9000, "url": ""})()}
+            self.models = {"m": {"kv_bytes_per_token": 1}}
+
+        async def session(self):
+            return self
+
+        async def recall(self, *a):
+            return True
+
+        @contextlib.asynccontextmanager
+        async def post(self, url, json, timeout):
+            (models.SAVED / json["filename"]).write_bytes(b"x")
+            await asyncio.sleep(self.saving)
+            yield type("Answer", (), {"status": 200})()
+
+    async def slow(*a):
+        await asyncio.sleep(9)
+
+    async def fails(*a):
+        raise models.LoadError("no")
+
+    async def works(*a):
+        check(list(models.SAVED.glob("held*")), "nothing was held while the model loaded")
+    db = DB(DATA / "speed-held.db")
+    try:
+        for name, saving, ensure in (("Stop while saving", 9, slow), ("Stop while loading", 0, slow), ("nothing loads", 0, fails), ("all well", 0, works)):
+            m = Models(ensure)
+            m.saving = saving
+            a = agent.Agent(db, m, None, lambda *x: None)
+            c = db.new_chat(mode="code")
+            job = asyncio.create_task(a.grow(c, agent.Turn(a, c, "x"), "m", 1024, 2048, "", []))
+            await asyncio.sleep(0.2)
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            check(not list(models.SAVED.glob("held*")), f"{name}: the file is still there")
+    finally:
+        db.c.close()
+    first, dead, stuck = models.SAVED / f"held-{os.getppid()}.bin", models.SAVED / "held-999999999.bin", models.SAVED / "held-x.bin"
+    first.write_bytes(b"x")
+    dead.write_bytes(b"x")
+    stuck.mkdir(exist_ok=True)  # cannot be deleted like a file, as one that is open on Windows
+    try:
+        models.Manager({})
+        check(first.exists() and not dead.exists(), "a second VOSA took the file of the first, or left one that nobody needs")
+    finally:
+        first.unlink(missing_ok=True)
+        stuck.rmdir()
+    return "4 ways out, 2 windows"
+
+
+async def test_same_words_again(v):
+    """A file with a wrong name gives the model the same words each time; anything else would make it read the whole chat again."""
+    import readers
+    from openpyxl import Workbook
+    f = DATA / "speed.docx"
+    Workbook().save(f)
+    said = []
+    for _ in range(2):
+        try:
+            readers.as_text(f)
+        except ValueError as e:
+            said.append((str(e), bytearray(9999)))  # keeps the memory in use, so that the next try gets another place
+    check(len(said) == 2 and said[0][0] == said[1][0] and "0x" not in said[0][0], f"said: {[x for x, _ in said]}")
+    return said[0][0]
+
+
+async def test_thoughts_go_first(v):
+    """When the memory gets full, the thoughts of earlier answers go before the job loses its steps or stops."""
+    import agent
+    old = {"role": "assistant", "content": "", "reasoning_content": "x" * 4000}
+    new = {"role": "assistant", "content": "", "reasoning_content": "y" * 4000}
+    msgs = [{"role": "system", "content": "s"}, old, new]
+    check(agent.lighter(msgs, 2) == 1000 and "reasoning_content" not in msgs[1] and msgs[2] is new, "the wrong thoughts went")
+    check("reasoning_content" in old and agent.lighter(msgs, 2) == 0, "the saved chat was changed, or the thoughts counted twice")
+    return "1,000 tokens back"

@@ -426,8 +426,11 @@ class Agent:
             await self._load(chat, turn, pick, ctx)
             if fresh:
                 await self.models.recall(pick, msgs[0]["content"], schemas)
+        earlier = len(msgs)
         used = await self.loop(chat, turn, msgs, schemas, ctx)
         ctx = turn.load[1]  # it may have grown
+        if used >= 0.9 * ctx:
+            used -= lighter(msgs, earlier)  # the next message goes without them in any case
         for f in self.after_answer:
             await f(chat, turn, msgs)
         if self.mode_for(chat) == "plan" and craft.plans(last["text"], turn.blocks):
@@ -507,6 +510,8 @@ class Agent:
                 self._take(turn, msgs)
             if chat["mode"] == "code" and not sub and used + fresh > FULL * ctx and (more := self.roomier(chat, mid, ctx)):
                 ctx = size = await self.grow(chat, turn, mid, ctx, more, msgs[0]["content"], schemas)
+            if used + fresh > FULL * ctx:
+                used -= lighter(msgs, base)
             if chat["mode"] == "code" and craft.on("squeeze") and used + fresh > FULL * ctx:
                 used = await self.squeeze(chat, turn, msgs, schemas, base, None if sub else kept, ctx)
             fresh = 0
@@ -651,6 +656,8 @@ class Agent:
             for words, pic in turn.pictures:  # shown to the model now, not kept in the history
                 msgs.append({"role": "user", "content": [{"type": "text", "text": words}, {"type": "image_url", "image_url": {"url": pic}}]})
             turn.pictures.clear()
+            if used > 0.95 * ctx:
+                used -= lighter(msgs, base)
             if used > 0.95 * ctx:
                 turn.add(type="note", text="The context is full, so I stopped here.")
                 return used
@@ -1116,6 +1123,14 @@ def size_of(m):
     c = m.get("content") or ""
     n = len(c) if isinstance(c, str) else sum(len(x.get("text", "")) if x["type"] == "text" else 4000 for x in c)
     return (n + len(m.get("reasoning_content") or "") + sum(len(x["function"]["arguments"]) for x in m.get("tool_calls") or [])) // 3 + 8
+
+
+def lighter(msgs, base):
+    """The memory gets full: the thoughts of earlier answers (before base) are the first to go, before the job stops or its steps become a summary. Returns about how many tokens that gave back."""
+    n = sum(len(m.get("reasoning_content") or "") for m in msgs[:base]) // 4
+    if n:
+        msgs[:base] = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in msgs[:base]]
+    return n
 
 
 def whole_json(s):
