@@ -33,6 +33,7 @@ class Sandbox:
         self.ids = itertools.count(1)
         self.wait, self.streams = {}, {}
         self.lock = asyncio.Lock()
+        self.on_end = lambda i: None  # a program that outlived its command has ended
 
     async def start(self):
         for d in (OUTPUT, SCRATCH, HOME / "low"):
@@ -53,6 +54,8 @@ class Sandbox:
                 cb = self.streams.get(m["id"])
                 if cb:
                     cb(m["stream"])
+            elif "ended" in m:
+                self.on_end(m["id"])
             elif m["id"] in self.wait:
                 f = self.wait.pop(m["id"])
                 if not f.done():  # whoever asked may have given up meanwhile
