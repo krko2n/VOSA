@@ -32,6 +32,8 @@ def met(e):
 
 def look():
     """None when all is well, else (what is wrong: busy or damaged, in words)."""
+    if not DB.exists() and (DATA / "rescue/new.db").exists():  # VOSA was ended between the two steps of take
+        (DATA / "rescue/new.db").replace(DB)
     if DB.exists() and not DB.stat().st_size and COPY.exists():
         return "damaged", "it is empty"
     c = None
