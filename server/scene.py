@@ -30,7 +30,7 @@ class Scenes:
         """The tool and its rules come into a chat only when 3D is wanted there, so that other chats stay short."""
         if not chat["extra"].get("scene") and BLENDER.exists() and WISH.search(msg["text"]) and not any(b["type"] == "flow" for b in msg["blocks"]):
             chat["extra"] = {**chat["extra"], "scene": True}
-            self.app.db.set_chat(chat["id"], extra=chat["extra"])
+            self.app.db.set_chat(chat["id"], extra={**(self.app.db.chat(chat["id"]) or chat)["extra"], "scene": True})  # hearing an attached film may have taken minutes, and another persona was picked meanwhile
 
     async def tool(self, chat, turn, a):
         name = re.sub(r"[^\w-]+", "-", a["name"]).strip("-")[:50] or "scene"

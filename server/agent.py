@@ -67,6 +67,7 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
+        self.by_hand = set()  # files the user saves himself while it runs
         self.offered = set()  # the names of the tools the model was given
         self.long = {}  # block id -> how long its text is, as the window counts
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
