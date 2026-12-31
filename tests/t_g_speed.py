@@ -213,3 +213,34 @@ async def test_start_waits(v):
     with c.eng_lock:
         check(await asyncio.wait_for(c.known(), 2) == {"chess"}, "the engine that runs was not used")
     return "the load waits, chess does not"
+
+
+async def test_stays_open(v):
+    """What the reader opened in an older answer is still open after the next answer and after the whole window is drawn again."""
+    c = (await v.post("chat", mode="code", folder=str(OUT / "speed"), perm="yolo"))["id"]
+    (OUT / "speed").mkdir(parents=True, exist_ok=True)
+
+    async def run(calls):
+        await v.post("test_script", chat=c, calls=calls)
+        await v.post("send", chat=c, text="go")
+        t0 = time.time()
+        while (await v.get(f"chat?id={c}"))["state"] != "done":
+            check(time.time() - t0 < 60, "no end")
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.5)
+    try:
+        await v.page.evaluate("id => import('/ui/thread.js').then(m => m.openChat(id))", c)
+        await run([{"name": "run_command", "arguments": {"command": "echo hello"}}])
+        await v.page.evaluate("document.querySelector('#thread [data-step=command]').click()")
+        seen, look = [], "!document.querySelector('#thread .detail').hidden"
+        for what in ("click", "next answer", "drawing"):
+            if what == "next answer":
+                await run([])
+            if what == "drawing":
+                await v.page.evaluate("import('/ui/core.js').then(m => m.fire('render'))")
+                await asyncio.sleep(0.2)
+            seen.append(await v.page.evaluate(look))
+        check(seen == [True] * 3, f"open after the click, the next answer, the drawing: {seen}")
+    finally:
+        await v.post("delete_chat", id=c)
+    return "open until it is closed by hand"

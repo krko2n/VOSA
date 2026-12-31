@@ -21,8 +21,8 @@ export async function openChat(id, seq) {
 }
 /** Is the reader at the end? Then a picture that loads keeps him there. Asked right after a jump too: the scroll event comes a frame later, and a picture that is quicker pulled him back to the end. */
 const atEnd = sc => { sc._follow = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80; };
-// What did not change since the last look keeps its objects, and with them its place on the screen (see drawn).
-const known = all => { const old = new Map(S.msgs.map(m => [m.id, m])); return all.map(m => { const o = old.get(m.id); return o && JSON.stringify(o) === JSON.stringify(m) ? o : m; }); };
+// What did not change since the last look keeps its objects, what the reader opened stays open, and with them its place on the screen (see drawn).
+const known = all => { const old = new Map(S.msgs.map(m => [m.id, m])); return all.map(m => { const o = old.get(m.id); for (const b of o?.blocks || []) if (b.open) { const n = m.blocks.find(x => x.id === b.id); if (n) n.open = true; } return o && JSON.stringify(o) === JSON.stringify(m) ? o : m; }); };
 const PLAIN = new Set(['text', 'think', 'step', 'plan', 'note', 'error', 'saved', 'file', 'mention']);  // drawn from their own words only
 /** A message for the whole picture. One that stands there already as it is gets a stand-in, so a toggle or a new message in a chat of 300 messages does not draw all of them again. */
 function drawn(m, there) {
