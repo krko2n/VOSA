@@ -421,10 +421,16 @@ class App:
 
     async def post_memory(self, req):
         d = await req.json()
+        if d["do"] in ("add", "edit"):
+            d["text"] = " ".join(d["text"].split())
+            if not d["text"]:
+                raise ValueError("The note is empty.")
+            if len(d["text"]) > 400:  # every chat reads these notes; cutting one off without a word would lose its end
+                raise ValueError(f"A note can have 400 letters, this one has {len(d['text'])}. Make it shorter or split it.")
         if d["do"] == "delete":
             self.db.x("delete from memory where id=?", d["id"])
         elif d["do"] == "edit":
-            self.db.x("update memory set text=? where id=?", d["text"][:400], d["id"])
+            self.db.x("update memory set text=? where id=?", d["text"], d["id"])
         elif d["do"] == "pin":
             self.db.x("update memory set pinned=? where id=?", int(d["pinned"]), d["id"])
         elif d["do"] == "move":
@@ -513,7 +519,14 @@ class App:
         return _json(p)
 
     async def post_compact(self, req):
-        return _json({"used": await self.agent.compact((await req.json())["chat"])})
+        chat, main = self.db.chat((await req.json())["chat"]), self.models.slots["main"]
+        if chat["id"] in self.agent.tasks:
+            raise ValueError("This chat is still working. Compact it when the answer is done.")
+        async with self.agent.gpu:  # another chat may be writing
+            if not main.proc or main.proc.poll() is not None:  # nothing is loaded yet, or not any more
+                mid = chat["model"] if chat["model"] in self.models.models else router.usual(self.agent, chat["mode"])
+                await self.models.ensure(mid, self.agent.chat_ctx(chat, mid))
+            return _json({"used": await self.agent.compact(chat["id"])})
 
     async def post_context(self, req):
         d = await req.json()
