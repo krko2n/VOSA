@@ -99,6 +99,29 @@ async def test_case_rename(v):
     return "six times the file was still there"
 
 
+async def test_case_undo(v):
+    """Going back over name.txt that was deleted and written again as NAME.txt, and then Undo: on Windows both are the same file."""
+    d = OUT / "letters-undo"
+    d.mkdir(parents=True, exist_ok=True)
+    for f in d.iterdir():
+        f.unlink()
+    (d / "name.txt").write_text("one\n", "utf8")
+    c = (await v.post("chat", mode="code", folder=str(d), perm="yolo"))["id"]
+    await v.post("test_script", chat=c, calls=[{"name": "delete_file", "arguments": {"path": "name.txt"}}], then=[[{"name": "write_file", "arguments": {"path": "NAME.txt", "content": "two\n"}}]])
+    await v.post("send", chat=c, text="go")
+    for _ in range(300):
+        await asyncio.sleep(0.1)
+        if (await v.get(f"chat?id={c}"))["state"] == "done":
+            break
+    look = lambda: [(x.lower(), (d / x).read_text("utf8")) for x in os.listdir(d)]
+    check(look() == [("name.txt", "two\n")], f"after the answer: {look()}")
+    await v.post("rewind", chat=c, seq=1, do="files")
+    check(look() == [("name.txt", "one\n")], f"after going back: {look()}")
+    r = await v.post("rewind", chat=c, do="undo")
+    check(look() == [("name.txt", "two\n")], f"after Undo: {look()}, {r}")
+    return "there and back"
+
+
 async def test_stop_command(v):
     """Stop in the middle of a command: the files it had written by then can be taken back."""
     d = OUT / "halfway"

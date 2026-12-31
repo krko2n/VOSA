@@ -170,7 +170,7 @@ class Rewind:
     async def undo(self, chat, kind):
         """Take back the last going back, or the last Reject. A file that was changed since stays as it is."""
         done, failed, changed = [], [], []
-        for u in self.db.q("select rowid, * from undos where chat=? and kind=?", chat["id"], kind):
+        for u in self.db.q("select rowid, * from undos where chat=? and kind=? order by was is not null, rowid", chat["id"], kind):  # what has to go goes first, as in restore()
             p, now = u["path"], Path(u["path"]).read_bytes() if os.path.isfile(u["path"]) else None
             if now != u["was"]:
                 if now != u["now"]:
