@@ -475,13 +475,16 @@ class Agent:
         if chat["id"] not in self.scripts:
             held = await self.models.hold(mid)
             try:
-                await self.models.ensure(mid, more)
-            except LoadError as e:
-                print("grow:", e, flush=True)
-                turn.load = (mid, ctx)
-                await self.models.ensure(mid, ctx)
-            if not (held and await self.models.back(held)):
-                await self.models.recall(mid, system, schemas)
+                try:
+                    await self.models.ensure(mid, more)
+                except LoadError as e:
+                    print("grow:", e, flush=True)
+                    turn.load = (mid, ctx)
+                    await self.models.ensure(mid, ctx)
+                if not (held and await self.models.back(held)):
+                    await self.models.recall(mid, system, schemas)
+            finally:  # also after Stop, and when nothing could be loaded
+                self.models.drop()
         if turn.load[1] == more:
             turn.add(type="step", icon="memory", kind="grow", text=f"More memory for this job: {more // 1024}K instead of {ctx // 1024}K", status="done")
         return turn.load[1]
