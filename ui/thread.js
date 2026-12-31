@@ -138,7 +138,9 @@ on('say', text => send(text));
 const deliver = async (text, files = [], flow = null, now = false, night) => {
   let chat = S.view === 'chat' && S.chat;
   if (!chat) {
-    const d = S.draft, v = S.view, c = chat = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
+    const pick = d => ({ mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null, persona: d.persona || null });
+    const v = S.view, was = pick(S.draft); let c = chat = await post('chat', was);
+    if (S.view === v) { const now = pick(S.draft), late = Object.keys(now).filter(k => now[k] !== was[k]); if (late.length) c = chat = await post('chat', { id: c.id, ...Object.fromEntries(late.map(k => [k, now[k]])) }); }  // chosen while the chat was made
     if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
     if (S.view === v) { S.chat = c; S.view = 'chat'; S.msgs = []; S.live = null; S.draft = {}; }  // else the user went on to another page or chat, which stays
   }
