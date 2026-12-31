@@ -168,6 +168,22 @@ async def test_damaged_settings(v):
 test_damaged_settings.fresh = True
 
 
+async def test_unload_while_working(v):
+    """The model cannot be taken away by hand under an answer; when the answer is done, it can."""
+    c = (await v.post("chat", mode="code", perm="yolo", folder=str(OUT / "unload"), title="unload"))["id"]
+    await v.post("test_script", chat=c, calls=[{"name": "run_command", "arguments": {"command": "python -c \"import time; time.sleep(3)\""}}])
+    await v.post("send", chat=c, text="Go")
+    await asyncio.sleep(1)
+    r = await v.post("unload")
+    check("at work" in str(r), f"it says why it does not: {r}")
+    t0 = time.time()
+    while (await v.get(f"chat?id={c}"))["state"] != "done" and time.time() - t0 < 40:
+        await asyncio.sleep(0.3)
+    m = (await v.get(f"messages?chat={c}"))[-1]
+    check(not any(b["type"] == "error" for b in m["blocks"]) and "error" not in await v.post("unload"), f"the answer came to its end: {m['blocks']}")
+    return "refused while a chat works, done afterwards"
+
+
 async def test_damaged_chats(v):
     """The file with the chats breaks, first in one text while VOSA is open, then in the middle and at its end: VOSA opens, says so and saves what can be read."""
     ids = []

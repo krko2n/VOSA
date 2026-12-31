@@ -629,13 +629,27 @@ class App:
         self.emit("chat", c)
         return _json(c)
 
+    async def idle(self):
+        """The lock of the model, for a model that is loaded or unloaded by hand: under an answer that would end the answer."""
+        if (early := getattr(self, "early", None)) and not early.done():  # only the preparation after the start: the user's wish comes first
+            early.cancel()
+            await asyncio.wait({early})
+        if self.agent.gpu.locked():
+            raise ValueError("The model is at work right now, on an answer, a picture or a game. Wait until that is done, or stop it first.")
+        return self.agent.gpu
+
     async def post_load(self, req):
         d = await req.json()
-        await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
+        if d["model"] not in self.models.models:
+            raise ValueError("That model is not on this SSD.")
+        async with await self.idle():
+            await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
         return _json(self.models.status())
 
     async def post_unload(self, req):
-        await self.models.unload((await req.json()).get("slot", "main"))
+        slot = (await req.json()).get("slot", "main")
+        async with await self.idle():
+            await self.models.unload(slot)
         return _json(self.models.status())
 
     async def post_feedback(self, req):
