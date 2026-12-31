@@ -1,0 +1,46 @@
+"""The tests that need Windows but neither a graphics card nor a big model, for .github/workflows/windows.yml.
+cloud-tests.py <part>; NAMES in the environment replaces the list. Failures become notes on the pull request."""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+R = Path(__file__).resolve().parent.parent
+PARTS = {
+    "basics": "window panes sandbox edge-window first-start modes-auto modes-manual modes-accept modes-plan modes-yolo protected permissions auto history preview review parts-ui",
+    "features": "chess-page chess-variants-1 browser-guard search-down canvas skills-ui import worktree connectors unlock desktop-guard updates getmodel generate-image zz-offline",
+    "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room endless-loop uninvited thinks-aloud bash writes-in-circles dev-tools quick-settings craft self-check "
+            "scene grow auto-learns model-info studio question-waits design",
+    "jarvis": "jarvis-soul jarvis-orb jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words edges hints drawn-in-pieces command-memory thoughts-stay found-again night-stuck make-room",
+}
+
+
+def main():
+    part = sys.argv[1]
+    names = (os.environ.get("NAMES") or "").split()
+    if names and part != "basics":
+        print("The named tests run in the part basics.")
+        return 0
+    log = R / "temp" / "cloud-tests.txt"
+    log.parent.mkdir(exist_ok=True)
+    rows = []
+    with open(log, "w", encoding="utf8") as f:
+        p = subprocess.Popen([sys.executable, "-X", "utf8", "-I", "-u", str(R / "tests/run.py"), "=", *(names or PARTS[part].split())], cwd=R, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+        for line in p.stdout:
+            f.write(line)
+            print(line, end="", flush=True)
+            if m := re.match(r"(PASS|FAIL)  (\S.*)", line):
+                rows.append(m.groups())
+        code = p.wait()
+    bad = [t for ok, t in rows if ok == "FAIL"]
+    for t in bad:  # at most ten notes per step are shown, so they are collected below too
+        print(f"::error title={t.split()[0]}::{t}")
+    print(f"::notice title={part}: {len(rows) - len(bad)} of {len(rows)} passed::" + "%0A".join(f"{ok} {t[:260]}" for ok, t in rows))
+    if s := os.environ.get("GITHUB_STEP_SUMMARY"):
+        Path(s).write_text(f"### {part}: {len(rows) - len(bad)} of {len(rows)} passed\n\n```\n" + "\n".join(f"{ok}  {t}" for ok, t in rows) + "\n```\n", "utf8")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
