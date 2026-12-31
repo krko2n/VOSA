@@ -199,6 +199,29 @@ async def test_killed_in_a_command(v):
     return "the change of the killed command went back; Stop ended a command outside the sandbox"
 
 
+async def test_damaged_journal(v):
+    """A damaged list of files from before a command is thrown away, and the next command has a new one; of two spellings of one name the oldest bytes count."""
+    import db
+    import journal
+    import rewind
+    from types import SimpleNamespace as N
+    d = folder("journal")
+    (d / "j.db").write_bytes(b"SQLite format 3\0" + b"\7" * 9000)
+    j = journal.Journal(d / "j.db")
+    check(j.left() is None, "it read something out of a damaged file")
+    j.clear()
+    j.begin("c", "m", d, {"a": (1, 2)}, {"a": b"xy"})
+    j.c.close()
+    check(journal.Journal(d / "j.db").left()[5] == {"a": b"xy"}, "there is no new one after a damaged one")
+    x = db.DB(str(d / "t.db"))
+    r, c = rewind.Rewind(N(db=x)), x.new_chat()["id"]
+    for name, b in (("readme.md", b"first"), ("README.md", b"second")):
+        r.snap(c, x.add_message(c, "assistant"), str(d / name), b)
+    check([b[0] for b in r.back(c, 1).values()] == [b"first"], "a file whose name got capitals goes back to the wrong bytes")
+    x.c.close()
+    return "a new list after a damaged one; one file, whatever letters its name has"
+
+
 async def test_other_letter(v):
     """The SSD has another drive letter on the next PC: chats, reviews and going back find the files again; other disks keep their letters."""
     import json
@@ -265,7 +288,12 @@ async def test_back_again(v):
     await back("files")
     check((await v.get(f"rewind?chat={cid}"))["files"] == 2, "going back again to the same place took the Undo away")
     await v.post("rewind", chat=cid, do="undo")
-    await back("both")
+    await back("files", 1)
+    await back("files")
+    check((d / "a.txt").read_text() == "1\n", "after going back too far, going to a later message does not bring the files of that moment")
+    await v.post("rewind", chat=cid, do="undo")
+    await again(v, cid, "again", w("a.txt", "2\n"), w("z.txt", "z\n"))
+    await back("both", 5)
     await v.post("rewind", chat=cid, do="undo")
     check((d / "a.txt").read_text() == "2\n" and (d / "z.txt").exists(), "Undo did not bring the files")
     await back("files", 1)

@@ -213,6 +213,7 @@ class Rewind:
 
     async def restore(self, chat, want):
         done, failed, fresh = [], [], False
+        end = self.db.one("select id from messages where chat=? and role='assistant' order by seq desc", chat["id"])
         for p, (before, kept, _) in want.items():
             try:
                 now = Path(p).read_bytes() if os.path.isfile(p) else None
@@ -233,6 +234,8 @@ class Rewind:
                     failed.append(p)
                     continue
                 done.append(p)
+                if end:
+                    self._keep(chat["id"], end["id"], p, now, 1)  # it was too far back: going to a later message now must bring this file again
             for c in self.db.q("select * from changes where chat=? and path=? and status='open'", chat["id"], p):  # the review follows
                 try:
                     text = readers.as_text(p) if before is not None else None
