@@ -67,6 +67,7 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
+        self.offered = set()  # the names of the tools the model was given
         self.long = {}  # block id -> how long its text is, as the window counts
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
@@ -515,6 +516,7 @@ class Agent:
         self.emit("turn", {"chat": chat["id"], "message": turn.mid, "state": "model", "meta": turn.meta})
         msgs = [{"role": "system", "content": self.system(chat, pick, brief)}] + await asyncio.to_thread(self.history, chat, bool(self.models.models[pick]["vision"]), None, ctx)  # reading attached files takes time
         schemas = [] if brief else toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
+        turn.offered = {s["function"]["name"] for s in schemas}
         turn.load = (pick, ctx)
         if chat["id"] not in self.scripts:
             fresh = self.models.slots["main"].model != pick or self.models.slots["main"].ctx != ctx
@@ -862,8 +864,17 @@ class Agent:
                 await self.models.recall(load[0], msgs[0]["content"], schemas)
 
     # ---------- tools ----------
+    def switched_off(self, chat, turn, name):
+        """The user switched it off while this answer runs, for example desktop control. The list of tools stays as the model has read it, because a new one means reading everything again."""
+        if name in self.extra_tools:
+            return name in turn.offered and not self.extra_tools[name][1](chat)
+        return name in turn.offered and name not in {t["function"]["name"] for t in toolset.for_chat(chat["mode"], self.switches())}
+
     async def tool(self, chat, turn, name, a, sub=None):
         label = {"sub": sub["role"]} if sub else {}
+        if self.switched_off(chat, turn, name):
+            turn.add(type="step", icon="shield", text=f"Left out `{name}`: it was switched off", status="blocked", **label)
+            return f"{me.name} has switched this off while you were working. {name} is no longer there. Go on without it, or say what is missing."
         if name.startswith(("browser_", "desktop_")):  # another chat must not change the page or the window in between
             turn.tied = True
         if name in self.extra_tools:
@@ -1274,6 +1285,7 @@ class Agent:
             m = {"role": "user", "content": "I approve the plan. Plan mode is off now. Carry it out."}
             turn.llm.append(m)
             schemas = toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
+            turn.offered = {s["function"]["name"] for s in schemas}
             msgs = [{"role": "system", "content": self.system(chat, self.models.slots["main"].model)}] + self.history(chat, without=turn.mid, ctx=self.models.slots["main"].ctx or 0) + turn.llm  # turn.llm ends with the approval
             await self.loop(chat, turn, msgs, schemas, self.models.slots["main"].ctx)
 
