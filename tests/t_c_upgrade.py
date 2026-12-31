@@ -188,6 +188,29 @@ async def test_quick_hands(v):
     return "nothing mixed up, nothing lost"
 
 
+async def test_odd_files(v):
+    """A broken picture, a broken sound, an empty and a very long file: the chat goes on, and the model is told what it did not see."""
+    d = folder("odd")
+    (d / "bad.png").write_text("no picture", "utf8")
+    (d / "bad.mp3").write_text("no sound", "utf8")
+    (d / "empty.txt").write_text("", "utf8")
+    (d / "long.txt").write_text("\u017elu\u0165 line\n" * 200_000, "utf8")
+    c = (await v.post("chat", mode="chat", folder=str(d)))["id"]
+    files = [{"path": str(d / n), "name": n, "kind": k} for n, k in (("bad.png", "image"), ("bad.mp3", "audio"), ("empty.txt", "file"), ("long.txt", "file"))]
+    await v.post("test_script", chat=c, more=1, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.post("send", chat=c, text="look", files=files)
+    while (await v.get(f"chat?id={c}"))["state"] == "working":
+        await asyncio.sleep(0.2)
+    check((await v.get(f"chat?id={c}"))["state"] == "done", "the answer failed because of a broken file")
+    said = (await v.get(f"test_prompt?chat={c}"))["history"][0]["content"]
+    for words in ("bad.png. It cannot be opened", "bad.mp3]\n(It cannot be opened", "The file is empty.", "only the first 24,000 characters", "\u017elu\u0165 line"):
+        check(words in said, f"not told: {words}")
+    got = await v.page.evaluate("""async () => { const { S } = await import('/ui/core.js'), n = S.files.length, d = new DataTransfer(); d.items.add(new File(['x'], 'cells.png', { type: 'image/png' })); d.setData('text/plain', 'a\\tb');
+        const t = document.querySelector('.composer textarea'), e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); t.dispatchEvent(e); return !e.defaultPrevented; }""")
+    check(got, "cells from Excel were pasted as a picture")
+    return "4 odd files named to the model, the chat goes on"
+
+
 async def test_queue(v):
     """Messages written while an answer is running wait in line and can be changed, removed or sent."""
     p, d = v.page, folder("queue")

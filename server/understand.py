@@ -52,11 +52,17 @@ def install(app):
         for b in msg["blocks"]:
             if b["type"] != "file" or b.get("kind") not in ("audio", "video") or b.get("transcript") is not None:
                 continue
-            wav, sec = await asyncio.to_thread(sound, b["path"])
+            try:
+                wav, sec = await asyncio.to_thread(sound, b["path"])
+                if b["kind"] == "video":
+                    b["frames"], total = await asyncio.to_thread(frames, b["path"])
+            except Exception:  # PyAV raises a dozen kinds for a file that is no sound and no film
+                b["transcript"], b["frames"], changed = "(It cannot be opened: the file is broken or empty. Say so.)", [], True
+                turn.add(type="step", icon="hand", text=f"`{b['name']}` cannot be opened", detail="The file is broken, empty or of a kind that VOSA does not know.", status="failed")
+                continue
             text = await app.voice.listen(wav, "auto", "") if wav else ""
             what = f"Spoken words ({sec:.0f} s of sound): {text}" if text else "There are no spoken words in it." if wav else "It has no sound."
             if b["kind"] == "video":
-                b["frames"], total = await asyncio.to_thread(frames, b["path"])
                 what = f"A video of {total:.0f} s. The attached pictures are its frames at {', '.join(f'{t} s' for t, _ in b['frames'])}. " + what
                 turn.add(type="step", icon="video", kind="watch", text=f"Watched `{b['name']}`", detail=what)
             else:

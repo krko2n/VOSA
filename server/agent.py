@@ -370,16 +370,20 @@ class Agent:
             if b["type"] == "mention":
                 text += f"\n\n[File {b['name']}]\n{b['text']}"
         for f in files:
-            pics = [f["path"]] if f.get("kind") == "image" else [p for _, p in f.get("frames") or []]
+            pics, seen = [f["path"]] if f.get("kind") == "image" else [p for _, p in f.get("frames") or []], []
             if pics and not eyes:
                 text += f"\n\n[Attached picture: {f['name']}. This model cannot see pictures; say so and offer Qwen4 35B.]"
             else:
-                images += [{"type": "image_url", "image_url": {"url": as_jpeg(p)}} for p in pics]
+                try:
+                    seen = [{"type": "image_url", "image_url": {"url": as_jpeg(p)}} for p in pics]
+                except Exception:  # broken, empty or gone: said to the model, because an error here would end this chat for good
+                    text += f"\n\n[Attached picture: {f['name']}. It cannot be opened: the file is broken, empty or no longer there. Say so.]"
+                images += seen
             if f.get("kind") != "image":
                 body = f.get("transcript") or ""
                 if not body:
                     try:
-                        body = readers.as_text(f["path"])[:24000]
+                        body = readers.start(f["path"], 24000)
                     except Exception as e:
                         body = f"(could not read it: {e})"
                 text += f"\n\n[Attached file: {f['name']}]\n{body}"

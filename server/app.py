@@ -479,7 +479,7 @@ class App:
         async for part in await req.multipart():
             if part.filename:
                 name = Path(part.filename.replace("\\", "/")).name
-                p = folder / name
+                p = folder / (Path(name).stem[:100].rstrip(" .") + Path(name).suffix[:20])  # Windows allows about 260 letters for the whole path
                 with open(p, "wb") as f:
                     while chunk := await part.read_chunk(2**20):
                         f.write(chunk)

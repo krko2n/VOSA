@@ -131,17 +131,17 @@ export const flow = (name, label, ic, more) => { S.flow = { flow: name, label, i
 // ---------- message box ----------
 export function composer(ph) {
   const ta = h('textarea', { rows: 1, placeholder: ph, 'aria-label': 'Message', value: S.text || '', oninput: () => { S.text = ta.value; grow(); sendButton(); }, onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if ((S.text || '').trim() || S.files.length) go(e.ctrlKey); } },
-    onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); upload(f); } } });
+    onpaste: e => { const f = [...e.clipboardData.files]; if (f.length && !e.clipboardData.getData('text/plain').trim()) { e.preventDefault(); upload(f); } } });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
   setTimeout(grow);
-  const box = h('div.composer', { ondragover: e => { e.preventDefault(); box.classList.add('drop'); }, ondragleave: () => box.classList.remove('drop'), ondrop: e => { e.preventDefault(); box.classList.remove('drop'); upload([...e.dataTransfer.files]); } },
-    h('div.files-row', { id: 'files', hidden: !S.files.length }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); }))), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
+  const box = h('div.composer', {},
+    h('div.files-row', { id: 'files', hidden: !S.files.length && !S.adding }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); })), S.adding ? h('span.fchip', { id: 'adding' }, h('span.spin'), h('span', {}, S.adding)) : null), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
     h('div.bar', {}, h('button.round', { title: 'Attach files', 'aria-label': 'Attach files', onclick: () => { const i = h('input', { type: 'file', multiple: true, id: 'filepick', onchange: () => { upload([...i.files]); i.remove(); }, style: 'display:none' }); document.body.append(i); i.click(); } }, icon('plus')),
       S.mode === 'chat' ? [tool('web', 'globe', 'Web'), tool('desktop', 'desktop', 'Desktop')] : h('button.tool', { id: 'planfirst', class: permOf(S.chat) === 'plan' ? 'on' : '', onclick: () => setChat({ perm: permOf(S.chat) === 'plan' ? null : 'plan' }) }, 'Plan first'),
       S.mode === 'code' && h('button.tool', { id: 'night', class: S.night ? 'on' : '', 'aria-pressed': !!S.night, title: 'A long job without you: no time limit, and every permission is given before it starts', onclick: () => { S.night = !S.night; fire('render'); } }, icon('clock', 'sm'), 'Night job'),
       h('div.spacer'), h('button.round', { id: 'dictate', title: 'Dictate', 'aria-label': 'Dictate', onclick: () => fire('dictate') }, icon('mic')), h('button.round', { id: 'halt', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => post('stop', { chat: S.chat.id }) }, icon('stop')), h('button.round.fill', { id: 'send', onclick: e => { if (e.detail < 2) go(e.ctrlKey); } })));
   setTimeout(sendButton);
-  own(box, [ph, S.mode, S.night, S.files, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
+  own(box, [ph, S.mode, S.night, S.files, S.adding, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
   return [box, h('div.under', { id: 'under' }, pickers())];
 }
 const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switches: S.switches }); fire('render'); } }, icon(ic, 'sm'), label);
@@ -154,7 +154,7 @@ function sendButton() {
 }
 let way = null;  // the message that is on its way to the server
 const go = guardErr(async now => {
-  if (way) { if (!(S.text || '').trim() && !S.files.length) return; await way.catch(() => {}); }  // a second press must neither stop the answer nor start a call
+  const late = adding || way; while (adding || way) await (adding || way.catch(() => {})); if (late && !(S.text || '').trim() && !S.files.length) return;  // a second press must neither stop the answer nor start a call
   const t = (S.text || '').trim(), busy = S.live && S.view === 'chat';
   if (busy && !t && !S.files.length) return post('stop', { chat: S.chat.id });
   if (!t && !S.files.length) return fire('call');
@@ -165,7 +165,20 @@ const go = guardErr(async now => {
   catch (e) { S.text = [t, S.text].filter(Boolean).join('\n'); S.files = [...f, ...S.files]; S.flow ??= w; fire('render'); throw e; }  // nothing that was written is lost
   finally { way = null; }
 });
-export const upload = guardErr(async files => { if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); S.files.push(...await post('upload', fd)); fire('render'); });
+let adding = null;  // files that are being copied; a message waits for them
+export const upload = guardErr(async files => {
+  if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); const mine = post('upload', fd), all = adding = Promise.allSettled([adding, mine]); S.adding = files.length > 1 ? `Adding ${files.length} files` : `Adding ${files[0].name}`; fire('render');
+  try { S.files.push(...await mine); } finally { await all; if (adding === all) { adding = null; S.adding = ''; } fire('render'); }
+});
+// Files can be dropped anywhere in a window that has a message box; dragged words go where Windows puts them.
+const drops = e => [...e.dataTransfer?.types || []].includes('Files') && !e.defaultPrevented && document.querySelector('.composer'), unmark = () => document.querySelector('.composer.drop')?.classList.remove('drop');
+addEventListener('dragover', e => { const box = drops(e); if (box) { e.preventDefault(); box.classList.add('drop'); } });
+addEventListener('dragleave', e => { if (!e.relatedTarget) unmark(); });
+addEventListener('drop', e => {
+  if (!drops(e)) return; e.preventDefault(); unmark();
+  const dirs = [...e.dataTransfer.items].filter(i => i.webkitGetAsEntry?.()?.isDirectory).length, files = [...e.dataTransfer.files].filter((_, n) => !e.dataTransfer.items[n]?.webkitGetAsEntry?.()?.isDirectory);
+  if (dirs) toast('A folder cannot be attached. Drop its files, or choose it under the message box to work in it.', true); upload(files);
+});
 
 // ---------- pickers under the message box ----------
 export const setChat = guardErr(async f => {
