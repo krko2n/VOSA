@@ -29,8 +29,8 @@ function titlebar() {
 on('jarvis-switch', () => bar());
 const setMode = guardErr(async m => {
   if (m === S.mode) return;
-  S.mode = m;
-  if (S.view === 'chat' && S.chat) S.chat = Object.assign(S.chats.find(c => c.id === S.chat.id) || S.chat, await post('chat', { id: S.chat.id, mode: m }));  // the conversation comes along
+  S.mode = m; S.flow = null; const c = S.view === 'chat' && S.chat;  // the words in the box stay; "Image" and the other tasks of the home screen are there only in Chat
+  if (c) { const now = await post('chat', { id: c.id, mode: m }); if (S.chat?.id !== c.id) return; S.chat = Object.assign(S.chats.find(x => x.id === c.id) || c, now); }  // the conversation comes along
   render();
 });
 
