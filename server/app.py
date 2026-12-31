@@ -542,7 +542,10 @@ class App:
 
     async def post_delete_chat(self, req):
         cid = (await req.json())["id"]
+        t = self.agent.tasks.get(cid)
         await self.agent.stop(cid)
+        if t:  # Stop still writes down what a command has changed; after the deletion that would stay for ever
+            await asyncio.wait({t}, timeout=20)
         self.db.delete_chat(cid)
         self.emit("chat_gone", {"id": cid})
         return _json({})
