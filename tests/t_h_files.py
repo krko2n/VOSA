@@ -180,6 +180,10 @@ async def test_as_written(v):
     check((d / "p.txt").exists() and (d / "p.txt").read_text() == "a\nb", "python3 after a text, or '\\'' with a backslash behind it")
     said = [b.get("detail") or "" for b in (await v.get(f"messages?chat={cid}"))[-1]["blocks"] if b.get("kind") == "command"]
     check("\n    return 1" in "\n" + said[1] and "3:foo.bar" in said[2], f"the output lost its first spaces, or grep foo\\.bar found nothing: {said[1:]}")
+    (d / "cen\u00edk.csv").write_text("x", "utf8")
+    cid = await scripted(v, "go", ("run_command", {"command": "git init -q"}), ("run_command", {"command": "git status --short"}), folder=str(d))
+    said = [b.get("detail") or "" for b in (await v.get(f"messages?chat={cid}"))[-1]["blocks"] if b.get("kind") == "command"]
+    check("cen\u00edk.csv" in said[1], f"git hides the name of a file: {said[1]}")
     import readers
     check(readers.lines("a\x0cb\u2028c\r\nd\n") == ["a\x0cb\u2028c", "d"], "lines are counted as an editor does")
     check(guard.shell_for('type a.txt\npython -c "\nprint(1)\n"') == "bash", "cmd would run only the first of these lines")

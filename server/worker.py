@@ -136,6 +136,8 @@ def command(r):
             else f'"{r["bash"]}" -c "{doubled}"' if r.get("shell") == "bash"
             else 'cmd.exe /d /s /c "chcp 65001>nul & ' + r["cmd"] + '"')
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}  # otherwise a program that prints its progress looks silent and is stopped, and a server does not say its address
+    n = int(env["GIT_CONFIG_COUNT"]) if env.get("GIT_CONFIG_COUNT", "").isdigit() else 0
+    env |= {"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "core.quotepath", f"GIT_CONFIG_VALUE_{n}": "off"}  # git writes "cen\303\255k.csv" for ceník.csv, and no tool finds a file of that name
     if r.get("shell") == "bash":  # the Unix tools before the Windows ones with the same names (find, sort)
         g = os.path.dirname(os.path.dirname(os.path.dirname(r["bash"])))
         env = {**env, "PATH": ";".join([os.path.join(g, "usr", "bin"), os.path.join(g, "mingw64", "bin"), os.environ["PATH"]]), "MSYSTEM": "MINGW64", "LC_ALL": "C.UTF-8"}
