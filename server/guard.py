@@ -31,30 +31,34 @@ INSTALL = re.compile(r"\b(npm|pnpm|yarn|bun)(\.cmd)?\s+(i|install|ci|add|create|
                      r"\bcargo\s+(install|add)|\bdotnet\s+(add|tool|workload)|\bmsiexec\b|\bgo\s+(get|install)|\bInstall-(Module|Package)", re.I)
 # changes to Windows itself: these count as the C: drive on the protected list
 # these names count where a program is started (at the start of a command, or in a call like system("...")), not as words of a text: .format(), "file format"
-SYSTEM = re.compile(r"(^|[&|;(\n]\s*|\b(sudo|start|call|then|do|else|xargs|exec|env|nohup|time|timeout(\.exe)?\s+\S+|cmd(\.exe)?\s+/{1,2}\w+|(ba|da|z)?sh(\.exe)?\s+-\w*c|"
-                    r"(powershell|pwsh)(\.exe)?(\s+-\w+(\s+(Bypass|Unrestricted|RemoteSigned))?)*|Start-Process|if\s+(not\s+)?exist\s+(\"[^\"\n]*\"|\S+)|[A-Za-z_]\w*=\S*)\s+|\b(system|run|call|check_\w+|popen|exec\w*|spawn\w*)\(\s*[\[\"'f\s]*)[\"']?([\w:.%~-]*[\\/])*"
-                    r"(format|diskpart|bcdedit|vssadmin|wbadmin|dism|sfc|bootrec|takeown|setx|schtasks|netsh|wevtutil|fsutil|mountvol|shutdown|logoff|regedit|pnputil)(\.(exe|com))?\b(?!\s*[.=(])|"
-                    r"\breg(\.exe)?[\"']?\s+[\"']?(add|delete|import|copy|restore|load)|\bsc(\.exe)?\s+(create|delete|config|start|stop)|\bnet\s+(user|localgroup|start|stop|share)|\bwmic\b[^|&;\n]*\s(call|create|delete|set)\b|"
-                    r"(Set|New|Remove)-(ItemProperty|Service|ScheduledTask|LocalUser|NetFirewall\w*)|(Start|Stop|Restart)-Service|Set-ExecutionPolicy(?![^|&;\n]*\bProcess\b)|SetEnvironmentVariable\([^)\n]*(User|Machine)|Register-ScheduledTask|HK(LM|CU|CR):|"
+SYS_NAMES = r"(format|diskpart|bcdedit|vssadmin|wbadmin|dism|sfc|bootrec|takeown|setx|schtasks(?!(\.exe)?\s+/{1,2}query\b)|netsh|wevtutil|fsutil|mountvol|shutdown|logoff|regedit|pnputil)(\.(exe|com))?\b"
+SYSTEM = re.compile(r"(^|[&|;(\n]\s*|\b(start(\s+(\"[^\"\n]*\"|/{1,2}\w+))*|call|then|do|else|(sudo|xargs|exec|env|nice|nohup|time)(\s+-\S+(\s+\d+)?)*|timeout(\.exe)?\s+\S+|cmd(\.exe)?\s+/{1,2}\w+|(ba|da|z)?sh(\.exe)?\s+-\w*c|"
+                    r"(powershell|pwsh)(\.exe)?(\s+-\w+(\s+(Bypass|Unrestricted|RemoteSigned))?)*|Start-Process|if\s+(not\s+)?exist\s+(\"[^\"\n]*\"|\S+)|[A-Za-z_]\w*=\S*)\s+|\b(system|run|call|check_\w+|popen|exec\w*|spawn\w*)\(\s*[\[\"'f\s]*)((?<!\()[\"'])?([\w:.%~-]*[\\/])*"  # no quote after a bracket: require("./src/format")
+                    + SYS_NAMES + r"(?!\s*[.=(]|-[a-z])|[{`!]\s*([\w:.%~-]*[\\/])*" + SYS_NAMES + r"\s+[/\w\"-]|"  # -[a-z]: Format-Table only shows
+                    r"\breg(\.exe)?[\"']?[\s,]+[\"']?(add|delete|import|copy|restore|load)|\bsc(\.exe)?\s+(create|delete|config|start|stop)|\bnet\s+(user|localgroup|start|stop|share)|\bwmic\b[^|&;\n]*\s(call|create|delete|set)\b|"
+                    r"(Set|New|Remove)-(ItemProperty|Service|ScheduledTask|LocalUser|NetFirewall\w*)|(Start|Stop|Restart)-Service|Set-ExecutionPolicy(?![^|&;\n]*\bProcess\b)|SetEnvironmentVariable\([^)\n]*(User|Machine)|Register-ScheduledTask|HK(LM|CU|CR):|\bwinreg\.(Set|Create|Delete)|Registry\w*\]::SetValue|"
                     r"Set-MpPreference|Clear-Disk|Format-Volume|Stop-Computer|Restart-Computer", re.I)
 DANGER = re.compile(r"\b(del|erase)\b[^&|]*(\s//?s\b|\s//?q\b[^&|]*\*|\*[^&|]*\s//?q\b)|\b(rd|rmdir)\b[^&|]*\s//?s\b|(?<![-\w])rm\b(?![^|;&\n]*\s--cached\b)[^|;&\n]*\s(-\w*r\w*|--recursive)\b|\brm\s[^|;&\n]*\*[^|;&\n]*\s-\w*f|\brm\s+(-\w*f\w*|--force)\b[^|;&\n]*\*|"
-                    r"\b(Remove-Item|ri)\s[^;|]*-(r|recurse|force)\b|\brimraf\s|\brobocopy\b[^|;&\n]*\s/{1,2}(mir|purge)\b|git\s+push\b[^&|]*(--force|-f\b|--delete|\s-d\b|\s\+\S|\s:\S|--mirror|--prune)|git\s+(reset\s+--hard|clean\s+-\w*[fdx]|stash\s+(drop|clear)|switch\b[^&|;\n]*\s(-f\b|--force|--discard-changes|(?-i:-C)\b)|branch\b[^&|;\n]*\s((?-i:-\w*D)|--delete\s+--force)|filter-branch|filter-repo|reflog\s+(expire|delete)|gc\b[^&|;\n]*--prune=now)|"
+                    r"\b(Remove-Item|ri)\s[^;|]*-(r|recurse|force)\b|\brimraf\s|\brobocopy\b[^|;&\n]*\s/{1,2}(mir|purge)\b|git\s+push\b[^&|]*(--force|-f\b|--delete|\s-d\b|\s\+\S|\s:\S|--mirror|--prune)|git\s+(reset\s+--hard|clean\b(?![^&|;\n]*\s(-[dfqxX]*n|--dry-run))[^&|;\n]*\s(-\w*[fdx]|--force)|stash\s+(drop|clear)|switch\b[^&|;\n]*\s(-f\b|--force|--discard-changes|(?-i:-C)\b)|branch\b[^&|;\n]*\s((?-i:-\w*D)|--delete\s+--force)|filter-branch|filter-repo|reflog\s+(expire|delete)|gc\b[^&|;\n]*--prune=now)|"
                     r"\b(powershell|pwsh)(\.exe)?\b[^|&;\n]*\s-e\w*\s+[A-Za-z0-9+/=]{24,}|\b(iex|Invoke-Expression)\b|DownloadString|\bcertutil\b.*-urlcache|"
                     r"\btaskkill\b|Stop-Process|\bcipher\s+/w|\bicacls\b|\bcacls\b|\brunas\b|-Verb\s+RunAs|\bmshta\b|\bregsvr32\b|\brundll32\b|"
                     r"\bcurl\b[^|&]*\|\s*(sh|bash|cmd|powershell|python)|\b(ba|da|z)?sh\s+-\w*c\s+[\"']?\$\(\s*(curl|wget)\b|:\(\)\s*\{|"
                     # the same in the words of bash: deleting without rm, running what was decoded or built from text, ending programs
                     r"\bfind\b[^|;&\n]*\s-(delete|(exec|ok)(dir)?(?!\s+(grep|cat|wc|head|tail|ls|file|stat|basename|dirname)\s)|fprint(f|0)?|fls)\b|\bxargs\b[^|;&\n]*\s(rm|unlink|shred|mv)\b|\b(shred|truncate|mkfs\S*|pkill|killall)\b(?!\.\w|[\\/(=])|"
-                    r"\bdd\s+\w+=|(^|[&|;(\n\"'`{]\s*|\b(then|do|else)\s+)eval\s|\beval\(|\|\s*(sudo\s+)?((ba|da|z)?sh|cmd|powershell|pwsh)\b|\b(ba|da|z)?sh\s+<\(|\brg\b[^|;&\n]*\s--pre\b|\bgit\b[^|;&\n]*\s--output\b|\brg\b[^|;&\n]*\s--hostname-bin\b|\bsort\b[^|;&\n]*\s--compress", re.I)
+                    r"\bdd\s+\w+=|(^|[&|;(\n\"'`{]\s*|\b(then|do|else)\s+)eval\s|\beval\(|\|\s*(sudo\s+)?((ba|da|z)?sh|cmd|powershell|pwsh)\b|\b(ba|da|z)?sh\s+<\(|\brg\b[^|;&\n]*\s--pre\b|\bgit\b[^|;&\n]*\s--output\b|\brg\b[^|;&\n]*\s--hostname-bin\b|\bsort\b[^|;&\n]*\s--co|"
+                    # data that no undo of VOSA brings back
+                    r"\bdocker(-compose)?\b[^|;&\n]*\s(down\b[^|;&\n]*\s(-v|--volumes)\b|volume\s+(rm|remove|prune)\b|prune\b[^|;&\n]*\s--volumes)|\bdatabase\s+drop\b|\bprisma\b[^|;&\n]*\s(migrate\s+reset|--force-reset)\b|"
+                    r"\bgh\s+repo\s+delete\b|\bterraform\b[^|;&\n]*\sdestroy\b|\bkubectl\b[^|;&\n]*\sdelete\b", re.I)
 DELETE = re.compile(r"(^|[&|;(\n`{]\s*|\b(then|do|else|xargs|sudo|command|exec)\s+)(del|erase|rd|rmdir|rm|unlink|ri|Remove-Item)\b", re.I)
-READONLY = re.compile(r"^\s*(((dir|ls|type|cat|more|tree|where|which|whoami|ver|hostname|date /t|time /t|echo|cd|pwd|findstr|find|rg|fc|sort(?![^|]*\s(-\w*o|--output))|"  # sort -o writes
+READONLY = re.compile(r"^\s*(((dir|ls|type|cat|more|tree|where|which|whoami|ver|hostname|date /t|time /t|echo|cd|pwd|findstr|find|rg|fc|sort(?![^|]*\s(-\w*o|--o))|"  # sort -o writes
                       r"head|tail|wc|e?grep|stat|du|df|uname|basename|dirname|realpath|readlink|diff|cmp|comm|cut|tr|nl|od|column|seq|(md5|sha\d+)sum|file(?![^|]*\s(-\w*C|--compile))|printenv|ps|tasklist|netstat|true|test|command\s+-v|jq|date(?!\s+(-s|--s|\d))|"
                       r"xargs\s+(-[0r]\s+)*(grep|cat|wc|head|tail|ls)|"
-                      r"Get-(ChildItem|Content|Item|Date|Location|Command)|Select-String|Test-Path|npm(\.cmd)?\s+(ls|list)|((python|py)(\.exe)?\s+-m\s+)?pip3?(\.exe)?\s+(list|show|freeze|check)|"
-                      r"git\s+(status|log|diff|show|branch(?=\s*$|(\s+(-[avrl]+|--(all|list|remotes|show-current|merged|no-merged|contains|sort=\S+|verbose)))+(\s|$))|tag(?=\s*$|\s+(-l|--list)\b)|stash\s+list|remote(?=\s*$|\s+(-v|get-url)\b)|worktree\s+list|"
+                      r"Get-(ChildItem|Content|Item|Date|Location|Command)|Select-String|Test-Path|npm(\.cmd)?\s+(ls|list|outdated|explain|root|audit(?=\s*$))|env(?=\s*$)|sleep|docker\s+(ps|images|logs|inspect|version|compose\s+(ps|logs))|dotnet\s+--(info|list-sdks|list-runtimes)|cargo\s+tree|((python|py)(\.exe)?\s+-m\s+)?pip3?(\.exe)?\s+(list|show|freeze|check)|"
+                      r"git\s+(status|log|diff|show|branch(?![^|]*\s(-\w*[dmcfut]|--(del|mov|cop|forc|edi|set|uns|tra|cre)))(?=\s*$|(\s+(-[avrl]+|--(all|list|remotes|show-current|merged|no-merged|contains|sort=\S+|format=\S+|verbose)))+(\s|$))|tag(?![^|]*\s(-\w*[dfasmu]|--(del|forc|ann|sig|mes|fil|loc|cre)))(?=\s*$|\s+(-l|-n\d*|--(list|sort|contains|points-at|merged|no-merged))\b)|stash\s+list|remote(?=\s*$|\s+(-v\s*$|get-url\b))|worktree\s+list|"
                       r"ls-files|ls-tree|rev-parse|rev-list|merge-base|describe|shortlog|check-ignore|cat-file\s+-[pts]|reflog(?!\s+(expire|delete))|config\s+(--(global|local|system)\s+)?(--get|--list|-l)|grep(?![^|]*\s((?-i:-\w*O)|--open))|blame)|"
-                      r"(python|py|node|npm|git|dotnet|tsc|gcc|cargo|go)(\.exe|\.cmd)?\s+(--version|-V|-v|version))\b)|\[\s|"
-                      r"sed\s+-n\s+[\"']?(\d+(,(\d+|\$))?p;?)+[\"']?(?=\s)(?![^|]*\s-)|uniq(\s+-\S+)*(\s+[^-\s]\S*)?\s*$)([^&|;<>`$\n]|\$(\w+|\{\w+\}|\?))*$", re.I)  # uniq a b writes b
-HARMLESS = re.compile(r"^\s*(((python|py)(\.exe)?\s+(-[uBI]\s+)*(-m\s+(unittest|pytest|compileall|json\.tool|doctest)\b|[\w .\\/:\-\"]+\.py\b))|"
+                      r"(python|py|node|npm|git|dotnet|tsc|gcc|cargo|go)(\.exe|\.cmd)?\s+(--version|-V|-v|version)(?=\s*$))\b)|\[\s|awk(\s+-F\s*\S+)*\s+'text'(?=\s|$)|"
+                      r"sed\s+-n\s+[\"']?(\d+(,(\d+|\$))?p;?)+[\"']?(?=\s)(?![^|]*\s-)|uniq(\s+-\S+)*(\s+[^-\s]\S*)?\s*$)([^&|;<>`$\n]|\$(\w+|\{\w+\}|\?))*$", re.I)  # uniq a b writes b, npm version patch makes a commit, python -v a.py runs a.py
+HARMLESS = re.compile(r"^\s*(((\.?venv[\\/]Scripts[\\/])?(python3?|py)(\.exe)?\s+(-[uBI]\s+)*(-m\s+(unittest|pytest|compileall|json\.tool|doctest)\b|[\w .\\/:\-\"]+\.py\b))|"
                       r"node(\.exe)?\s+(--test\b|[\w.\\/\-]+\.(js|mjs|cjs|ts)\b)|pytest\b|(npm|pnpm|yarn)(\.cmd)?\s+(test|t|start|run\s+[\w:\-]+)\b|(pnpm|yarn)(\.cmd)?\s+(build|dev|lint)\b|"
                       r"git\s+(add|commit|init|switch|checkout -b|stash|tag(?!\s+(-d|--delete|-f|--force)))\b|tsc\b|dotnet\s+(build|test|run)|cargo\s+(build|test|run|check)|"
                       r"go\s+(build|test|run|vet)|mkdir\b|md\b|copy\b|xcopy\b|move\b|ren\b|cp\b|mv\b|touch\b)[^&|;<>`$\n]*$", re.I)
@@ -66,8 +70,8 @@ ANY_PATH = re.compile(r"(?<![A-Za-z])([A-Za-z]):[\\/][^\"'<>|&;\s]*|\"([A-Za-z]:
 
 
 # written for the Windows command line: its own words at the start of a command, and %NAME%. Everything else runs in bash, which the models know best; for_bash turns paths with backslashes round.
-CMD = re.compile(r"(^|[&|(]\s*)(dir|type|del|erase|copy|xcopy|robocopy|move|ren|rename|rd|md|start|setlocal|set\s+[^-\s]|if\s+(not\s+)?(exist|errorlevel|\")|for\s+(/\w\s+)?%|"
-                 r"findstr|cls|ver|where|title|chcp|call|ping\s+-n|cd\s+/d|(date|time)\s+/t|rmdir\s+/)(?![\w-])", re.I)
+CMD = re.compile(r"(^|[&|(]\s*)(dir|type|del|erase|copy|xcopy|robocopy|move|ren|rename|rd|md|start|setlocal|set(?=\s+(Q\b|\w+=))|if\s+(not\s+)?(exist|errorlevel)|if(?=\s+(/i\s+)?(not\s+)?Q==)|for(?=\s+(/\w\s+(Q\s+)?)?%)|"
+                 r"findstr|cls|ver|where|title|chcp|call|ping\s+-n|cd\s+/d|(date|time)\s+/t|rmdir(?=\s+/\w)|mklink|echo\.(?=\s*(>|$|&)))(?![\w-])", re.I)
 CMD_NAME = re.compile(r"%[A-Z_][A-Z0-9_]+%|%(path|temp|tmp|cd|errorlevel|username|userprofile|windir|appdata|localappdata|date|time|random)%")
 BASH_ONLY = re.compile(r"\bfor\s+\w+\s+in\b|\$\(|\$\?|;\s*(do|then|fi|done)\b|\[\[\s")
 QUOTED = re.compile(r"""(?P<end>"(?:[A-Za-z]:|\.{1,2})\\[^"$`\n]*\\"(?=[\s;&|)]|$))|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
@@ -80,7 +84,7 @@ SWITCH = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|(?<=\s)/(?=[A-Za-z?][\w?-]*(?:
 
 
 def shell_for(cmd):
-    """Which shell a command is written for: bash or cmd. What stands between quotes (a path with backslashes, code) says nothing about it."""
+    """Which shell a command is written for: bash or cmd. What stands between quotes (a path with backslashes, code) says nothing about it: CMD sees Q in its place."""
     if "<<" in cmd:
         return "bash"
     bare = QUOTED.sub("Q", cmd)
@@ -91,30 +95,35 @@ def for_bash(cmd):
     """A command for bash with Windows habits in it: .\\src\\a.py becomes ./src/a.py, "E:\\AI\\" becomes "E:/AI/", >nul becomes >/dev/null. Texts between quotes and after <<EOF stay as they are."""
     cut = cmd.find("\n", cmd.find("<<")) if "<<" in cmd else len(cmd)
     cut = len(cmd) if cut < 0 else cut
+    cmd = re.sub(r"(?<![\w\"'-])timeout(\.exe)?\s+/t\s+(\d+)(\s+/nobreak)?(?=[\s;&|)]|$)", r"sleep \2", cmd[:cut], flags=re.I) + cmd[cut:]  # bash has another timeout, and the one of Windows does not work without a keyboard
+    cut = cmd.find("\n", cmd.find("<<")) if "<<" in cmd else len(cmd)
+    cut = len(cmd) if cut < 0 else cut
     head = SLASHED.sub(lambda m: m[1] + m[2] + SWITCH.sub(lambda x: "//" if x[0] == "/" else x[0], m[3]), cmd[:cut])
     cmd, cut, out, at = head + cmd[cut:], len(head), [], 0
 
     def turn(t):
-        return re.sub(r">\s*nul\b(?!\.)", ">/dev/null", WIN_PATH.sub(lambda m: m[0].replace("\\", "/"), t), flags=re.I)
+        return re.sub(r">\s*nul(?=[\s;&|)]|$)", ">/dev/null", WIN_PATH.sub(lambda m: m[0].replace("\\", "\\\\" if re.match(r"HK(LM|CU|CR|U|CC|EY_\w+)\\", m[0], re.I) else "/"), t), flags=re.I)  # a place in the registry keeps its backslashes
     for m in QUOTED.finditer(cmd, 0, cut):
         out += [turn(cmd[at:m.start()]), m[0].replace("\\", "/") if m["end"] else m[0]]
         at = m.end()
     return "".join(out) + turn(cmd[at:cut]) + cmd[cut:]
 
 
-SECRET_WORD = re.compile(r"api ?keys?[^\s]*\.txt|(^|[\s/\\\"'=@:<(,])\.env\b(?!\.(example|sample|template|dist|defaults?)\b)|id_rsa|id_ed25519|\.(pem|pfx|kdbx)\b|\.git-credentials|\.netrc\b|\.pypirc\b|(^|[\s/\\\"'=@:<(,])credentials\.(json|ini|txt|xml|db|ya?ml|toml|csv)\b|[/\\]\.aws[/\\]|[/\\]credentials\b(?!\.(py|js|ts|cs|go|rs|java|md)\b)|login data", re.I)
+SECRET_WORD = re.compile(r"api ?keys?[^\s]*\.txt|(?<=[\w$}-])(?<!process)(?<!meta)\.env(?=[\"']?(\s|$|[;&|)]))|(^|[\s/\\\"'=@:<(,])\.env\b(?!\.(example|sample|template|dist|defaults?)\b)|id_rsa|id_ed25519|\.(pem|pfx|kdbx)\b|\.git-credentials|\.netrc\b|\.pypirc\b|(^|[\s/\\\"'=@:<(,])credentials\.(json|ini|txt|xml|db|ya?ml|toml|csv)\b|[/\\]\.aws[/\\]|[/\\]credentials\b(?!\.(py|js|ts|cs|go|rs|java|md)\b)|login data", re.I)
 SECRET_NAMES = (".env", ".env.local", "id_rsa", "id_ed25519", ".git-credentials")
 SHARE = re.compile(r"(^|[\s\"'=(,>@])(\\\\[\w.$-]+\\|//[\w.$-]+/)[^\s\"'|;&]*")  # a folder of another computer, \\\\name\\folder
 
 
 def hidden_secret(cmd):
-    """A pattern that is written around the name of a secret file: cat .e*, cat id_r??"""
+    """A pattern that is written around the name of a secret file: cat .e*, cat id_r??, cat .{env,x}"""
+    if any(fnmatch.fnmatch(n, m[1] + x + m[3]) for m in re.finditer(r"((?<![\w.*?-])[\w.*?-]*|(?<=\}))\{([^{}\s]*,[^{}\s]*)\}([\w.*?-]*)", cmd) for x in m[2].split(",") for n in SECRET_NAMES if (m[1] + x)[:1] not in ("*", "")):
+        return True
     return any(re.search(r"[*?\[]", t) and re.match(r"[.\w]", t) and any(fnmatch.fnmatch(n, t) for n in SECRET_NAMES)
                for t in (re.split(r"[/\\]", w)[-1] for w in re.split(r"[\s\"'|;&<>=]+", cmd)) if not t.startswith("*"))
 
 
 # only the name counts here, not what is in the file: ls -la .env*, echo ".env" >> .gitignore
-NAMES_ONLY = re.compile(r"\s*((ls|dir|test|\[|find(?!.*\s-(exec|ok|fprint|delete))|git\s+(status|check-ignore|ls-files))\s[^<>`()]*$|(echo|printf)\s[^<>`()]*>>?\s*[\"']?\.(git|docker)ignore[\"']?\s*$)", re.I)
+NAMES_ONLY = re.compile(r"\s*((ls|dir|test|\[|find(?!.*\s-(exec|ok|fprint|delete))|git\s+(status|check-ignore|ls-files))\s[^<>`()]*$|(echo|printf)\s[^<>`()]*(>>?\s*[\"']?\.(git|docker)ignore[\"']?\s*)?$)", re.I)
 
 
 def opens_secret(cmd):
@@ -126,7 +135,10 @@ def opens_secret(cmd):
 
 def leaves(cmd):
     """Does a relative path of the command lead out of the folder: ../x, ~/x, a/../../x, \\x, E:x, %APPDATA%\\x"""
+    cmd = re.sub(r"(^\s*cd\s+(?!\.\.|[\\/~$%])[^\s;&|]+\s*(&&|;).*?)(&&|;)\s*cd\s+(\.\.[\\/]?)\s*$", r"\1", cmd, flags=re.S)  # cd web && npm run build && cd ..: nothing comes after it
     if re.search(r"(^|[\s\"'=])(\.\.(?=[\"'])|(\.\.|~|\$\{?(HOME|USERPROFILE|APPDATA|LOCALAPPDATA)\}?|%(HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA)%)([\\/]|\s|$))", cmd, re.I):
+        return True
+    if shell_for(cmd) == "bash" and re.search(r"(^|[&|;(\n]\s*)(cp|mv|ln|touch|mkdir|tee|cd)\s([^|;&\n]*\s)?[\"']?/((?!(dev/(null|stdout|stderr)|tmp)\b)\w{2,}|(?=[\"'\s]|$))|>\s*[\"']?/(?!(dev/(null|stdout|stderr)|tmp)\b)\w{2,}", cmd):  # /usr/bin and / are folders of the Git that belongs to VOSA
         return True
     for t in re.split(r"[\s\"'|;&<>=()]+", cmd):
         deep = 0
@@ -157,6 +169,7 @@ def without_texts(cmd):
 
 # programs whose quoted words are never run: what is looked for, the message of a commit
 WORDS = re.compile(r"\s*(cd\s+\S+\s*$|(e|f)?grep\b|rg\b|findstr\b|Select-String\b|jq\b|git\s+(commit|tag|log|grep)\b)", re.I)
+SAYS = re.compile(r"\s*(echo|printf)\b", re.I)  # but not inside $(...), where the text may be run
 MESSAGE = re.compile(r"\s*git\s[^|;&]*\s(-\w*m|--message)[\s=]*$")  # what follows is a message, whatever it looks like
 RUNS = re.compile(r"\|\s*(sudo\s+)?((ba|da|z)?sh|cmd|powershell|pwsh|python|py|node|perl|xargs|iex)\b", re.I)
 
@@ -165,7 +178,7 @@ def without_words(cmd):
     """The command without texts that are only looked for or only say something: "eval" in grep "eval(" src, a semicolon in git commit -m "a; b".
     Read letter by letter like the shell does it; at anything unusual the command stays as it is, and the rules see every word."""
     bash = shell_for(cmd) == "bash"
-    if "<<" in cmd or "$'" in cmd or '$"' in cmd or (re.search(r"(^|\s)#", cmd) if bash else "^" in cmd) or RUNS.search(cmd):
+    if "<<" in cmd or (re.search(r"(^|\s)#", cmd) if bash else "^" in cmd) or RUNS.search(cmd):
         return cmd
     out, i, start = [], 0, 0  # start: where in out the running command of the chain begins
     while i < len(cmd):
@@ -173,6 +186,8 @@ def without_words(cmd):
         if bash and c == "\\":
             out.append(cmd[i:i + 2])
             i += 2
+        elif bash and c == "$" and cmd[i + 1:i + 2] in ("'", '"'):  # $'...' has rules of its own; "x$" ends in a quote and does not come here
+            return cmd
         elif c == '"' or bash and c == "'":
             j = i + 1
             while j < len(cmd) and cmd[j] != c:
@@ -180,9 +195,11 @@ def without_words(cmd):
             if j >= len(cmd):
                 return cmd
             t = cmd[i + 1:j]
-            whole = (i == 0 or cmd[i - 1] in " \t=") and (j + 1 == len(cmd) or cmd[j + 1] in " \t\n;|&)")
+            whole = (i == 0 or cmd[i - 1] in " \t=" or re.search(r"\s-[SG]$", cmd[:i])) and not re.search(r">\s*$", cmd[:i]) and (j + 1 == len(cmd) or cmd[j + 1] in " \t\n;|&)")
             before = "".join(out[start:])
             says = MESSAGE.match(before) or WORDS.match(before) and not t.startswith(("-", "/")) and not SECRET_WORD.search(t) and not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\.\.|~|\\\\\w|//", t)
+            says = says or bash and c == "'" and re.match(r"\s*awk(\s+-F\s*\S+)*\s+$", before) and not re.search(r"[|>@]|system|getline|ENVIRON", t)  # a program of awk that only prints
+            says = says or SAYS.match(before) and not SECRET_WORD.search(t) and (start == 0 or out[start - 1] not in "(`")
             out.append(c + ("text" if whole and says and not (c == '"' and re.search(r"\$\(|`", t)) else t) + c)
             i = j + 1
         else:
@@ -201,9 +218,10 @@ def plain(cmd):
     elif "^" in cmd:  # r^eg is reg
         cmd = re.sub(r"\^(.)", r"\1", cmd)
     cmd = re.sub(r"(?<=\w)(''|\"\")(?=\w)", "", without_words(cmd))
+    cmd = re.sub(r"(?<=[\w.])([\"'])([\w.-]*)\1|(?<![\w\"'])([\"'])([\w.-]+)\3(?=[\w.])", lambda m: m[2] or m[4] or "", cmd)  # .e"nv" is .env
     cmd = re.sub(r"(^|[&|;(\n]\s*)([\"'])([\w.:~/\\-]+)\2(?=\s|$)", r"\1\3", cmd)  # "rm" -rf is rm -rf
     cmd = re.sub(r"(?<=\s)([\"'])(-[^\s\"']*)\1", r"\2", cmd)
-    return re.sub(r"\s*\d?>{1,2}\s*(/dev/null|nul\b|&\d)|\s*&>\s*/dev/null", "", cmd, flags=re.I)
+    return re.sub(r"\s*(\d?>{1,2}\s*(/dev/null|nul|&\d)|&>\s*/dev/null)(?=[\s;&|)]|$)", "", cmd, flags=re.I)
 
 
 def norm(p, base=None):
@@ -342,6 +360,7 @@ def describe(action, project):
         out["share"] = any(not inside(re.sub(r"/", r"\\", m[0].strip(" \"'=(,>@")), project) for m in SHARE.finditer(cmd))
         out["outside"] = out["share"] or c != "read" and (any(not inside(norm(p), project) for p in found) or leaves(cmd))
         out["secret"] = opens_secret(cmd)
+        out["history"] = bool(re.search(r"(^|[&|;(\n]\s*)(cp|mv|copy|xcopy|move|ren|touch)\b[^|;&\n]*[\s\"'\\/]\.git([\s\"'\\/]|$)", cmd, re.I))
     elif module in ("browser", "desktop"):
         out["protected"] = url_risk(action.get("url", ""), action.get("title", ""), action.get("text", "")) if kind != "look" else None
         if module == "desktop" and not out["protected"] and kind != "look" and \
