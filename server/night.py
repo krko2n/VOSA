@@ -97,6 +97,9 @@ class Night:
         elif module == "commands":
             if c in ("danger", "system"):
                 return False, "This command can destroy data or change Windows."
+            who = tuple(action.get("who") or ())  # a tool of a plugin: nobody can see from here whether it posts a message or only keeps a note
+            if who and not any(k[-len(who):] == who for k in self.agent.grants.get(self.chat["id"], ())):
+                return False, "A plugin's tool may send something in your name. It runs at night only when you have allowed it for this chat before."
             if sends(action.get("command") or ""):
                 return False, "This sends or publishes something in your name."
             need = {"install": "install", "network": "web", "delete": "delete"}.get(c, "commands")
