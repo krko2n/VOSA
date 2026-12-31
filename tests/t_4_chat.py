@@ -266,6 +266,7 @@ async def test_preview(v):
             break
         await asyncio.sleep(0.25)
     check(f and await f.locator("#x").inner_text() == "Preview works", "the page the agent built shows in the preview pane")
+    check(f.url.startswith("http://localhost:11790/"), f"under the address it was written for, else links and a second program that knows only this address fail: {f.url}")
     seen = (d / "seen.txt").read_text()
     check(set(seen.strip(";").split(";")) == {"None"}, f"the previewed program does not get the key of the window: {seen[:80]}")
     await v.shot("preview")

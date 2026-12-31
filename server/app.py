@@ -139,7 +139,7 @@ class App:
         if req.path == "/":
             r.headers["Content-Security-Policy"] = (
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; "
-                f"frame-src 'self' http://127.0.0.1:* http://preview.localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'; frame-ancestors 'none'")
+                f"frame-src 'self' http://127.0.0.1:* http://localhost:* http://preview.localhost:*; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; object-src 'none'; frame-ancestors 'none'")
         r.headers["Cache-Control"] = "no-store"
         return r
 

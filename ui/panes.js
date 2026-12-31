@@ -90,14 +90,15 @@ const line = x => x.cmd ? h('div', {}, h('span.p', {}, `${x.cwd}> ${x.cmd}`)) : 
 on('terminal', d => { const t = S.term[d.chat] ??= []; if (d.text) d.text = d.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n/g, '\n'); t.push(d); if (t.length > 3000) t.splice(0, 1000); const el = document.getElementById('term'); if (el && d.chat === S.chat?.id) { el.append(line(d)); el.scrollTop = el.scrollHeight; } });
 
 // ---------- preview of what the agent built ----------
-// A browser sends its cookies to every port of a host. Under the name localhost the previewed program would get the key of this window, so it is opened under a name of its own, which also leads to this PC.
-const apart = u => u.replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://preview.localhost');
+// A browser sends its cookies to every port of a host, so the previewed program would get the key of this window. "credentialless" gives the frame a cookie store of its own.
+// The address stays localhost: an app of two programs, or with a whole address in a link, only works under the name it was written for. A browser without it gets another name that also leads to this PC.
+const apart = u => 'credentialless' in HTMLIFrameElement.prototype ? u : u.replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://preview.localhost');
 bodies.preview = () => {
   const url = S.preview?.[S.chat?.id] || '', i = h('input', { value: url, 'aria-label': 'Address', placeholder: 'http://127.0.0.1:5173/', onkeydown: e => { if (e.key === 'Enter') go(i.value); } });
-  const go = u => { if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(u)) return toast('The preview only opens apps running on this PC. Use the browser pane for the web.', true); (S.preview ??= {})[S.chat?.id] = u; env.render(); };
+  const go = u => { u = u.trim().replace(/^(?!\w+:\/\/)(?=.)/, 'http://').replace(/^(http:\/\/)0\.0\.0\.0(?=[:/]|$)/, '$1localhost'); if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(u)) return toast('The preview only opens apps running on this PC. Use the browser pane for the web.', true); (S.preview ??= {})[S.chat?.id] = u; env.render(); };
   const page = S.tree?.files.find(f => /(^|\\)index\.html$/.test(f));
   return own(h('div', { style: 'display:contents', id: 'preview' }, h('div.url', {}, h('button', { title: 'Reload', 'aria-label': 'Reload', onclick: () => { const f = document.querySelector('.frame'); if (f) f.src = f.src; } }, icon('refresh', 'sm')), i),
-    url ? h('iframe.frame', { src: apart(url), title: 'Preview', sandbox: 'allow-scripts allow-forms allow-same-origin' }) : h('div.pbody', {}, h('p.empty', {}, 'Nothing is running yet. When the agent starts an app, it shows here.'), page && h('button.btn', { style: 'margin-top:12px', onclick: () => show('terminal') }, 'Open the terminal'))), ['preview', S.chat?.id, url, !!page]);
+    url ? h('iframe.frame', { credentialless: true, src: apart(url), title: 'Preview', sandbox: 'allow-scripts allow-forms allow-same-origin' }) : h('div.pbody', {}, h('p.empty', {}, 'Nothing is running yet. When the agent starts an app, it shows here.'), page && h('button.btn', { style: 'margin-top:12px', onclick: () => show('terminal') }, 'Open the terminal'))), ['preview', S.chat?.id, url, !!page]);
 };
 on('preview', d => { (S.preview ??= {})[d.chat] = d.url; if (d.chat === S.chat?.id) show('preview'); });
 
