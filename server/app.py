@@ -240,7 +240,7 @@ class App:
                       "slots": self.models.status(), "busy": self.agent.gpu.locked(), "chats": self.db.q("select * from chats order by updated desc limit 400"),
                       "projects": self.db.q("select * from projects order by name"), "switches": self.agent.switches(),
                       "output": str(OUTPUT), "root": str(ROOT), "layout": self.db.get("layout") or {}, "speeds": self.db.get(f"speeds.{self.hw['computer']}") or {}, "visual": self.db.get("visual") or "rich",
-                      "perm": {m: self.db.get(f"perm.{m}") or d for m, d in (("chat", "auto"), ("code", "accept"))},
+                      "perm": {m: self.agent.start_mode(m) for m in ("chat", "code")},
                       "locked": not self.vault.open, "auto": {m: router.usual(self.agent, m) for m in ("chat", "code")}, "ctx": self.agent.default_ctx(router.usual(self.agent, "chat")) if self.models.models else 32768, "test": bool(os.environ.get("VOSA_TEST")), "cueSet": self.db.get("cues") or {}, "notes": self.db.one("select count(*) n from memory")["n"], "user": me.name})
 
     async def get_chats(self, req):

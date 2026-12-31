@@ -128,9 +128,14 @@ class Agent:
         self.after_answer = []  # async (chat, turn, msgs), run when an answer's text is complete
 
     # ---------- settings ----------
+    def start_mode(self, kind):
+        """The mode in which Chat or Code starts."""
+        have = self.db.get(f"perm.{kind}")
+        return have if have in guard.MODES else "auto" if kind == "chat" else "accept"
+
     def mode_for(self, chat):
         """The permission mode of this chat: chosen under the message box, else the start mode of Chat or Code."""
-        return chat["perm"] or self.db.get(f"perm.{chat['mode']}") or ("auto" if chat["mode"] == "chat" else "accept")
+        return chat["perm"] or self.start_mode(chat["mode"])
 
     def switches(self):
         return {"commands": True, "memory": True, "desktop": False, "browser": True, "web": False, "connectors": True, "rules": True, **(self.db.get("switches") or {})}

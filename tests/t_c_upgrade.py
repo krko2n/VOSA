@@ -180,6 +180,25 @@ async def test_quick_hands(v):
     got = await core(v, """const m = S.msgs.at(-1), b = m.blocks.find(x => x.type === 'text'), whole = b.text, say = (text, at) => fire('delta', { chat: S.chat.id, message: m.id, id: b.id, text, at }), out = [];
         b.text = whole.slice(0, 4); say(whole.slice(2, 6), 2); out.push(b.text === whole.slice(0, 6)); say('!', 500); await new Promise(r => setTimeout(r, 600)); out.push(S.msgs.at(-1).blocks.find(x => x.type === 'text').text === whole); return out""")
     check(got == [True, True], f"late words: {got}")
+    got = await core(v, "S.msgs.at(-1).blocks.find(x => x.type === 'step').open = true; fire('online'); await new Promise(r => setTimeout(r, 600)); return S.msgs.at(-1).blocks.find(x => x.type === 'step').open")
+    check(got is True, "what was opened to read it closes when the answer ends or comes anew")
+    sent = []
+
+    async def count(route):
+        sent.append(1)
+        await route.fulfill(json={"waiting": "x"})
+    await p.route("**/api/send", count)
+    await p.dblclick('.turn [aria-label="Answer again"]')
+    await asyncio.sleep(0.5)
+    await p.unroute("**/api/send")
+    check(len(sent) == 1, f"a double click on Answer again asks {len(sent)} times")
+    await p.keyboard.press("Control+Shift+P")
+    await p.fill("#command", "New chat")
+    await p.keyboard.press("Enter")
+    await asyncio.sleep(0.5)
+    check(await core(v, "return S.view + S.mode") == "homechat" and (await v.get(f"chat?id={b}"))["mode"] == "code", "New chat from the list of commands moved the open code session to the chats")
+    await p.click('[data-mode="code"]')
+    await p.click(f'[data-chat="{b}"]')
     await again(v, b, "work", ("run_command", {"command": "ping -n 8 127.0.0.1 >nul"}), wait=False)
     await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
     await v.post("delete_chat", id=b)
