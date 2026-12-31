@@ -140,10 +140,14 @@ class DB:
         src = self.chat(cid)
         new = self.new_chat(**{k: src[k] for k in ("mode", "project", "folder", "model", "perm", "thinking", "ctx")},
                             title=(src["title"] or "Chat") + " (branch)", parent=cid, branch_seq=seq)
-        for m in self.messages(cid, llm=True):
-            if m["seq"] <= seq:
-                self.add_message(new["id"], m["role"], m["text"], m["blocks"], m["llm"], m["meta"])
-        return new
+        rows, x = [m for m in self.messages(cid, llm=True) if m["seq"] <= seq], src["extra"]
+        for m in rows:
+            self.add_message(new["id"], m["role"], m["text"], m["blocks"], m["llm"], m["meta"])
+        keep = {k: x[k] for k in ("persona", "ctx_now") if k in x}
+        if 0 < x.get("compact_seq", 0) <= seq:  # what was compacted stays compacted
+            keep |= {"summary": x["summary"], "compact_seq": sum(m["seq"] <= x["compact_seq"] for m in rows)}
+        self.set_chat(new["id"], extra=keep)
+        return self.chat(new["id"])
 
     def record(self, what, /, **data):
         """Local records for the later router: what was chosen and how it went. Nothing leaves the SSD."""

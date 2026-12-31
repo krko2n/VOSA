@@ -43,10 +43,12 @@ a { color: var(--text); text-decoration: underline; text-decoration-color: #666;
 .answer h3, .answer h4 { font: 600 17px/1.4 var(--disp); color: var(--hi); margin-top: 18px; }
 .answer ul, .answer ol { padding-left: 22px; }
 .answer li + li { margin-top: 4px; }
+.answer li > :is(p, ul, ol, .codebox, table, blockquote), .answer blockquote > * + * { margin-top: 6px; }
 .answer code, .step code, .ask code { font: 14px var(--mono); background: var(--raise); border-radius: 5px; padding: 1px 5px; color: var(--text); }
 .answer blockquote { color: var(--text-2); padding-left: 14px; margin-left: 2px; border: 0; font-style: italic; }
+.formula { overflow-x: auto; overflow-y: hidden; padding: 4px 0; font-size: 1.1em; }
 .answer hr { border: 0; border-top: 1px solid var(--line); }
-.answer table { border-collapse: collapse; font-size: 14.5px; }
+.answer table { border-collapse: collapse; font-size: 14.5px; display: block; max-width: 100%; overflow-x: auto; } .answer :is(th, td) { overflow-wrap: break-word; }
 .answer th { text-align: left; color: var(--text-3); font-weight: 600; }
 .answer th, .answer td { padding: 7px 16px 7px 0; border-bottom: 1px solid var(--line); }
 .codebox { position: relative; background: #0A0A0A; border: 1px solid var(--line); border-radius: 10px; }

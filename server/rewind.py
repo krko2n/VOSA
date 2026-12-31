@@ -68,12 +68,12 @@ class Rewind:
             raise ValueError("This chat is still working. Stop it first.")
         if d["do"] == "undo":
             return web.json_response(await self.restore(chat, {u["path"]: (bytes.fromhex(u["hex"]) if u["hex"] is not None else None, 1) for u in self.db.get("rewind.undo") or []}))
-        seq, out = int(d["seq"]), {"files": [], "failed": [], "branch": None, "text": ""}
+        seq, out = int(d["seq"]), {"files": [], "failed": [], "branch": None, "text": "", "attached": []}
         if d["do"] in ("files", "both"):
             out.update(await self.restore(chat, self.back(chat["id"], seq), keep=True))
         if d["do"] in ("chat", "both"):
             out["branch"] = self.cut(chat, seq)
-            out["text"] = self.text
+            out["text"], out["attached"] = self.said
         self.db.record("rewind", do=d["do"], files=len(out["files"]))
         return web.json_response(out)
 
@@ -109,7 +109,7 @@ class Rewind:
     def cut(self, chat, seq):
         """The chat as it was before this message. What came after stays in a copy."""
         rows = self.db.messages(chat["id"])
-        self.text = next((m["text"] for m in rows if m["seq"] == seq), "")
+        self.said = next(((m["text"], [b for b in m["blocks"] if b["type"] == "file"]) for m in rows if m["seq"] == seq), ("", []))
         old = self.db.branch(chat["id"], rows[-1]["seq"])
         self.db.set_chat(old["id"], title=(chat["title"] or "Chat") + " (before going back)")
         for m in rows:

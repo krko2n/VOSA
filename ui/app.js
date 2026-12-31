@@ -39,14 +39,14 @@ function sidebar() {
   const entry = c => h('button.entry', { class: cur === c.id ? 'on' : '', 'data-chat': c.id, onclick: guardErr(() => openChat(c.id)), oncontextmenu: e => { e.preventDefault(); chatMenu(e.currentTarget, c); } }, h('span', {}, c.title || 'New chat'),
     c.state === 'working' ? h('span.when', { title: 'Working', 'aria-label': 'Working' }, h('span.spin')) : h('span.when', { class: c.state === 'needs you' ? 'need' : '' }, c.state !== 'done' ? c.state : code ? 'done' : when(c.updated)));
   if (S.view.startsWith('settings')) return pages.settingsNav();
-  const inProj = c => S.projects.some(p => p.id === c.project);
+  const inProj = c => S.projects.some(p => p.id === c.project), own = list.filter(c => code || !inProj(c)); S.many ??= 80;
   return h('aside.side', { 'aria-label': 'Sidebar' }, grip('r', d => { L.side = Math.max(200, Math.min(440, L.side + d)); }, 'side'),
     h('button.nav', { id: 'new', class: S.view === 'home' ? 'on' : '', onclick: () => home() }, icon('pen'), code ? 'New session' : 'New chat'),
     NAV[S.mode].filter(([v]) => pages[v]).map(([v, t, i, k]) => h('button.nav', { class: S.view === v ? 'on' : '', 'data-nav': v, onclick: () => v === 'search' ? fire('search') : go(v) }, icon(i), t, k && h('span.k', {}, k))),
     flips(h('div.lists', {},
       !code && [h('div.group', {}, 'Projects', h('button', { id: 'new-project', title: 'New project', 'aria-label': 'New project', onclick: () => projectDialog() }, icon('plus', 'xs'))),
         S.projects.map(p => h('button.entry', { class: S.view === 'project:' + p.id ? 'on' : '', 'data-project': p.id, onclick: () => go('project:' + p.id) }, h('span', {}, p.name)))],
-      list.length ? h('div.group', {}, code ? 'Sessions' : 'Recent') : null, list.filter(c => code || !inProj(c)).slice(0, 80).map(entry),
+      list.length ? h('div.group', {}, code ? 'Sessions' : 'Recent') : null, own.slice(0, S.many).map(entry), own.length > S.many && h('button.entry', { id: 'older', onclick: () => { S.many += 200; side(); } }, h('span', { style: 'color:var(--text-3)' }, 'Show older')),
       code && S.view === 'chat' && S.switches.files !== false && S.tree?.files.length ? [h('div.group', {}, 'Files'), pages.tree()] : null)),
     card(), h('div.side-foot', {}, h('span', {}, S.user), h('small', {}, S.hw.computer), h('button.iconbtn', { id: 'settings', style: 'margin-left:auto', title: 'Settings', 'aria-label': 'Settings', onclick: () => go('settings:permissions') }, icon('gear'))));
 }
@@ -112,7 +112,7 @@ const bar = () => { const t = document.querySelector('.titlebar'); if (t) patch(
 on('memory_use', d => { S.mem = d; bar(); });
 on('model', d => { S.slots = d; bar(); });
 const side = () => { const o = document.getElementById('aside'); if (!o || !L.sideOpen) return; const n = sidebar(); n.id = 'aside'; patch(o, n, el => el.nodeType === 1 && el.matches('.entry') && fade(el)); };
-on('chat', c => { if (typeof c.extra === 'string') c.extra = JSON.parse(c.extra || '{}'); const i = S.chats.findIndex(x => x.id === c.id); i < 0 ? S.chats.unshift(c) : Object.assign(S.chats[i], c); if (S.chat?.id === c.id) { Object.assign(S.chat, c); fire('pickers'); } S.chats.sort((a, b) => b.updated - a.updated); side(); });
+on('chat', c => { if (!c) return; if (typeof c.extra === 'string') c.extra = JSON.parse(c.extra || '{}'); const i = S.chats.findIndex(x => x.id === c.id); i < 0 ? S.chats.unshift(c) : Object.assign(S.chats[i], c); if (S.chat?.id === c.id) { Object.assign(S.chat, c); fire('pickers'); } S.chats.sort((a, b) => b.updated - a.updated); side(); });
 on('chat_gone', d => { S.chats = S.chats.filter(c => c.id !== d.id); S.chat?.id === d.id ? home() : side(); });
 on('project', async () => { S.projects = (await get('state')).projects; side(); });
 const files = guardErr(async () => { const id = S.chat?.id; if (!id) return; const [t, c] = await Promise.all([get('tree', { chat: id }), get('changes', { chat: id })]); if (S.chat?.id === id) { S.tree = t; S.changes = c; side(); fire('pickers'); fire('files'); } });

@@ -14,6 +14,22 @@ def as_text(path):
     return of_bytes(p.suffix, p.read_bytes())
 
 
+def start(path, most):
+    """The first letters of a file for a message, with a word about the rest: a model that is not told takes the piece for the whole."""
+    p, big = Path(path), 0
+    if p.suffix.lower() not in SLOW and p.stat().st_size > 40 * most:  # not gigabytes into memory for a few pages
+        with open(p, "rb") as f:
+            b, big = f.read(8 * most), p.stat().st_size
+        text = of_bytes(p.suffix, b[:len(b) // 2 * 2] if b.startswith((b"\xff\xfe", b"\xfe\xff")) else b[:b.rfind(b"\n") + 1] or b)
+    else:
+        text = as_text(path)
+    if not text.strip():
+        return "(The file is empty.)" if not p.stat().st_size else "(There is no text in it.)"
+    if len(text) <= most:
+        return text
+    return text[:most] + f"\n(Cut here: these are only the first {most:,} characters of {f'{big:,} bytes' if big else f'{len(text):,}'}. You have not seen the rest; say so when it matters.)"
+
+
 @lru_cache(maxsize=12)
 def _slow(path, _changed, _size):
     return of_bytes(Path(path).suffix, Path(path).read_bytes())

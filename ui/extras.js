@@ -1,5 +1,5 @@
 // Compare, canvas cards, skills and plugins, prompts and personas, and getting a new model.
-import { S, h, icon, get, post, on, fire, toast, guardErr, dialog, pop, opt, model, actions } from './core.js';
+import { S, h, icon, get, post, on, fire, toast, guardErr, dialog, pop, closePop, opt, model, actions } from './core.js';
 import { drawers, markdown } from './blocks.js';
 import { settings, pages } from './pages.js';
 import { flow, setChat } from './thread.js';
@@ -36,7 +36,8 @@ settings.skills = { title: 'Skills and plugins', draw: () => {
 } };
 document.addEventListener('input', guardErr(async e => {  // "/" in an empty message box opens the library
   const t = e.target; if (!t.matches?.('.composer textarea') || t.value !== '/') return; const d = S.extras = await get('skills', S.chat ? { chat: S.chat.id } : null), put = x => { S.text = x; fire('render'); const n = document.querySelector('.composer textarea'); n.focus(); const m = /\$ARGUMENTS|\$1\b/.exec(x); m ? n.setSelectionRange(m.index, m.index + m[0].length) : n.selectionStart = n.value.length; };  // the place of a command that wants to be filled in
-  pop(t, [d.prompts.length ? h('div.cap', {}, 'Prompts') : null, d.prompts.map(p => opt('clip', p.name, p.text.slice(0, 70), { run: () => put(p.text) })), d.skills.some(s => s.on && s.menu) ? h('div.cap', {}, 'Skills') : null, d.skills.filter(s => s.on && s.menu).map(s => opt('book', s.name, s.about, { run: () => put(`Use the skill ${s.name}: `) })), d.personas.length ? h('div.cap', {}, 'Persona for this chat') : null, d.personas.length ? [opt('user', 'None', null, { on: !S.chat?.extra?.persona, run: () => { put(''); setChat({ persona: null }); } }), d.personas.map(p => opt('user', p.name, p.text.slice(0, 70), { on: S.chat?.extra?.persona === p.name, run: () => { put(''); setChat({ persona: p.name }); } }))] : null, h('hr'), opt('gear', 'Edit in Settings', null, { run: () => fire('view', 'settings:skills') })], 380);
+  const m = pop(t, [d.prompts.length ? h('div.cap', {}, 'Prompts') : null, d.prompts.map(p => opt('clip', p.name, p.text.slice(0, 70), { run: () => put(p.text) })), d.skills.some(s => s.on && s.menu) ? h('div.cap', {}, 'Skills') : null, d.skills.filter(s => s.on && s.menu).map(s => opt('book', s.name, s.about, { run: () => put(`Use the skill ${s.name}: `) })), d.personas.length ? h('div.cap', {}, 'Persona for this chat') : null, d.personas.length ? [opt('user', 'None', null, { on: !S.chat?.extra?.persona, run: () => { put(''); setChat({ persona: null }); } }), d.personas.map(p => opt('user', p.name, p.text.slice(0, 70), { on: S.chat?.extra?.persona === p.name, run: () => { put(''); setChat({ persona: p.name }); } }))] : null, h('hr'), opt('gear', 'Edit in Settings', null, { run: () => fire('view', 'settings:skills') })], 380);
+  m.addEventListener('keydown', e => { if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey || e.key === 'Backspace') { closePop(); t.focus(); } });  // whoever writes on wanted a text that begins with /
 }));
 
 // ---------- get a new model ----------

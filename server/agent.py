@@ -19,7 +19,7 @@ import night
 import prompt
 import readers
 import tools as toolset
-from models import LoadError, ModelGone
+from models import LoadError, ModelGone, TooLong
 from paths import BASH, OUTPUT
 
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
@@ -67,6 +67,7 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
+        self.long = {}  # block id -> how long its text is, as the window counts
         self.holds, self.tied, self.load = False, False, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs
 
     def add(self, **b):
@@ -75,7 +76,15 @@ class Turn:
         self.push(b)
         return b
 
+    def write(self, b, piece, **more):
+        """More words for a block. They go out with the place where they belong, so that a window that came later or lost its connection neither misses nor repeats any."""
+        at = self.long.get(b["id"]) or wide(b["text"])
+        b["text"] += piece
+        self.long[b["id"]] = at + wide(piece)
+        self.agent.emit("delta", {"chat": self.chat["id"], "message": self.mid, "id": b["id"], "text": piece, "at": at, **more})
+
     def push(self, b):
+        self.long.pop(b["id"], None)
         self.agent.emit("block", {"chat": self.chat["id"], "message": self.mid, "block": b})
         if time.time() - self.saved > 2:
             self.save()
@@ -242,19 +251,22 @@ class Agent:
         self.emit("chat", self.db.chat(chat["id"]))
         return chat["folder"]
 
-    async def name_chat(self, chat):
+    async def name_chat(self, chat, ask=True):
         if chat["title"]:
             return
-        first = next((m["text"] for m in self.db.messages(chat["id"]) if m["role"] == "user"), "")
+        m = next((m for m in self.db.messages(chat["id"]) if m["role"] == "user"), None)
+        first = m and (m["text"] or ", ".join(b["name"] for b in m["blocks"] if b["type"] == "file")) or ""
         title = ""
         try:
+            if not ask:
+                raise LookupError
             r = await self.models.chat("main", [{"role": "user", "content": "Write a title of 2 to 5 words for a chat that starts with the "
                                         "message below. Only the title, no quotes, sentence case.\n\n" + first[:1500]}],
                                        temperature=0, max_tokens=24, chat_template_kwargs={"enable_thinking": False})
             title = r["text"].strip().strip('"').splitlines()[0][:60] if r["text"].strip() else ""
         except Exception:
             pass
-        chat["title"] = title or " ".join(first.split()[:6]) or "New chat"
+        chat["title"] = title or " ".join(first.split()[:6])[:60] or "New chat"
         self.db.set_chat(chat["id"], title=chat["title"])
         self.emit("chat", self.db.chat(chat["id"]))
 
@@ -334,10 +346,13 @@ class Agent:
                 self.gpu.release()
             if turn.night:
                 turn.night.close(state)
+            with contextlib.suppress(sqlite3.OperationalError):
+                if chat := self.db.chat(chat_id):
+                    await self.name_chat(chat, ask=False)  # stopped or failed before it had a name: its first words are better than ten chats called "New chat"
             self.pulse.close(chat_id)
             self.commands.pop(chat_id, None)
             if turn.stopped or state == "failed":
-                cut_off(turn.blocks)
+                turn.blocks[:] = at_rest(turn.blocks)
                 self.emit("blocks", {"chat": chat_id, "message": mid, "blocks": turn.blocks})
             try:
                 self._end(chat_id, turn, state)
@@ -387,13 +402,14 @@ class Agent:
         if cut:
             out.append({"role": "user", "content": "Summary of the earlier part of this chat:\n" + chat["extra"]["summary"]})
             out.append({"role": "assistant", "content": "Understood."})
-        for m in self.db.messages(chat["id"], llm=True):
+        rows = self.db.messages(chat["id"], llm=True)
+        for m in rows:
             if m["seq"] <= cut or m["id"] == without:
                 continue
             if m["role"] == "user":
                 out.append({"role": "user", "content": self.user_content(m, eyes)})
             else:
-                out += answered(m["llm"])
+                out += m["llm"] if m is rows[-1] and chat["id"] in self.turns else complete(m)  # that one is being written now
         if not craft.on("thoughts") or sum(map(size_of, out)) > THOUGHTS * ctx:
             out = [{k: v for k, v in x.items() if k != "reasoning_content"} if "reasoning_content" in x else x for x in out]
         return out
@@ -405,16 +421,20 @@ class Agent:
             if b["type"] == "mention":
                 text += f"\n\n[File {b['name']}]\n{b['text']}"
         for f in files:
-            pics = [f["path"]] if f.get("kind") == "image" else [p for _, p in f.get("frames") or []]
+            pics, seen = [f["path"]] if f.get("kind") == "image" else [p for _, p in f.get("frames") or []], []
             if pics and not eyes:
                 text += f"\n\n[Attached picture: {f['name']}. This model cannot see pictures; say so and offer Qwen4 35B.]"
             else:
-                images += [{"type": "image_url", "image_url": {"url": as_jpeg(p)}} for p in pics]
+                try:
+                    seen = [{"type": "image_url", "image_url": {"url": as_jpeg(p)}} for p in pics]
+                except Exception:  # broken, empty or gone: said to the model, because an error here would end this chat for good
+                    text += f"\n\n[Attached picture: {f['name']}. It cannot be opened: the file is broken, empty or no longer there. Say so.]"
+                images += seen
             if f.get("kind") != "image":
                 body = f.get("transcript") or ""
                 if not body:
                     try:
-                        body = readers.as_text(f["path"])[:24000]
+                        body = readers.start(f["path"], 24000)
                     except Exception as e:
                         body = f"(could not read it: {e})"
                 text += f"\n\n[Attached file: {f['name']}]\n{body}"
@@ -533,7 +553,7 @@ class Agent:
     async def loop(self, chat, turn, msgs, schemas, ctx, sub=None):
         """Model, tools, model, until it answers without a tool. Returns the tokens in use."""
         level = chat["thinking"] or "low"
-        used, done_before, wrote, stuck, early, fresh, spent, seen = 0, {}, {}, 0, None, 0, 0, 0  # fresh: about so many tokens came in since the model last counted them
+        mute, used, done_before, wrote, stuck, early, fresh, spent, seen = False, 0, {}, {}, 0, None, 0, 0, 0  # mute: it gave an empty answer once; fresh: about so many tokens came in since the model last counted them
         checks = chat["mode"] == "code" and not sub and self.mode_for(chat) != "plan" and (chat["id"] not in self.scripts or self.scripts[chat["id"]].get("check"))
         shapes = {s["function"]["name"]: s["function"] for s in schemas}
         main = self.models.slots["main"]
@@ -560,7 +580,6 @@ class Agent:
                     if cur["think"] is None:
                         cur["think"] = turn.add(type="think", text="", seconds=0)
                     b = cur["think"]
-                    b["text"] += piece
                     b["seconds"] = round(time.time() - cur["t0"])
                 else:
                     if cur["b"] is None:
@@ -568,8 +587,7 @@ class Agent:
                             return
                         cur["b"] = turn.add(type="text", text="")
                     b = cur["b"]
-                    b["text"] += piece
-                self.emit("delta", {"chat": chat["id"], "message": turn.mid, "id": b["id"], "text": piece, "seconds": b.get("seconds")})
+                turn.write(b, piece, seconds=b.get("seconds"))
 
             script = self.scripts.get(chat["id"])
             if script is not None:
@@ -596,6 +614,17 @@ class Agent:
                         raise  # Stop
                     self._take(turn, msgs, cur["b"]["text"] if cur["b"] else "")
                     continue
+                except TooLong as e:  # a long paste or big files: the same question again with more room, as far as this PC goes
+                    top = self.models.limits(mid)
+                    more = min(-(-int(e.need * 1.25) // 16384) * 16384, top["max"] // 1024 * 1024)
+                    if more <= max(ctx, e.need) or await self.grow(chat, turn, mid, ctx, more, msgs[0]["content"], schemas) != more:
+                        raise RuntimeError(f"This is too long for {self.models.models[mid]['name']}: about {-(-e.need // 1024)}K are needed, and {max(ctx, top['max']) // 1024}K fit on this PC. "
+                                           "Press Context under the message box to compact the older messages, or send a shorter text or fewer files.") from e
+                    ctx = size = more
+                    if chat["ctx"] or more > top["fast"]:  # else the next message would start with less again
+                        chat["ctx"] = more
+                        self.db.set_chat(chat["id"], ctx=more)
+                    continue
                 finally:
                     turn.job = None
             used = r["used"]
@@ -620,6 +649,12 @@ class Agent:
                     turn.push(cur["b"])
                 if not sub:
                     turn.add(type="note", text="The model began to repeat itself, so I stopped it here. Another model may do better.")
+            if not r["calls"] and not r["text"].strip() and not r.get("loop") and script is None:
+                if not mute and used < 0.95 * ctx:  # once more, straight to the answer
+                    mute, budget = True, 0
+                    continue
+                if not sub:
+                    turn.add(type="note", text="The model gave no answer. Try it again, or ask in other words.")
             m = {"role": "assistant", "content": r["text"]}
             if r["calls"]:
                 for c in r["calls"]:
@@ -639,6 +674,8 @@ class Agent:
                     if budget > 0:
                         budget = craft.ponder(level, pace, chat["mode"] == "code")
                 turn.save()
+            if not r["calls"] and not sub and r["text"].strip() and r.get("finish", "stop") in (None, "length"):
+                turn.add(type="note", text="The room of this chat is full, so the answer ends here." if r["finish"] else "The answer broke off here. Say 'continue' to go on.")
             if not r["calls"]:
                 if sub:
                     sub["report"] = r["text"]
@@ -1155,35 +1192,53 @@ class Agent:
         return used
 
 
-def cut_off(blocks):
-    """Nothing works or waits any more in an answer that was stopped: no spinner that turns for ever, no question with buttons that nobody hears."""
-    blocks[:] = [b for b in blocks if b["type"] != "stuck"]
-    for b in blocks:
-        for x in [b, *(b.get("cols") or []), *(b["steps"] if b["type"] == "job" else [])]:
-            if x.get("status") == "running":
-                x["status"] = "failed"
-            if x.get("state") in ("running", "now", "waiting", "loading", "writing"):
-                x["state"] = "broken" if x.get("type") == "part" else "failed"
-        if b["type"] == "question" and b.get("answer") is None and b.get("color") != "grey":
-            b["answer"] = ""
-
-
-def answered(llm):
-    """The messages of an answer for the history. A tool call that was stopped has no result, and some models refuse a chat with such a call."""
-    out, lack = [], []
-    for m in [*llm, None]:
-        if m and m["role"] == "tool":
-            lack = [c for c in lack if c != m.get("tool_call_id")]
-        else:
-            out += [{"role": "tool", "tool_call_id": c, "content": "Stopped before it was finished."} for c in lack]
-            lack = [c["id"] for c in (m or {}).get("tool_calls") or []]
-        out += [m] if m else []
-    return out
-
-
 def no_room(e):
     """What an error of the database means for the user."""
     return "The SSD is full. Make some room." if "full" in str(e) else "Another program holds VOSA's database, for example a backup or a virus scan." if "locked" in str(e) else f"The database reports: {e}."
+
+
+def complete(m):
+    """What an earlier answer was to the model. One that was stopped, failed or was cut off by the end of VOSA lacks its last piece: the words on screen and the results of tools it had called.
+    Without them the model does not know what "continue" means, and some models refuse a chat in which two questions follow each other."""
+    out = list(m["llm"])
+    have = {x.get("tool_call_id") for x in out}
+    for x in m["llm"]:
+        out += [{"role": "tool", "tool_call_id": c["id"], "content": "(Stopped before there was a result.)"} for c in x.get("tool_calls") or [] if c["id"] not in have]
+    said = [b["text"].strip() for b in m["blocks"] if b["type"] == "text"]
+    if not out or out[-1]["role"] != "assistant":
+        known = "\n".join(str(x.get("content") or "") for x in out)
+        out.append({"role": "assistant", "content": said[-1] if said and said[-1] and said[-1] not in known else "(This answer was stopped here.)" if out else "(There was no answer.)"})
+    return out
+
+
+BUSY = ("running", "now", "waiting", "loading", "writing")
+
+
+def at_rest(blocks):
+    """The blocks of an answer that is over. It may have been stopped, or VOSA was closed in the middle: then nothing in it still turns, draws or waits for a click."""
+    out = []
+    for b in blocks:
+        kind = b["type"]
+        if kind == "stuck":
+            continue
+        if kind == "part" and b.get("state") == "waiting":
+            b = {**b, "state": "broken", "data": {"rows": []}}
+        elif kind == "step" and b.get("status") == "running":
+            b = {**b, "status": "failed", "bad": "stopped"}
+        elif kind == "question" and b.get("answer") is None and b.get("color") != "grey":  # the grey ones may be answered at any time
+            b = {**b, "gone": True}
+        elif b.get("state") in BUSY:
+            b = {**b, "state": "failed", "note": b.get("note") or "stopped"}
+        for k in ("cols", "steps") if kind != "plan" else ():  # two models side by side, the steps of a picture; a plan may end with an open step
+            if any(isinstance(x, dict) and x.get("state") in BUSY for x in b.get(k) or []):
+                b = {**b, k: [{**x, "state": "failed"} if x.get("state") in BUSY else x for x in b[k]]}
+        out.append(b)
+    return out
+
+
+def wide(s):
+    """The length of a text as JavaScript counts it: an emoji is two."""
+    return len(s) + sum(c > "\uffff" for c in s)
 
 
 def size_of(m):

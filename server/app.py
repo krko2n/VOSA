@@ -25,7 +25,7 @@ import me
 import memory as mem
 import readers
 import router
-from agent import Agent, cut_off, no_room, slug
+from agent import Agent, at_rest, no_room, slug
 from db import DB
 from models import LoadError, Manager
 from paths import DATA, OUTPUT, ROOT, UI
@@ -72,16 +72,10 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
-        self.closed_in_the_middle()
-
-    def closed_in_the_middle(self):
-        """Answers that ran when VOSA or the PC ended: say so, instead of an empty answer or a question that nobody hears."""
-        for c in self.db.q("select id from chats where state in ('working','needs you')"):
-            m = next((m for m in reversed(self.db.messages(c["id"], llm=True)) if m["role"] == "assistant"), None)
-            if m:
-                cut_off(m["blocks"])
-                m["blocks"].append({"id": uuid.uuid4().hex[:8], "type": "note", "text": "VOSA was closed before this answer was finished."})
-                self.db.save_message(m["id"], m["text"], m["blocks"], m["llm"], m["meta"])
+        for c in self.db.q("select id from chats where state in ('working','needs you')"):  # VOSA ended in the middle of these answers
+            m = (self.db.messages(c["id"], llm=True) or [{"role": ""}])[-1]
+            if m["role"] == "assistant":
+                self.db.save_message(m["id"], m["text"], at_rest(m["blocks"]) + [{"type": "note", "id": uuid.uuid4().hex[:8], "text": "VOSA was closed before this answer was complete. Say 'continue' to go on."}], m["llm"], m["meta"])
         self.db.x("update chats set state='done' where state in ('working','needs you')")
 
     # ---------- events ----------
@@ -248,11 +242,13 @@ class App:
         return _json(self.db.chat(req.query["id"]))
 
     async def get_messages(self, req):
-        out, turn = self.db.messages(req.query["chat"]), self.agent.turns.get(req.query["chat"])
-        for m in out:
-            if turn and m["id"] == turn.mid:  # what is on the SSD can be minutes old while a command runs
-                m.update(blocks=turn.blocks, meta=turn.meta)
-        return _json(out)
+        rows, turn = self.db.messages(req.query["chat"]), self.agent.turns.get(req.query["chat"])
+        for m in rows:
+            if turn and m["id"] == turn.mid:  # the answer that is being written: as it is now, not as it was last saved
+                m["blocks"], m["meta"] = turn.blocks, turn.meta
+            else:
+                m["blocks"] = at_rest(m["blocks"])
+        return _json(rows)
 
     async def get_search(self, req):
         return _json(self.db.search(req.query["q"]))
@@ -444,10 +440,16 @@ class App:
 
     async def post_memory(self, req):
         d = await req.json()
+        if d["do"] in ("add", "edit"):
+            d["text"] = " ".join(d["text"].split())
+            if not d["text"]:
+                raise ValueError("The note is empty.")
+            if len(d["text"]) > 400:  # every chat reads these notes; cutting one off without a word would lose its end
+                raise ValueError(f"A note can have 400 letters, this one has {len(d['text'])}. Make it shorter or split it.")
         if d["do"] == "delete":
             self.db.x("delete from memory where id=?", d["id"])
         elif d["do"] == "edit":
-            self.db.x("update memory set text=? where id=?", d["text"][:400], d["id"])
+            self.db.x("update memory set text=? where id=?", d["text"], d["id"])
         elif d["do"] == "pin":
             self.db.x("update memory set pinned=? where id=?", int(d["pinned"]), d["id"])
         elif d["do"] == "move":
@@ -519,6 +521,7 @@ class App:
         async for part in await req.multipart():
             if part.filename:
                 name = Path(part.filename.replace("\\", "/")).name
+                name = Path(name).stem[:100].rstrip(" .") + Path(name).suffix[:20]  # Windows allows about 260 letters for the whole path
                 p, n = folder / name, 2
                 while p.exists():  # two pasted pictures have the same name
                     p, n = folder / f"{Path(name).stem}-{n}{Path(name).suffix}", n + 1
@@ -549,7 +552,14 @@ class App:
         return _json(p)
 
     async def post_compact(self, req):
-        return _json({"used": await self.agent.compact(self.there((await req.json())["chat"])["id"])})
+        chat, main = self.there((await req.json())["chat"]), self.models.slots["main"]
+        if chat["id"] in self.agent.tasks:
+            raise ValueError("This chat is still working. Compact it when the answer is done.")
+        async with self.agent.gpu:  # another chat may be writing
+            if not main.proc or main.proc.poll() is not None:  # nothing is loaded yet, or not any more
+                mid = chat["model"] if chat["model"] in self.models.models else router.usual(self.agent, chat["mode"])
+                await self.models.ensure(mid, self.agent.chat_ctx(chat, mid))
+            return _json({"used": await self.agent.compact(chat["id"])})
 
     async def post_context(self, req):
         d = await req.json()

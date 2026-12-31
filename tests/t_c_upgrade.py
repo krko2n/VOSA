@@ -149,6 +149,126 @@ async def test_cues(v):
     return "finished, needs you, stuck and failed: sound and notification only when VOSA is not in front; settings kept; nothing played in tests"
 
 
+async def test_quick_hands(v):
+    """Two chats opened in a hurry, a message that cannot be sent, a second Enter, a chat deleted at work, and a window that comes to a running answer late."""
+    p, d = v.page, folder("hands")
+    a = await scripted(v, "first chat", ("list_files", {"path": "."}), folder=str(d))
+    b = await scripted(v, "second chat", ("list_files", {"path": "."}), folder=str(d))
+
+    async def late(route):
+        await asyncio.sleep(0.5)
+        await route.continue_()
+    await p.route(f"**/api/messages?chat={a}", late)
+    await p.click(f'[data-chat="{a}"]')
+    await p.click(f'[data-chat="{b}"]')
+    await asyncio.sleep(1)
+    await p.unroute(f"**/api/messages?chat={a}")
+    check(await p.inner_text(".mine") == "second chat", "the messages of another chat are shown")
+    await p.route("**/api/send", lambda r: r.abort())
+    await p.fill(".composer textarea", "words that matter")
+    await p.press(".composer textarea", "Enter")
+    await p.wait_for_selector(".toast.bad")
+    await core(v, "fire('render')")
+    check(await p.input_value(".composer textarea") == "words that matter", "a message that could not be sent is lost")
+    await p.unroute("**/api/send")
+    v.errors[:] = [e for e in v.errors if "ERR_FAILED" not in e]  # that one was made here
+    await p.fill(".composer textarea", "")
+    await p.press(".composer textarea", "Enter")
+    await p.press(".composer textarea", "Enter")
+    check(await core(v, "return S.view") == "chat", "Enter in an empty box started a call")
+    # words that came while the window did not listen: it asks for the whole text instead of leaving them out; words it has are not repeated
+    got = await core(v, """const m = S.msgs.at(-1), b = m.blocks.find(x => x.type === 'text'), whole = b.text, say = (text, at) => fire('delta', { chat: S.chat.id, message: m.id, id: b.id, text, at }), out = [];
+        b.text = whole.slice(0, 4); say(whole.slice(2, 6), 2); out.push(b.text === whole.slice(0, 6)); say('!', 500); await new Promise(r => setTimeout(r, 600)); out.push(S.msgs.at(-1).blocks.find(x => x.type === 'text').text === whole); return out""")
+    check(got == [True, True], f"late words: {got}")
+    await again(v, b, "work", ("run_command", {"command": "ping -n 8 127.0.0.1 >nul"}), wait=False)
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await v.post("delete_chat", id=b)
+    await asyncio.sleep(1)
+    check(await core(v, "return !S.chats.some(c => !c || c.id === a)", b), "a deleted chat came back")
+    return "nothing mixed up, nothing lost"
+
+
+async def test_odd_files(v):
+    """A broken picture, a broken sound, an empty and a very long file: the chat goes on, and the model is told what it did not see."""
+    d = folder("odd")
+    (d / "bad.png").write_text("no picture", "utf8")
+    (d / "bad.mp3").write_text("no sound", "utf8")
+    (d / "empty.txt").write_text("", "utf8")
+    (d / "long.txt").write_text("\u017elu\u0165 line\n" * 200_000, "utf8")
+    c = (await v.post("chat", mode="chat", folder=str(d)))["id"]
+    files = [{"path": str(d / n), "name": n, "kind": k} for n, k in (("bad.png", "image"), ("bad.mp3", "audio"), ("empty.txt", "file"), ("long.txt", "file"))]
+    await v.post("test_script", chat=c, more=1, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.post("send", chat=c, text="look", files=files)
+    while (await v.get(f"chat?id={c}"))["state"] == "working":
+        await asyncio.sleep(0.2)
+    check((await v.get(f"chat?id={c}"))["state"] == "done", "the answer failed because of a broken file")
+    said = (await v.get(f"test_prompt?chat={c}"))["history"][0]["content"]
+    for words in ("bad.png. It cannot be opened", "bad.mp3]\n(It cannot be opened", "The file is empty.", "only the first 24,000 characters", "\u017elu\u0165 line"):
+        check(words in said, f"not told: {words}")
+    got = await v.page.evaluate("""async () => { const { S } = await import('/ui/core.js'), n = S.files.length, d = new DataTransfer(); d.items.add(new File(['x'], 'cells.png', { type: 'image/png' })); d.setData('text/plain', 'a\\tb');
+        const t = document.querySelector('.composer textarea'), e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); t.dispatchEvent(e); return !e.defaultPrevented; }""")
+    check(got, "cells from Excel were pasted as a picture")
+    return "4 odd files named to the model, the chat goes on"
+
+
+async def test_by_keyboard(v):
+    """Rename, search and the menu of / with the keyboard alone; a branch keeps its persona, and going back brings the files of the message back too."""
+    p, d = v.page, folder("keys")
+    (d / "a.txt").write_text("one", "utf8")
+    c = await scripted(v, "zebra words", ("list_files", {"path": "."}), folder=str(d), mode="chat")
+    await p.click(f'[data-chat="{c}"]', button="right")
+    await p.click('.pop .opt:has-text("Rename")')
+    await p.fill(".dlg input", "Striped horses")
+    await p.keyboard.press("Enter")
+    await v.until("c => !document.querySelector('.dlg') && document.querySelector(`[data-chat=\"${c}\"]`).innerText.includes('Striped horses')", c, 5)
+    await v.home()
+    await p.keyboard.press("Control+k")
+    await p.keyboard.type("striped horses")
+    await p.keyboard.press("Enter")
+    await v.until("c => import('/ui/core.js').then(m => m.S.chat?.id === c)", c, 5)
+    await p.click(".composer textarea")
+    await p.keyboard.type("/")
+    await p.wait_for_selector(".pop")
+    await p.keyboard.type("etc")
+    check(await p.input_value(".composer textarea") == "/etc" and not await p.locator(".pop").count(), "letters after / were swallowed by the menu")
+    await p.fill(".composer textarea", "")
+    await v.post("chat", id=c, persona="Someone")
+    await v.post("test_script", chat=c, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.post("send", chat=c, text="with a file", files=[{"path": str(d / "a.txt"), "name": "a.txt", "kind": "file"}])
+    while (await v.get(f"chat?id={c}"))["state"] == "working":
+        await asyncio.sleep(0.2)
+    b = await v.post("branch", chat=c, seq=4)
+    check(b["extra"].get("persona") == "Someone", f"the branch lost its persona: {b['extra']}")
+    r = await v.post("rewind", chat=c, seq=3, do="chat")
+    check(r["text"] == "with a file" and [f["name"] for f in r["attached"]] == ["a.txt"], f"going back: {r}")
+    return "renamed, found and written without the mouse; branch and going back complete"
+
+
+async def test_stopped(v):
+    """An answer that is over keeps nothing that turns or waits for a click, and the next message finds a history that is complete."""
+    p, d = v.page, folder("stopped")
+    c = await scripted(v, "work", ("run_command", {"command": "ping -n 20 127.0.0.1 >nul"}), wait=False, folder=str(d))
+    await v.until("() => document.getElementById('pulse')?.dataset.phase === 'command'", None, 20)
+    await p.keyboard.press("Control+.")
+    await v.until("() => import('/ui/core.js').then(m => !m.S.live)", None, 20)
+    check(not await p.locator(".turn .spin").count(), "something still turns")
+    await v.post("chat", id=c, perm="manual")
+    await v.post("test_script", chat=c, calls=[{"name": "write_file", "arguments": {"path": "a.txt", "content": "x"}}])
+    await v.say("write")
+    await p.wait_for_selector(".ask [data-answer]")
+    await p.keyboard.press("Control+.")
+    await v.until("() => import('/ui/core.js').then(m => !m.S.live) && !document.querySelector('.ask [data-answer]')", None, 20)
+    await v.post("test_script", chat=c, calls=[{"name": "list_files", "arguments": {"path": "."}}])
+    await v.say("continue")
+    await v.done(30)
+    h = (await v.get(f"test_prompt?chat={c}"))["history"]
+    roles = [m["role"] for m in h]
+    check("user user" not in " ".join(roles), f"two questions in a row: {roles}")
+    have = {m.get("tool_call_id") for m in h}
+    check(all(x["id"] in have for m in h for x in m.get("tool_calls") or []), "a call without its result")
+    return "two stopped answers, nothing left turning, history whole"
+
+
 async def test_queue(v):
     """Messages written while an answer is running wait in line and can be changed, removed or sent."""
     p, d = v.page, folder("queue")

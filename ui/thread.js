@@ -10,10 +10,13 @@ export const PERMS = [['auto', 'Auto', 'a safety check decides what runs; rarely
   ['yolo', 'YOLO', 'runs even dangerous commands; protected things still ask', 'bolt']];
 export const permOf = c => c?.perm || S.perm[c?.mode || S.mode];
 
+let opening = 0;
 export async function openChat(id, seq) {
-  S.view = 'chat'; S.chat = S.chats.find(c => c.id === id) || await get('chat', { id }); S.mode = S.chat.mode;
+  const my = ++opening, was = S.chat, view = S.view, [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]);
+  if (my !== opening || S.chat !== was || S.view !== view) return;  // another chat or page was opened meanwhile
+  if (!now) throw new Error('This chat was deleted.');
+  S.view = 'chat'; S.chat = S.chats.find(c => c.id === id) || now; S.mode = S.chat.mode = now.mode; S.msgs = msgs; S.chat.state = now.state;
   if (typeof S.chat.extra === 'string') S.chat.extra = JSON.parse(S.chat.extra || '{}');
-  const [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]); S.msgs = msgs; S.chat.state = now.state;
   S.live = ['working', 'needs you'].includes(now.state) ? msgs.findLast(m => m.role === 'assistant')?.id ?? null : null;  // it may be at work already
   fire('render'); fire('chat-open');
   const el = seq && document.querySelector(`[data-seq="${seq}"]`);
@@ -33,10 +36,12 @@ function turn(m) {
     const e = withSources(t.sources, () => block(b, { message: m }));
     if (b.type === 'step' || b.type === 'saved') { if (!steps) el.append(steps = h('div.steps')); steps.append(e); } else { steps = null; el.append(e); }
   }
+  const again = act('refresh', 'Answer again', () => { const q = [...S.msgs].reverse().find(x => x.role === 'user' && x.seq < m.seq); if (m.text) post('feedback', { message: m.id, again: true, model: t.model }); const w = q?.blocks.find(b => b.type === 'flow'); if (q) send(q.text, q.blocks.filter(b => b.type === 'file'), w ? { ...w, type: undefined } : null); });
+  if (!live && !m.text && m.seq === S.msgs.at(-1)?.seq && m.blocks.every(b => ['think', 'step', 'note', 'error'].includes(b.type))) el.append(h('div.msg-acts', {}, again));  // it failed, was stopped or came out empty
   if (!live && m.text) el.append(h('div.msg-acts', {},
     act('clip', 'Copy', () => { navigator.clipboard.writeText(m.text); toast('Copied'); }),
     [[true, 'Good answer'], [false, 'Bad answer']].map(([v, label]) => { const b = act('thumbup', label, () => { t.rated = m.meta.rated = t.rated === v ? null : v; post('feedback', { message: m.id, good: t.rated, model: t.model }); redraw(m.id); }); b.setAttribute('aria-pressed', t.rated === v); b.classList.toggle('on', t.rated === v); if (!v) b.classList.add('down'); return b; }),
-    act('refresh', 'Answer again', () => { const q = [...S.msgs].reverse().find(x => x.role === 'user' && x.seq < m.seq); post('feedback', { message: m.id, again: true, model: t.model }); if (q) send(q.text, q.blocks.filter(b => b.type === 'file')); }),
+    again,
     act('branch', 'Branch from here', guardErr(async () => { const c = await post('branch', { chat: S.chat.id, seq: m.seq }); openChat(c.id); toast('New branch. The first chat is unchanged.'); })),
     act('wave', 'Read aloud', () => fire('speak', m))));
   if (live) el.append(pulse(m));
@@ -54,7 +59,7 @@ export function thread() {
   sc.addEventListener('load', down, true); sc.addEventListener('loadedmetadata', down, true);
   return [sc, h('div.column.dock', { id: 'dock' }, h('div', { id: 'dock-asks' }, dockAsk()), line(), composer(S.mode === 'code' ? 'Tell the agent what to change next' : 'Reply'))];
 }
-const dockAsk = () => S.msgs.flatMap(m => m.blocks).filter(b => b.type === 'question' && b.slot === 'dock' && b.answer == null).map(b => question(b, false));
+const dockAsk = () => S.msgs.flatMap(m => m.blocks).filter(b => b.type === 'question' && b.slot === 'dock' && b.answer == null && !b.gone).map(b => question(b, false));
 
 // a new block of a running answer comes in with a short move; single words only fade
 const enter = el => el.nodeType === 1 && (el.closest('.answer') ? fade(el) : el.closest('svg, table, .detail') || rise(el, 6));
@@ -90,7 +95,14 @@ function touch(m, id) {
 const LIGHT = new Set(['text', 'think', 'step', 'plan']);
 on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
 on('blocks', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
-on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
+on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; if (d.at > b.text.length) return heal(); b.text = b.text.slice(0, d.at) + d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
+/** The open chat as the server has it now: after a lost connection, or when words of a running answer are missing. */
+let healing = false;
+const heal = guardErr(async () => {
+  const id = S.view === 'chat' && S.chat?.id; if (!id || healing) return; healing = true;
+  try { const [now, msgs] = await Promise.all([get('chat', { id }), get('messages', { chat: id })]); if (S.chat?.id !== id || !now) return; S.msgs = msgs; S.live = ['working', 'needs you'].includes(now.state) ? msgs.findLast(m => m.role === 'assistant')?.id ?? null : null; const s = document.getElementById('scroll'), end = s && s.scrollHeight - s.scrollTop - s.clientHeight < 80; fire('render'); if (end) toEnd(); } finally { healing = false; }
+});
+on('online', async () => { await heal(); if (S.chat) fire('chat-open'); });
 const ended = new Set();  // a short turn can end before its send call returns
 on('turn', async d => {
   if (d.state === 'end') ended.add(d.message);
@@ -102,34 +114,36 @@ on('turn', async d => {
 });
 on('say', text => send(text));
 
-export const send = guardErr(async (text, files = [], flow = null, now = false, night) => {
+const deliver = async (text, files = [], flow = null, now = false, night) => {
   if (!S.chat || S.view !== 'chat') {
     const d = S.draft, c = await post('chat', { mode: S.mode, model: d.model || 'auto', perm: d.perm || null, thinking: d.thinking || 'low', ctx: d.ctx || 0, folder: d.folder || null, project: d.project || null });
     if (!S.chats.some(x => x.id === c.id)) S.chats.unshift(c);
     S.chat = c; S.view = 'chat'; S.msgs = []; S.draft = {};
   }
-  const r = await post('send', { chat: S.chat.id, text, files, flow, now, night });
-  S.sent = true;
-  if (!r.message) { S.files = []; fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
-  S.live = ended.has(r.message) ? null : r.message; S.msgs = await get('messages', { chat: S.chat.id }); S.files = []; if (ended.has(r.message)) S.live = null;
+  const id = S.chat.id, r = await post('send', { chat: id, text, files, flow, now, night }), here = () => S.view === 'chat' && S.chat?.id === id;
+  if (!here()) return;  // the user went on to another chat; the answer is written all the same
+  if (!r.message) { fire('render'); document.querySelector('.composer textarea')?.focus(); return; }  // it waits in line, or the running answer reads it
+  S.live = ended.has(r.message) ? null : r.message; const msgs = await get('messages', { chat: id }); if (!here()) return;
+  S.msgs = msgs; if (ended.has(r.message)) S.live = null;
   fire('render'); toEnd(); document.querySelector('.composer textarea')?.focus();
-});
+};
+export const send = guardErr(deliver);
 export const flow = (name, label, ic, more) => { S.flow = { flow: name, label, icon: ic, ...more }; fire('render'); document.querySelector('.composer textarea')?.focus(); };
 
 // ---------- message box ----------
 export function composer(ph) {
-  const ta = h('textarea', { rows: 1, placeholder: ph, 'aria-label': 'Message', value: S.text || '', oninput: () => { S.text = ta.value; grow(); sendButton(); }, onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (S.live && S.view === 'chat' && !(S.text || '').trim() && !S.files.length) return; go(e.ctrlKey); } },
-    onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); upload(f); } } });
+  const ta = h('textarea', { rows: 1, placeholder: ph, 'aria-label': 'Message', value: S.text || '', oninput: () => { S.text = ta.value; grow(); sendButton(); }, onkeydown: e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if ((S.text || '').trim() || S.files.length) go(e.ctrlKey); } },
+    onpaste: e => { const f = [...e.clipboardData.files]; if (f.length && !e.clipboardData.getData('text/plain').trim()) { e.preventDefault(); upload(f); } } });
   const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
   setTimeout(grow);
-  const box = h('div.composer', { ondragover: e => { e.preventDefault(); box.classList.add('drop'); }, ondragleave: () => box.classList.remove('drop'), ondrop: e => { e.preventDefault(); box.classList.remove('drop'); upload([...e.dataTransfer.files]); } },
-    h('div.files-row', { id: 'files', hidden: !S.files.length }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); }))), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
+  const box = h('div.composer', {},
+    h('div.files-row', { id: 'files', hidden: !S.files.length && !S.adding }, S.files.map((f, i) => fchip(f, () => { S.files.splice(i, 1); fire('render'); })), S.adding ? h('span.fchip', { id: 'adding' }, h('span.spin'), h('span', {}, S.adding)) : null), S.flow && h('div.files-row', {}, h('span.fchip', { id: 'flow' }, icon(S.flow.icon || 'book', 'sm'), h('span', {}, S.flow.label), h('button', { 'aria-label': 'Cancel ' + S.flow.label, onclick: () => { S.flow = null; fire('render'); } }, icon('close', 'xs')))), ta,
     h('div.bar', {}, h('button.round', { title: 'Attach files', 'aria-label': 'Attach files', onclick: () => { const i = h('input', { type: 'file', multiple: true, id: 'filepick', onchange: () => { upload([...i.files]); i.remove(); }, style: 'display:none' }); document.body.append(i); i.click(); } }, icon('plus')),
       S.mode === 'chat' ? [tool('web', 'globe', 'Web'), tool('desktop', 'desktop', 'Desktop')] : h('button.tool', { id: 'planfirst', class: permOf(S.chat) === 'plan' ? 'on' : '', onclick: () => setChat({ perm: permOf(S.chat) === 'plan' ? null : 'plan' }) }, 'Plan first'),
       S.mode === 'code' && h('button.tool', { id: 'night', class: S.night ? 'on' : '', 'aria-pressed': !!S.night, title: 'A long job without you: no time limit, and every permission is given before it starts', onclick: () => { S.night = !S.night; fire('render'); } }, icon('clock', 'sm'), 'Night job'),
-      h('div.spacer'), h('button.round', { id: 'dictate', title: 'Dictate', 'aria-label': 'Dictate', onclick: () => fire('dictate') }, icon('mic')), h('button.round', { id: 'halt', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => post('stop', { chat: S.chat.id }) }, icon('stop')), h('button.round.fill', { id: 'send', onclick: e => go(e.ctrlKey) })));
+      h('div.spacer'), h('button.round', { id: 'dictate', title: 'Dictate', 'aria-label': 'Dictate', onclick: () => fire('dictate') }, icon('mic')), h('button.round', { id: 'halt', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => post('stop', { chat: S.chat.id }) }, icon('stop')), h('button.round.fill', { id: 'send', onclick: e => { if (e.detail < 2) go(e.ctrlKey); } })));
   setTimeout(sendButton);
-  own(box, [ph, S.mode, S.night, S.files, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
+  own(box, [ph, S.mode, S.night, S.files, S.adding, S.flow, S.switches.web, S.switches.desktop, permOf(S.chat)], () => { const t = box.querySelector('textarea'); if (t.value !== (S.text || '')) { t.value = S.text || ''; grow(); } sendButton(); });
   return [box, h('div.under', { id: 'under' }, pickers())];
 }
 const tool = (key, ic, label) => h('button.tool', { class: S.switches[key] ? 'on' : '', 'aria-pressed': !!S.switches[key], onclick: () => { S.switches[key] = !S.switches[key]; post('settings', { switches: S.switches }); fire('render'); } }, icon(ic, 'sm'), label);
@@ -140,16 +154,33 @@ function sendButton() {
   const t = document.querySelector('.composer textarea'), halt = document.getElementById('halt'); halt.hidden = !(busy && has); t.dataset.ph ??= t.placeholder; t.placeholder = busy ? 'Write the next message, or change the running answer with Ctrl+Enter' : t.dataset.ph;
   if (b.dataset.k !== ic) { b.dataset.k = ic; b.replaceChildren(icon(ic)); } if (b.title !== label) { b.title = label; b.setAttribute('aria-label', label); }
 }
+let way = null;  // the message that is on its way to the server
 const go = guardErr(async now => {
+  const late = adding || way; while (adding || way) await (adding || way.catch(() => {})); if (late && !(S.text || '').trim() && !S.files.length) return;  // a second press must neither stop the answer nor start a call
   const t = (S.text || '').trim(), busy = S.live && S.view === 'chat';
   if (busy && !t && !S.files.length) return post('stop', { chat: S.chat.id });
   if (!t && !S.files.length) return fire('call');
   const night = S.night && S.mode === 'code' && !busy ? await actions.night() : undefined; S.night = false;
   if (!S.models.length) return toast('There is no language model yet. Open Models and press Get a new model.', true);  // the words stay in the box
-  S.text = ''; const f = S.files, w = S.flow; S.flow = null; S.sent = false; await send(t, f, w, busy && now === true, night);
-  if (!S.sent) { S.text ||= t; S.files = f; S.flow = w; fire('render'); }  // refused, for example because the SSD is full: the words come back into the box
+  const f = S.files, w = S.flow; S.text = ''; S.files = []; S.flow = null; fire('render');
+  try { await (way = deliver(t, f, w, busy && now === true, night)); }
+  catch (e) { S.text = [t, S.text].filter(Boolean).join('\n'); S.files = [...f, ...S.files]; S.flow ??= w; fire('render'); throw e; }  // nothing that was written is lost
+  finally { way = null; }
 });
-export const upload = guardErr(async files => { if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); S.files.push(...await post('upload', fd)); fire('render'); });
+let adding = null;  // files that are being copied; a message waits for them
+export const upload = guardErr(async files => {
+  if (!files.length) return; const fd = new FormData(); files.forEach(f => fd.append('f', f, f.name)); const mine = post('upload', fd), all = adding = Promise.allSettled([adding, mine]); S.adding = files.length > 1 ? `Adding ${files.length} files` : `Adding ${files[0].name}`; fire('render');
+  try { S.files.push(...await mine); } finally { await all; if (adding === all) { adding = null; S.adding = ''; } fire('render'); }
+});
+// Files can be dropped anywhere in a window that has a message box; dragged words go where Windows puts them.
+const drops = e => [...e.dataTransfer?.types || []].includes('Files') && !e.defaultPrevented && document.querySelector('.composer'), unmark = () => document.querySelector('.composer.drop')?.classList.remove('drop');
+addEventListener('dragover', e => { const box = drops(e); if (box) { e.preventDefault(); box.classList.add('drop'); } });
+addEventListener('dragleave', e => { if (!e.relatedTarget) unmark(); });
+addEventListener('drop', e => {
+  if (!drops(e)) return; e.preventDefault(); unmark();
+  const dirs = [...e.dataTransfer.items].filter(i => i.webkitGetAsEntry?.()?.isDirectory).length, files = [...e.dataTransfer.files].filter((_, n) => !e.dataTransfer.items[n]?.webkitGetAsEntry?.()?.isDirectory);
+  if (dirs) toast('A folder cannot be attached. Drop its files, or choose it under the message box to work in it.', true); upload(files);
+});
 
 // ---------- pickers under the message box ----------
 export const setChat = guardErr(async f => {
