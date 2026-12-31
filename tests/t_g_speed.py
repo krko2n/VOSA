@@ -1,5 +1,6 @@
 """Speed: what VOSA remembers instead of doing it again must be right all the same. No model needed."""
 import asyncio
+import json
 import os
 import time
 
@@ -132,6 +133,10 @@ async def test_jump(v):
         await asyncio.sleep(0.6)
         at = await v.page.evaluate("(r => [r.top, r.bottom, innerHeight])(document.querySelector('[data-seq=\"3\"]').getBoundingClientRect())")
         check(at[0] < at[2] and at[1] > 0, f"the message is from {at[0]:.0f} to {at[1]:.0f} of {at[2]} px")
+        await v.page.evaluate("import('/ui/core.js').then(m => m.fire('home'))")
+        moved = await v.page.evaluate("""async id => { await (await import('/ui/thread.js')).openChat(id, 3); const s = document.getElementById('scroll'), at = s.scrollTop;
+          s.firstChild.dispatchEvent(new Event('load')); return Math.abs(s.scrollTop - at); }""", c)  # a picture that is there before the first frame
+        check(moved < 2, f"a quick picture moved the chat by {moved} px")
     finally:
         await v.post("delete_chat", id=c)
     return "in the middle of the screen"
@@ -162,6 +167,10 @@ async def test_start_memory(v):
                 g.HEADS.write_text("[1, {", "utf8")  # broken by a power cut
             seen.append(g.facts(str(f))["layers"])
         check(seen == [7, 7, 9, 9], f"layers read: {seen}")
+        for odd in ("[" * 100000, '{"a": {"x": 1, "y": 2, "z": 3}}', "null", "\0" * 20):
+            g.HEADS.write_text(odd, "utf8")
+            g._heads = None
+            check(g.facts(str(f))["layers"] == 9, f"the heads with {odd[:20]}")
         hw.FOUND, hw.gpu_memory, card = DATA / "speed-builds.json", lambda: (100, 12000), ["Card", "1.0", 13.0]
         hw.FOUND.unlink(missing_ok=True)
         works = ["cuda13"]
@@ -170,8 +179,37 @@ async def test_start_memory(v):
         check(len(tries) == 1 and a["build"] == b["build"] == "cuda13" and b["vram_mb"] == a["vram_mb"] > 0, f"{len(tries)} trials: {a} {b}")
         works[0] = "cpu"
         check(hw.recheck(b) and b["build"] == "cpu" and b["vram_mb"] == 0 and hw.detect()["build"] == "cpu", f"the trial after the start changed nothing: {b}")
+        for odd in ("[" * 100000, json.dumps({b["computer"]: {"key": hw._key("Card", "1.0", 13.0), "build": []}}), "null"):
+            hw.FOUND.write_text(odd, "utf8")
+            check(hw.detect()["build"] == "cpu", f"the builds with {odd[:20]}")
         card[1], works[0] = "2.0", "vulkan"
         check(hw.detect()["build"] == "vulkan", "a new driver was not noticed")
     finally:
         g.HEADS, g._heads, hw.FOUND, hw._try_builds, hw.gpu_memory, hw._card_facts = was
     return "remembered, and asked again after a change"
+
+
+async def test_start_waits(v):
+    """While the engine is still being tried after the start, no model loads, also not by its button; and the chess page does not wait for a review that has the engine."""
+    import threading
+
+    import chessgame
+    import models
+    m = object.__new__(models.Manager)
+    m.sure = asyncio.create_task(asyncio.sleep(0.3))
+    m.slots = {}  # so that ensure() ends with a KeyError as soon as it goes on
+    env = {k: os.environ.pop(k, None) for k in ("VOSA_TEST_SLOT",)}
+    try:
+        t0 = time.time()
+        try:
+            await m.ensure("x", 1)
+        except KeyError:
+            pass
+        check(time.time() - t0 > 0.25, "it did not wait for the trial")
+    finally:
+        os.environ.update({k: x for k, x in env.items() if x is not None})
+    c = object.__new__(chessgame.Chess)
+    c.names, c.first, c.eng, c.eng_lock = None, asyncio.Lock(), type("Engine", (), {"variants": {"chess"}})(), threading.Lock()
+    with c.eng_lock:
+        check(await asyncio.wait_for(c.known(), 2) == {"chess"}, "the engine that runs was not used")
+    return "the load waits, chess does not"

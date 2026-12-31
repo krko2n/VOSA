@@ -22,7 +22,7 @@ def read_meta(path):
         try:
             _heads = json.loads(HEADS.read_text("utf8"))
             assert all(len(v) == 3 and isinstance(v[2], dict) for v in _heads.values())
-        except (OSError, ValueError, AttributeError, TypeError, AssertionError):
+        except Exception:  # whatever stands in it: the files are read again
             _heads = {}
     k = Path(path).as_posix().split(":")[-1]  # the letter of the drive is another one on every PC
     if (got := _heads.get(k)) and got[:2] == [s.st_size, s.st_mtime_ns]:

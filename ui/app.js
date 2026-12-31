@@ -112,6 +112,7 @@ on('render', render); on('view', go);
 const bar = () => { const t = document.querySelector('.titlebar'); if (t) patch(t, titlebar()); fire('status'); };
 on('memory_use', d => { S.mem = d; bar(); });
 on('model', d => { S.slots = d; bar(); });
+on('hw', d => { S.hw = d; render(); });
 const side = () => { const o = document.getElementById('aside'); if (!o || !L.sideOpen) return; const n = sidebar(); n.id = 'aside'; patch(o, n, el => el.nodeType === 1 && el.matches('.entry') && fade(el)); };
 on('chat', c => { if (typeof c.extra === 'string') c.extra = JSON.parse(c.extra || '{}'); const i = S.chats.findIndex(x => x.id === c.id); i < 0 ? S.chats.unshift(c) : Object.assign(S.chats[i], c); if (S.chat?.id === c.id) { Object.assign(S.chat, c); fire('pickers'); } S.chats.sort((a, b) => b.updated - a.updated); side(); });
 on('chat_gone', d => { S.chats = S.chats.filter(c => c.id !== d.id); S.chat?.id === d.id ? home() : side(); });

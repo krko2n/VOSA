@@ -160,7 +160,7 @@ class App:
             if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
-        self.sure = asyncio.create_task(self.recheck())
+        self.sure = self.models.sure = asyncio.create_task(self.recheck())
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
 
@@ -170,6 +170,7 @@ class App:
             try:
                 if await asyncio.to_thread(hwmod.recheck, self.hw):
                     print("another engine build works now:", self.hw["build"], file=sys.stderr)
+                    self.emit("hw", self.hw)  # the window has already shown the other one
             except Exception as e:
                 print("recheck:", type(e).__name__, e, file=sys.stderr)
 
@@ -525,6 +526,7 @@ class App:
 
     async def post_load(self, req):
         d = await req.json()
+        await asyncio.wait([self.sure])  # the size of the memory depends on the card
         await self.models.ensure(d["model"], int(d.get("ctx") or self.agent.default_ctx(d["model"])))
         return _json(self.models.status())
 

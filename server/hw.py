@@ -115,8 +115,8 @@ def _key(name, driver, cuda):
 def _found():
     try:
         d = json.loads(FOUND.read_text("utf8"))
-        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+        return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("build"), str)}
+    except Exception:  # whatever stands in it: the builds are tried again
         return {}
 
 
