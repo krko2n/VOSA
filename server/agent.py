@@ -6,6 +6,7 @@ import os
 import re
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 import catalog
@@ -23,6 +24,7 @@ from paths import BASH, OUTPUT
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
 MAX_STEPS, CODE_STEPS = 60, 400  # in Code mode 60 ended 9 of 18 runs on real projects in the middle of good work (26 Dec 2026); going in circles is noticed in other ways
 TOOL_CAP = 9000
+PHOTO = 100_000_000
 FULL = 0.82  # from here on the older steps of a running job become a summary
 FILE_WISH = re.compile(r"file|save|store|document|script|code|program|\bapp\b|page|site|html|css|json|csv|excel|word|pdf|\btable\b|folder|project|canvas|note|letter|essay|report|write|create|make|build|edit|change|fix|add|"
                        r"soubor|ulo[z\u017e]|dokument|skript|k[o\u00f3]d|str[a\u00e1]nk|slo[z\u017e]k|tabulk|pozn[a\u00e1]m|dopis|napi[s\u0161]|vytvo|ud[e\u011b]lej|postav|uprav|zm[e\u011b][n\u0148]|oprav|p[r\u0159]idej|\.\w{1,5}\b", re.I)
@@ -45,6 +47,7 @@ Plan mode is on: only read and explore. Do not try to change anything. End with 
 SQUEEZE = ("(From VOSA) The room for this job is almost used up. All earlier steps are now replaced by what you write next, so write down what you need to go on without them: "
            "1. what is done, with the file names; 2. what you found out: names, places in files, commands that work, errors and their causes; 3. what is still open from the request, in order; "
            "4. the very next step. Exact and short, at most 400 words, no tool call.")
+THOUGHTS = 0.6  # of the memory: while a chat is smaller than this, earlier thoughts stay in it
 ACTION_NAMES = {"create": "Create a file?", "edit": "Change a file?", "delete": "Delete this?", "command": "Run this command?"}
 
 
@@ -91,6 +94,7 @@ class Agent:
         self.commands = {}    # chat id -> worker id of the running command
         self.background = {}  # chat id -> worker ids of servers it started
         self.gpu = asyncio.Lock()
+        self.photo = (None, {}, {})  # the files of a project as they were before the last command
         self.told = {}        # chat id -> folder the model was told about
         self.extra_tools = {}  # name -> (schema, module, handler), filled by the other features
         self.scripts = {}      # self-tests only: tool calls a chat's model is made to ask for (see tests/t_2_permissions.py)
@@ -332,8 +336,9 @@ class Agent:
             s += craft.project(chat["folder"], SKIP_DIRS)
         return s
 
-    def history(self, chat, eyes=True, without=None):
-        """What the model sees: the summary of compacted messages, then everything after it."""
+    def history(self, chat, eyes=True, without=None, ctx=0):
+        """What the model sees: the summary of compacted messages, then everything after it. The thoughts between the steps of earlier answers stay while there is room (ctx):
+        without them the text differs from what the model has read, and after a long job it would read the whole job again at your next message."""
         out, cut = [], chat["extra"].get("compact_seq", 0)
         if cut:
             out.append({"role": "user", "content": "Summary of the earlier part of this chat:\n" + chat["extra"]["summary"]})
@@ -344,7 +349,9 @@ class Agent:
             if m["role"] == "user":
                 out.append({"role": "user", "content": self.user_content(m, eyes)})
             else:
-                out += [{k: v for k, v in x.items() if k != "reasoning_content"} for x in m["llm"]]
+                out += m["llm"]
+        if not craft.on("thoughts") or sum(map(size_of, out)) > THOUGHTS * ctx:
+            out = [{k: v for k, v in x.items() if k != "reasoning_content"} if "reasoning_content" in x else x for x in out]
         return out
 
     def user_content(self, m, eyes=True):
@@ -411,7 +418,7 @@ class Agent:
         ctx = min(self.chat_ctx(chat, pick), 16384) if brief and not chat["ctx"] else self.chat_ctx(chat, pick)
         turn.meta = {**turn.meta, "model": pick, "name": self.models.models[pick]["name"], "auto": bool(why), "why": why}
         self.emit("turn", {"chat": chat["id"], "message": turn.mid, "state": "model", "meta": turn.meta})
-        msgs = [{"role": "system", "content": self.system(chat, pick, brief)}] + self.history(chat, bool(self.models.models[pick]["vision"]))
+        msgs = [{"role": "system", "content": self.system(chat, pick, brief)}] + await asyncio.to_thread(self.history, chat, bool(self.models.models[pick]["vision"]), None, ctx)  # reading attached files takes time
         schemas = [] if brief else toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
         turn.load = (pick, ctx)
         if chat["id"] not in self.scripts:
@@ -463,16 +470,18 @@ class Agent:
         return new if new >= 1.5 * ctx else 0
 
     async def grow(self, chat, turn, mid, ctx, more, system, schemas):
-        """In the middle of a job: the same model with a bigger memory. Nothing is forgotten; loading and reading again take one to two minutes. Returns the size it has then."""
+        """In the middle of a job: the same model with a bigger memory. Nothing is forgotten, and what it has read so far comes back from the SSD; else loading and reading again take one to two minutes. Returns the size it has then."""
         turn.load = (mid, more)
         if chat["id"] not in self.scripts:
+            held = await self.models.hold(mid)
             try:
                 await self.models.ensure(mid, more)
             except LoadError as e:
                 print("grow:", e, flush=True)
                 turn.load = (mid, ctx)
                 await self.models.ensure(mid, ctx)
-            await self.models.recall(mid, system, schemas)
+            if not (held and await self.models.back(held)):
+                await self.models.recall(mid, system, schemas)
         if turn.load[1] == more:
             turn.add(type="step", icon="memory", kind="grow", text=f"More memory for this job: {more // 1024}K instead of {ctx // 1024}K", status="done")
         return turn.load[1]
@@ -806,7 +815,10 @@ class Agent:
                 if guard.SECRET_FILE.search(f) or os.path.getsize(p) > 2_000_000:
                     continue
                 try:
-                    for i, line in enumerate(readers.as_text(p).splitlines(), 1):
+                    text = readers.as_text(p)
+                    if needle not in text.lower():  # most files: one look instead of one for each line
+                        continue
+                    for i, line in enumerate(text.splitlines(), 1):
                         if needle in line.lower():
                             out.append(f"{os.path.relpath(p, path)}:{i}: {line.strip()[:200]}")
                 except Exception:
@@ -886,6 +898,25 @@ class Agent:
                 return None
         return out
 
+    def _photo(self, cid, folder):
+        """The files of the folder as they are before a command: (what _scan says, their bytes). What has not changed since the command before is taken from memory, up to 100 MB for the last chat."""
+        now, raw, size = self._scan(folder), {}, 0
+        old, had = self.photo[1:] if self.photo[0] == cid else ({}, {})
+        for p, sign in (now or {}).items():
+            if sign[1] < 400_000:
+                try:
+                    raw[p] = had[p] if p in had and old.get(p) == sign else Path(p).read_bytes()
+                except OSError:
+                    pass
+        keep = {}
+        for p, b in raw.items():
+            size += len(b)
+            if size > PHOTO:
+                break
+            keep[p] = b
+        self.photo = (cid, now or {}, keep)
+        return now, raw
+
     async def _command(self, chat, turn, a, label):
         folder = await self.folder(chat)
         typed = cmd = a["command"].strip()
@@ -900,16 +931,7 @@ class Agent:
         ok, why, outside = await self.permit(turn, {"module": "commands", "kind": "command", "command": cmd}, "Run this command?", body, cmd)
         if not ok:
             return why
-        texts, raw = {}, {}
-        before = await asyncio.to_thread(self._scan, folder)
-        if before:
-            for p, (_, size) in before.items():
-                if size < 400_000:
-                    try:
-                        raw[p] = Path(p).read_bytes()
-                        texts[p] = readers.as_text(p)
-                    except Exception:
-                        pass
+        before, raw = await asyncio.to_thread(self._photo, chat["id"], folder)
         b = turn.add(type="step", icon="terminal", kind="command", text=f"Running `{cmd[:160]}`", status="running", **label)
         self.emit("terminal", {"chat": chat["id"], "cmd": cmd, "cwd": folder})
         memory = max(3072, min(16384, self.models.hw["ram_mb"] // 5))
@@ -984,12 +1006,13 @@ class Agent:
                     turn.work.changed = True
                 if p in raw or p not in before:
                     self.rewind.snap(chat["id"], turn.mid, p, raw.get(p), missing=p not in before)
-                if p not in before or p in texts:
+                if p not in before or p in raw:
                     try:
+                        old = readers.of_bytes(Path(p).suffix, raw[p]) if p in raw else None
                         new = readers.as_text(p) if p in after else None
                     except Exception:
                         continue
-                    self.track(chat, turn, p, texts.get(p), new)
+                    self.track(chat, turn, p, old, new)
             self.emit("changes", {"chat": chat["id"]})
         if r.get("full"):
             out += f"\nIt used all the memory that a command may have ({memory / 1024:.0f} GB). Mostly that is an endless loop that collects data, or a file read as a whole. Find the reason in the code."
@@ -1031,7 +1054,7 @@ class Agent:
             m = {"role": "user", "content": "I approve the plan. Plan mode is off now. Carry it out."}
             turn.llm.append(m)
             schemas = toolset.for_chat(chat["mode"], self.switches()) + [s for s, on, _ in self.extra_tools.values() if on(chat)]
-            msgs = [{"role": "system", "content": self.system(chat, self.models.slots["main"].model)}] + self.history(chat, without=turn.mid) + turn.llm  # turn.llm ends with the approval
+            msgs = [{"role": "system", "content": self.system(chat, self.models.slots["main"].model)}] + self.history(chat, without=turn.mid, ctx=self.models.slots["main"].ctx or 0) + turn.llm  # turn.llm ends with the approval
             await self.loop(chat, turn, msgs, schemas, self.models.slots["main"].ctx)
 
     async def context_full(self, chat, turn, used, ctx, mid):
@@ -1102,7 +1125,13 @@ def whole_json(s):
 
 
 def as_jpeg(path):
-    """A picture as a data address, not bigger than the models can use."""
+    """A picture as a data address, not bigger than the models can use. Every message of a chat sends its pictures again, so the last ones stay in memory."""
+    st = os.stat(path)
+    return _jpeg(str(path), st.st_mtime_ns, st.st_size)
+
+
+@lru_cache(maxsize=24)
+def _jpeg(path, _changed, _size):
     import base64
     import io
 

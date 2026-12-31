@@ -1,6 +1,6 @@
 // Draws one answer: text, steps, plans, questions. Everything from the model goes in as text, never as HTML.
 import { actions, h, icon, post, get, toast, guardErr, S, fire } from './core.js';
-import { own } from './smooth.js';
+import { own, patch } from './smooth.js';
 
 let sources = null;  // numbered sources of the answer being drawn
 export const withSources = (list, f) => { sources = list; try { return f(); } finally { sources = null; } };
@@ -18,11 +18,12 @@ export function inline(s) {
   out.push(s.slice(at));
   return out;
 }
-export function markdown(src) {
+/** The parts of a text. mark, when given, learns where the last part begins that more words can still change: after `line` lines, `n` parts. */
+export function markdown(src, mark) {
   const out = [], lines = src.replace(/\r/g, '').split('\n'); let i = 0, m;
   while (i < lines.length) {
     const l = lines[i];
-    if (!l.trim()) { i++; continue; }
+    if (!l.trim()) { i++; if (mark && i < lines.length) Object.assign(mark, { line: i, n: out.length }); continue; }
     if (m = l.match(/^\s*```(\S*)/)) {
       const body = []; i++;
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++]);
@@ -68,10 +69,20 @@ export function question(b, big = true) {
     b.mono && h('span.cmd', {}, b.mono), b.body ? h('p', {}, inline(b.body)) : h('p', { style: 'margin:0 0 8px' }), h('div.acts', {}, acts));
 }
 
+const shownText = b => b.text.replace(/\[\[\s*part\s*:[^\]]*(\]\]?|$)/gi, '');
+/** More words for an answer that is on screen: only what stands after its last finished paragraph is drawn again, so a long answer costs no more than a short one. */
+export function grow(el, b, enter) {
+  const src = shownText(b).replace(/\r/g, ''), was = el._grown, from = was && src.startsWith(was.head) && el.childNodes.length >= was.n ? was : { head: '', n: 0 };
+  const rest = src.slice(from.head.length), mark = {}, parts = markdown(rest, mark);
+  parts.forEach((p, k) => { const old = el.childNodes[from.n + k]; if (old) patch(old, p, enter); else { el.append(p); enter?.(p); } });
+  while (el.childNodes.length > from.n + parts.length) el.lastChild.remove();
+  el._grown = mark.line ? { head: from.head + rest.split('\n').slice(0, mark.line).join('\n') + '\n', n: from.n + mark.n } : from;
+}
+
 export const drawers = {};  // other features add their own block types here
 export function block(b, ctx) {
   if (drawers[b.type]) return drawers[b.type](b, ctx);
-  if (b.type === 'text') return h('div.answer', { 'data-b': b.id }, markdown(b.text.replace(/\[\[\s*part\s*:[^\]]*(\]\]?|$)/gi, '')));
+  if (b.type === 'text') return h('div.answer', { 'data-b': b.id }, markdown(shownText(b)));
   if (b.type === 'think') {
     return h('div.think', { 'data-b': b.id }, h('button', { 'aria-expanded': !!b.open, onclick: e => { b.open = !b.open; e.currentTarget.setAttribute('aria-expanded', b.open); e.currentTarget.nextElementSibling.hidden = !b.open; } }, `Thought for ${b.seconds || 0} s`, icon('down', 'xs')), h('div', { hidden: !b.open }, b.text));
   }
