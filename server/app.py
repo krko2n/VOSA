@@ -4,6 +4,7 @@ import ctypes
 import importlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -22,6 +23,7 @@ import catalog
 import diffs
 import guard
 import hw as hwmod
+import letter
 import me
 import memory as mem
 import readers
@@ -75,6 +77,7 @@ class App:
         for name in FEATURES:
             importlib.import_module(name).install(self)
         self.web.on_startup[1:] = [_careful(f) for f in self.web.on_startup[1:]]  # the first one is VOSA itself
+        letter.follow(self.db)
         self.interrupted()
 
     def interrupted(self):
@@ -178,6 +181,7 @@ class App:
             if d.is_dir() and time.time() - d.stat().st_mtime > 86400:
                 shutil.rmtree(d, ignore_errors=True)
         self.ticker = asyncio.create_task(self.tick())
+        self.recovery = asyncio.create_task(asyncio.to_thread(self.agent.recover))
 
         if self.db.get("preload") is not False and (not os.environ.get("VOSA_TEST") or os.environ.get("VOSA_PRELOAD")):
             self.early = asyncio.create_task(self.preload())
@@ -437,6 +441,11 @@ class App:
             raise ValueError("This folder is not a git project.")
         name = slug(d.get("name") or "") or f"session-{time.strftime('%m%d-%H%M%S')}"
         to = OUTPUT / f"{src.name}-{name}"
+        git = lambda cmd: self.sandbox.call("command", cmd="git " + cmd, cwd=str(src), timeout=120)
+        if (await git("rev-parse --verify -q HEAD")).get("code"):
+            raise ValueError("There is no commit in this project yet, and a worktree starts from the last commit. Commit first, then try again.")
+        if not d.get("sure") and (n := len([x for x in ((await git("status --porcelain")).get("out") or "").splitlines() if re.match(r"[ MTADRCU?]{2} ", x)])):
+            return _json({"open": n})  # the window says it before anything is made
         r = await self.sandbox.call("command", cmd=f'git worktree add -b {name} "{to}"', cwd=str(src), timeout=120)
         if not r["ok"] or r["code"]:
             raise ValueError(r.get("out") or r.get("error"))
@@ -510,6 +519,8 @@ class App:
                 if ext.lower() in readers.DOCS or raw is not None and not readers.whole(ext, raw):
                     raise ValueError("This file is no plain text, so it can only go back as a whole. " + ("Press Reject all." if d.get("hunk") is not None else "Go back to an earlier message to restore it."))
                 data = readers.alike(raw, new)
+            self.db.x("delete from undos where chat=? and kind='reject'", c["chat"])
+            self.agent.rewind.remember(c["chat"], "reject", c["path"], raw, data)
             r = await (self.sandbox.call("delete", path=c["path"]) if new is None else self.sandbox.call("write", path=c["path"], hex=data.hex()))
             if not r["ok"]:
                 raise RuntimeError(r["error"])
@@ -539,7 +550,9 @@ class App:
         if not r["ok"]:
             raise RuntimeError(r["error"])
         self.by_hand(p)
-        self.db.x("update changes set before=case when before=? then before else before end, after=? where path=? and status='open'", before, d["text"], str(p))
+        self.agent.rewind.by_hand(p)
+        self.db.x("update changes set after=? where path=? and status='open'", d["text"], str(p))
+        self.db.x("delete from changes where path=? and status='open' and before=after", str(p))  # put back by hand: nothing is left to review
         return _json({})
 
     async def post_terminal(self, req):

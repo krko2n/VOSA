@@ -46,8 +46,13 @@ export const goBack = guardErr(async m => {
     const r = await post('rewind', { chat: id, seq: m.seq, do: what });
     if (what !== 'files') { S.text = r.text; S.files = r.attached; S.chats = (await get('state')).chats; fire('open-chat', id); setTimeout(() => document.querySelector('.composer textarea')?.focus()); }
     const say = [r.files.length ? `${r.files.length} ${r.files.length === 1 ? 'file is' : 'files are'} back` : '', r.failed.length ? `${r.failed.length} could not be changed` : ''].filter(Boolean).join(', ') || 'Done';
-    toast(say, !!r.failed.length, r.files.length && ['Undo', guardErr(async () => { await post('rewind', { chat: id, do: 'undo' }); toast('The files are as they were'); })]);
+    toast(say, !!r.failed.length, r.files.length && ['Undo', () => undo(id)]);
   } }]);
+});
+/** Takes back the last going back (it is also offered in the pane Changes), or the last Reject. */
+export const undo = guardErr(async (id, kind) => {
+  const r = await post('rewind', { chat: id, do: 'undo', kind }), n = (l, s) => l.length ? `${l.length} ${l.length === 1 ? 'file' : 'files'} ${s}` : '';
+  toast([n(r.changed, 'changed since and stayed as ' + (r.changed.length === 1 ? 'it is' : 'they are')), n(r.failed, 'could not be changed')].filter(Boolean).join(', ') || 'The files are as they were', !!(r.changed.length || r.failed.length));
 });
 
 // ---------- @ names a file of the project ----------

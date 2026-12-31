@@ -113,3 +113,111 @@ async def test_closed_in_the_middle(v):
     h = (await v.get(f"test_prompt?chat={cid}"))["history"]
     check(h[-2]["role"] == "tool" and "Interrupted" in h[-2]["content"] and h[-1]["role"] == "assistant", f"the model sees {h[-2:]}")
     return "a note instead of a dead question, and the model knows that the step did not finish"
+
+
+async def test_second_thoughts(v):
+    """Reject and going back can be undone, later too and only in the chat they belong to; text typed by the user is named before it goes; big files are not lost without a word."""
+    d, d2 = folder("Thoughts"), folder("thoughts2")
+    (d / "a.txt").write_bytes(b"1\r\n2\r\n3\r\n")
+    (d / "big.bin").write_bytes(b"x" * 21_000_000)
+    (d / "data.csv").write_bytes(b"1,2\n" * 1_000_000)
+    cid = await scripted(v, "one", ("edit_file", {"path": "a.txt", "old_text": "2", "new_text": "two\nlines"}), ("write_file", {"path": "data.csv", "content": "x"}), folder=str(d).lower())  # typed in small letters
+    check((d / "data.csv").stat().st_size == 4_000_000, "a big file was written over, and it was in no review")
+    await again(v, cid, "two", ("run_command", {"command": "python -c \"open('a.txt','ab').write(b'4')\""}))
+    rows = await v.get(f"changes?chat={cid}")
+    check(len(rows) == 1 and (d / "a.txt").read_bytes() == b"1\r\ntwo\r\nlines\r\n3\r\n4", f"one file has {len(rows)} rows in the review: {[r['path'] for r in rows]}")
+    p = str(d / "a.txt")
+    r = await v.post("review", id=rows[0]["id"], do="reject")
+    check(not r.get("error") and (d / "a.txt").read_bytes() == b"1\r\n2\r\n3\r\n", f"Reject all: {r}")
+    await v.post("rewind", chat=cid, do="undo", kind="reject")
+    check((d / "a.txt").read_bytes().endswith(b"3\r\n4") and len(await v.get(f"changes?chat={cid}")) == 1, "Reject was not undone")
+    now = (await v.get("file?path=" + p.replace("\\", "%5C").replace(" ", "%20")))["text"]
+    await asyncio.to_thread(v._http, "POST", "edit_file", {"path": p, "text": now + "\nmine", "was": now})
+    f = (await v.get(f"rewind?chat={cid}&seq=1"))["files"]
+    check([(Path(x["path"]).name, x["hand"]) for x in f] == [("a.txt", True)], f"the text typed by the user is not named: {f}")
+    mine = (d / "a.txt").read_bytes()
+    other = await scripted(v, "one", ("write_file", {"path": "b.txt", "content": "b"}), folder=str(d2))
+    await v.post("rewind", chat=cid, seq=1, do="files")
+    check((d / "a.txt").read_bytes() == b"1\r\n2\r\n3\r\n", "going back did not bring the first bytes")
+    await v.post("rewind", chat=other, seq=1, do="files")
+    await v.restart()
+    await v.home("code")
+    await v.page.click(f'[data-chat="{cid}"]')
+    await v.page.click('.ptab[data-tab="changes"] button')
+    await v.page.click("#undo-back .btn")
+    await v.until("() => !document.getElementById('undo-back')", None, 10)
+    check((d / "a.txt").read_bytes() == mine and not (d2 / "b.txt").exists() and len(await v.get(f"changes?chat={cid}")) == 1, "Undo was wrong, or it changed the files of another chat")
+    await v.post("chat", id=cid, perm="accept")
+    await again(v, cid, "three", ("delete_file", {"path": "big.bin"}), wait=False)
+    q = await v.ask_red(30)
+    check(q and "too big to be kept" in await v.page.locator(f'[data-q="{q}"]').inner_text() and (d / "big.bin").exists(), "a file that cannot come back was deleted without a question")
+    await v.answer(q, "deny")
+    await v.done(30)
+    if os.path.exists(str(d / "A.TXT")):  # Windows: one file, whatever letters its name is written with
+        await v.post("chat", id=cid, perm="yolo")
+        n = (await v.get(f"messages?chat={cid}"))[-1]["seq"] + 1
+        await again(v, cid, "four", ("run_command", {"command": "ren data.csv DATA.csv"}))
+        await v.post("rewind", chat=cid, seq=n, do="files")
+        check((d / "data.csv").stat().st_size == 4_000_000, "after a new name in capitals, going back deleted the file")
+    return "Reject and going back were undone, after a restart too; a big file is asked for; typed text is named"
+
+
+async def test_killed_in_a_command(v):
+    """VOSA is killed while a command runs: what it had changed is in the review and goes back. Stop also ends a command outside the sandbox."""
+    d = folder("killed")
+    (d / "keep.txt").write_bytes(b"old\r\n")
+    (d / "gone.bin").write_bytes(b"\0\1\2")
+    (d / "slow.py").write_text("import os, time\nopen('keep.txt', 'w').write('new')\nos.remove('gone.bin')\nopen('made.txt', 'w').write('m')\nprint('x', flush=True)\ntime.sleep(300)\n")
+
+    async def until(f, s=30):
+        for _ in range(s * 4):
+            if f():
+                return
+            await asyncio.sleep(.25)
+        raise AssertionError("nothing happened")
+    cid = await scripted(v, "go", ("run_command", {"command": "python slow.py"}), wait=False, folder=str(d))
+    await until((d / "made.txt").exists)
+    await v.restart()  # ends it like the task manager does
+    for _ in range(40):
+        if rows := await v.get(f"changes?chat={cid}"):
+            break
+        await asyncio.sleep(.25)
+    check(sorted(Path(r["path"]).name for r in rows) == ["keep.txt", "made.txt"], f"the review shows {[r['path'] for r in rows]}")
+    await v.post("rewind", chat=cid, seq=1, do="files")
+    check((d / "keep.txt").read_bytes() == b"old\r\n" and (d / "gone.bin").read_bytes() == b"\0\1\2" and not (d / "made.txt").exists(), "not everything came back")
+    (d / "tick.py").write_text("import time\nwhile True:\n    open('tick.txt', 'w').write(str(time.time()))\n    time.sleep(.2)\n")
+    cid = await scripted(v, "go", ("run_command", {"command": f"python tick.py {os.environ.get('SystemDrive', 'C:')}/x"}), wait=False, folder=str(d))
+    await v.answer(await v.ask_red(30), "once")
+    await until((d / "tick.txt").exists)
+    await v.post("stop", chat=cid)
+    await v.done(20)
+    await asyncio.sleep(2)
+    was = (d / "tick.txt").read_text()
+    await asyncio.sleep(2)
+    check((d / "tick.txt").read_text() == was, "a command that was allowed outside the sandbox went on after Stop")
+    check([Path(c["path"]).name for c in await v.get(f"changes?chat={cid}")] == ["tick.txt"], "what it changed is not in the review")
+    return "the change of the killed command went back; Stop ended a command outside the sandbox"
+
+
+async def test_other_letter(v):
+    """The SSD has another drive letter on the next PC: chats, reviews and going back find the files again; other disks keep their letters."""
+    import json
+    import db
+    import letter
+    d = folder("letter")
+    x, here = db.DB(str(d / "t.db")), str(d)
+    for t in ("snaps(path, k)", "undos(path)", "byhand(path)", "waiting(files)", "films(data)"):
+        x.c.execute("create table " + t)
+    new, old = here[:2].upper(), "Q:"
+    away = old + here[2:]
+    c = x.new_chat(folder=away)
+    elsewhere = x.new_chat(folder="R:\\x")
+    x.add_message(c["id"], "user", "", [{"type": "file", "path": away + "\\p.png", "text": "see " + away}])
+    x.x("insert into snaps values(?,1)", away + "\\sub\\gone.txt")
+    x.set("drive", old)
+    check(letter.follow(x, new) and not letter.follow(x, new), "it did not see the new letter, or saw it twice")
+    b = x.messages(c["id"])[0]["blocks"][0]
+    check(x.chat(c["id"])["folder"].lower() == here.lower() and x.chat(elsewhere["id"])["folder"] == "R:\\x" and b["path"][:2] == new and b["text"] == "see " + away, f"{x.chat(c['id'])['folder']} {b}")
+    check(x.one("select path from snaps")["path"] == new + away[2:] + "\\sub\\gone.txt" and json.loads(x.one("select value from settings where key='drive'")["value"]) == new, "the files for going back stayed behind")
+    x.c.close()
+    return "chat, picture and old files were found under the new letter"

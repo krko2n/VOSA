@@ -59,6 +59,8 @@ class Night:
             return False, "This is on another computer."
         if d.get("history"):
             return False, "It would change the version history of the project."
+        if d.get("forever"):
+            return False, d["forever"]
         if value == "block":
             return False, "This is switched off in Settings, Permissions."
         if kind == "send":

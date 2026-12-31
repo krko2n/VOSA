@@ -109,7 +109,7 @@ class DB:
         self.x(f"update chats set {','.join(k + '=?' for k in f)} where id=?", *f.values(), cid)
 
     def delete_chat(self, cid):
-        for t in ("messages", "changes", "fts", "snaps", "waiting"):
+        for t in ("messages", "changes", "fts", "snaps", "undos", "waiting"):
             self.x(f"delete from {t} where chat=?", cid)
         self.x("delete from memory where chat=? and scope='chat'", cid)
         self.x("delete from chats where id=?", cid)
