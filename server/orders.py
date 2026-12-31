@@ -61,6 +61,8 @@ def span(t):
         total, last, end = total + (n + (0.5 if m[3] or m[5] else 0)) * size, size, m.end()
         gap = re.match(r"\s+(?:and |a )?", t[end:])
         m = PART.match(t, end + gap.end()) if gap else None
+        if not m and last >= 60 and (k := re.match(rf"\s+(?:and |a )?{N}(?=$| (?:for|to|na) )", t[end:])) and 1 <= number(k[1]) < 60:  # "1 hour 30"
+            return total + number(k[1]) * last / 60, start, end + k.end()
     return total, start, end
 
 
@@ -75,14 +77,32 @@ def written(what, said):
 
 
 DAYNAMES = "monday pondeli tuesday utery wednesday stredu thursday ctvrtek friday patek saturday sobotu sunday nedeli".split()
-WEEKDAY = re.compile(r"\b(?:on|next|this|v|ve|pristi)\s+(?:next\s+|pristi\s+)?(" + "|".join(DAYNAMES) + r")\b")
+WEEKDAY = re.compile(r"\b(?:on|next|this|at|v|ve|pristi)\s+(?:next\s+|pristi\s+)?(" + "|".join(DAYNAMES) + r")\b")
+MONTHS = "january ledna february unora march brezna april dubna may kvetna june cervna july cervence august srpna september zari october rijna november listopadu december prosince".split()
+DATE = re.compile(rf"\b(?:on |at )?(?:the )?(\d{{1,2}})(?:st|nd|rd|th|\.)?(?: of)? ({'|'.join(MONTHS)})\b|\b(?:on |at )?({'|'.join(MONTHS)}) (?:the )?(\d{{1,2}})(?:st|nd|rd|th)?\b(?!:)|\b(?:on|at) the (\d{{1,2}})(?:st|nd|rd|th)\b")  # "on the 5th of January", "5. ledna", "on the 5th"
+EVERY = re.compile(r"\b(?:every|each|kazdy|kazdou|kazde)\s+(?=(\w+))|\b(?:daily|weekly|denne)\b")
 DAYS = re.compile(rf"\b(?:in|za)\s+(?:{N}\s+)?(days?|den|dny|dni|weeks?|tyden|tydny|tydnu)\b")
 HOURS = {w: n + 1 for n, w in enumerate("jedne druhe treti ctvrte pate seste sedme osme devate desate jedenacte dvanacte".split())}  # "v pul sedme"
 EVENING, MORNING = r"p\.?m\b\.?|(?:in the |this )?(?:evening|afternoon)|at night|tonight|vecer|odpoledne", r"a\.?m\b\.?|(?:in the |this )?morning|rano"
 
 
+def dated(m, t):
+    """Days from today to the date in the match; the next time it comes. None: there is no such day."""
+    day, month = int(m[1] or m[4] or m[5]), m[2] or m[3]
+    noon = lambda y, mo: time.mktime((y, mo, day, 12, 0, 0, 0, 0, -1))
+    for k in range(60):
+        y, mo = (t.tm_year + k, MONTHS.index(month) // 2 + 1) if month else (t.tm_year + (t.tm_mon - 1 + k) // 12, (t.tm_mon - 1 + k) % 12 + 1)
+        n = round((noon(y, mo) - time.mktime((*t[:3], 12, 0, 0, 0, 0, -1))) / 86400)
+        if 1 <= day <= 31 and n >= 0 and time.localtime(noon(y, mo))[1:3] == (mo, day):
+            return n
+    return None
+
+
 def clock(text, now=None):
     """The time stamp of "at 7", "at half past six", "v 18:30", "at 7 pm"; the next time that hour comes."""
+    day = DATE.search(text)  # before the hour is looked for: "at 5 january" is no hour
+    if day:
+        text = text[:day.start()] + " " + text[day.end():]
     text = re.sub(r"\b(\d{1,2})\.([0-5]\d)\b(?! ?percent)", r"\1:\2", text)  # the hearing writes 1.15 p.m.
     text = re.sub(r"\b(\d{1,2}) ([0-5]\d)(?= ?[ap]\.? ?m\b)", r"\1:\2", text)  # or 5, 45 p.m.
     text = re.sub(r"\b(?:at|v|ve|o)\s+(?:midnight|pulnoci)\b", "at 12 a.m.", re.sub(r"\b(?:at|v)\s+(?:noon|midday|poledne)\b", "at 12 p.m.", text))
@@ -105,7 +125,11 @@ def clock(text, now=None):
         h += 12
     here = now or time.time()
     t, plus, fixed = time.localtime(here), 0, True
-    if d := re.search(r"\b(?:the )?day after tomorrow\b|\bpozitri\b", text):
+    if day:
+        plus, d = dated(day, t), None
+        if plus is None:
+            return None, text
+    elif d := re.search(r"\b(?:the )?day after tomorrow\b|\bpozitri\b", text):
         plus = 2
     elif d := re.search(r"\b(?:tomorrow|zitra)\b", text):
         plus = 1
@@ -122,6 +146,8 @@ def clock(text, now=None):
         return at(h, plus), text
     if not fixed and h <= 12 and not half and at(h + 12, 0) > here:  # "at 7" said in the afternoon means the evening
         return at(h + 12, 0), text
+    if day:  # today, and the hour is over
+        return None, text
     return at(h, plus + (7 if fixed and WEEKDAY.search(d[0]) else 1)), text
 
 
@@ -286,22 +312,39 @@ def parse(said, now=None):
     if full(r"(?:play |go back to |pust )?(?:the )?(?:previous|last|predchozi|minul\w*)(?: (?:song|track|one|video|pisnick\w*|pisen|skladb\w*))"):
         return "media", {"do": "previous"}
     # ---------- timers and reminders
-    if full(r"(?:cancel|stop|delete|remove|zrus|vypni)(?: (?:the|my|all))?(?: (?:the|my))? (?:timers?|reminders?|alarms?|casovac\w*|minutk\w*|pripominky?)"):
-        return "timers_off", {}
+    if m := full(r"(?:cancel|stop|delete|remove|clear|turn off|zrus|vypni)(?: (?:the|my|all|vsechny))?(?: (?:the|my))? (timers?|reminders?|alarms?|casovac\w*|minutk\w*|budik\w*|pripomin\w*)(?: (?:and|a) (?:my |the |all )?(timers?|reminders?|alarms?|casovac\w*|minutk\w*|budik\w*|pripomin\w*))?"):
+        return "timers_off", {} if m[2] and _kind(m[1]) != _kind(m[2]) else {"kind": _kind(m[1])}
+    if not span(d) and (m := full(r"(?:cancel|delete|remove|stop|turn off) (?:the |my )?(?:([\w: ]{2,40}?) (timer|reminder|alarm)|(timer|reminder|alarm) (?:for|to|about|at|called) (?:the |my )?([\w: ]{1,40}))")):
+        return "timers_off", {"kind": m[2] or m[3], "name": m[1] or m[4]}
+    if (k := re.search(r"\b(timers?|reminders?|alarms?|casovac\w*|minut(?:k|ce)\w*|budik\w*|pripomin\w*)\b", d)) and LEFT.match(d) and not (re.search(r"\ban? (?:timer|alarm)\b", d) and not re.search(r"\b(?:have|there|running)\b", d)) and not re.match(r"(?:remind|set|start|make|nastav|pripomen)\b", d) or (k := re.fullmatch(r"(?:how (?:much time|long)|what time)(?: (?:do|does|is|i|have|we|got|it))* (?:left|remain\w*)(?: on it)?|(?:kolik casu|jak dlouho) (?:jeste |mi |to )*zbyva", d)):
+        s = span(d)
+        return "timers_left", {"kind": _kind(k[0]), **({"seconds": s[0]} if s and s[1] else {})}
+    if (m := re.match(r"(?:add|extend|prolong|pridej|prodluz)\b(?=.*\b(?:timer|casovac\w*|minutk\w*)\b)", d)) and (s := span(d)):
+        return "timer_more", {"seconds": s[0]}
     if re.search(r"\b(?:timer|casovac\w*|minutk\w*|budik|alarm)\b", d) and not re.match(r"(?:remind|pripomen|upozorni|how|what|when|where|why|is|did|do|which|kolik|jak|kdy|kde|proc)\b", d) and not re.search(r"\bbudik na \S+ hodin", d) and (s := span(d)):
         if re.match(r"(?:cancel|stop|delete|remove|zrus|vypni)\b", d):
             return "timers_off", {"seconds": s[0]}
-        if re.search(r"\b(?:and|then|a|pak)\b.*(?:" + VERB.pattern + ")", d[s[2]:]):  # "... and pause the music" needs the model
+        if span(d[s[2]:]) or re.search(r"\b(?:and|then|a|pak)\b.*(?:" + VERB.pattern + ")", d[s[2]:]):  # "... and pause the music" needs the model
             return None
-        what = re.search(r"\b(?:for|called|named|na) (?:the |my )?((?!\d|a\b|an\b)[a-z][\w ]{1,40})$", re.sub(r"\s+", " ", re.sub(r"\b(?:for|to|of|in|na|za)\s*$", "", d[:s[1]]) + " " + d[s[2]:]).strip())
+        what = re.search(r"^(?:set|start|make|create) (?:me )?(?:a|an|the|another) ((?!new |second |quick |short |long )[a-z]+) (?=timer)", d) or re.search(r"\b(?:for|called|named|na) (?:the |my )?((?!\d|a\b|an\b)[a-z][\w ]{1,40})$", re.sub(r"\s+", " ", re.sub(r"\b(?:for|to|of|in|na|za)\s*$", "", d[:s[1]]) + " " + d[s[2]:]).strip())
         return ("timer", {"seconds": s[0], "label": written(what[1], said) if what else ""}) if 1 <= s[0] <= 86400 * 2 else None
     if re.match(r"(?:set|make|nastav)\b.*\b(?:alarm|budik)\b", d):  # "for 7 am", "na 7 hodin": a time of the day
-        at, _ = clock(re.sub(r"\b(?:for|to|na)\b", "at", re.sub(r"\bat (?=(?:at|v|ve) )", "", d)), now)
+        at, _ = clock(re.sub(r"\b(?:for|(?<!quarter )to|na)\b", "at", re.sub(r"\bat (?=(?:at|v|ve) )", "", d)), now)
         return ("reminder", {"at": at, "text": "alarm"}) if at else None
+    if m := re.match(r"(?:wake me(?: up)?|vzbud me)\b(.*)", d):  # nobody wants to be woken "at 6" in the evening, unless he says so
+        s = span(m[1])
+        if s and re.match(r"\s*(?:in|za)\s*$", m[1][:s[1]]) and not m[1][s[2]:].strip():
+            return "reminder", {"at": (now or time.time()) + s[0], "text": "wake up"}
+        at, rest = clock(m[1] if re.search(r"\b(?:" + EVENING + "|" + MORNING + r"|noon|midnight|poledne)(?=\s|$)", m[1]) else m[1] + " in the morning", now)
+        return ("reminder", {"at": at, "text": "wake up"}) if at and not rest.strip() else None
     if re.match(r"(?:remind me|set a reminder|pripomen mi|upozorni me)\b", t):
         first = re.split(r"(?<!\b[ap]\.m)(?<!\b[DMJS]r)(?<!\bMrs)[.!?]\s+(?=[A-Z])", said.strip())[0]  # "... to feed the cat. I always forget." The second sentence is no part of it
         start = r"(?:remind me|set a reminder|pripomen mi|upozorni me)\b\s*(.*)"
+        d = re.sub(r"^(set a reminder) for (?=(\S+))", lambda m: m[1] + (" at " if re.fullmatch(N + r"(?:[:.]\d\d)?", m[2]) else " on " if m[2] in DAYNAMES else " "), d)
+        first, more = re.sub(r"(?i)^(\W*set a reminder) for (?=(\S+))", lambda m: m[1] + (" at " if re.fullmatch(N + r"(?:[:.]\d\d)?", m[2].lower()) else " on " if m[2].lower() in DAYNAMES else " "), first), {}
         rest, at = (re.match(start, TENS.sub(lambda m: str(NUM[m[1]] + NUM[m[2]]), plain(first))) or re.match(start, d))[1], None
+        if k := EVERY.search(rest):  # there is no reminder that comes back: he says so instead of "I will remind you: every day to ..."
+            rest, more = rest[:k.start()] + (" on " + rest[k.end():] if k[1] in DAYNAMES else " in the " + rest[k.end():] if k[1] in ("morning", "evening", "afternoon") else re.sub(r"^\w+", " ", rest[k.end():]) if k[1] else rest[k.end():]), {"once": True}
         if (k := re.search(r"\b(?:in|za)\s+", rest)) and (s := span(rest[k.end():])) and not s[1]:
             at, rest = (now or time.time()) + s[0], rest[:k.start()] + " " + rest[k.end() + s[2]:]
         else:
@@ -310,7 +353,7 @@ def parse(said, now=None):
                 at, rest = (now or time.time()) + 86400 * (number(k[1]) if k[1] else 1) * (7 if k[2][0] in "wt" else 1), rest[:k.start()] + " " + rest[k.end():]
         what = re.sub(r"^\s*(?:that|ze) (?:i|we) (?:need|have|must|should|want|wanted|got|ought)(?: to)? ", "", re.sub(r"\s+", " ", rest))
         what = re.sub(r"^(?:to|that|about|of|ze|abych|at|na|o)\s+", "", what.strip())
-        return ("reminder", {"at": at, "text": written(what, said)}) if at and what else None
+        return ("reminder", {"at": at, "text": written(what, said), **more}) if at and what else None
     # ---------- the PC
     if full(r"(?:lock|zamkni)(?: (?:the |my |this )?(?:pc|computer|screen|laptop|pocitac|obrazovku))?"):
         return "lock", {}
@@ -336,6 +379,14 @@ def parse(said, now=None):
     if m := full(r"(?:open|start|launch|run|otevri|spust|zapni)(?: up| the| my| mi)?(?: (?:program|app|application|website|page|folder|slozku|stranku|aplikaci))? (.+?)(?: (?:app|application|program|folder|website))?"):
         return ("open", {"what": m[1]}) if _name(m[1]) and not re.search(r"\b(timer|stopwatch|new|tabs?|file|chat|document|light|mode|lights?|wifi|bluetooth)\b", m[1]) else None
     return None
+
+
+LEFT = re.compile(r"(?:how (?:much|long)|what)(?: time)?(?: (?:do|does|is|are|it|the|my|i|have|has|we|got|timer))* (?:left|remain\w*)|(?:how much )?time left|how long (?:until|till|before)\b.*|how long (?:does|is|will|has)\b.*|when (?:does|is|will)\b.*|(?:what(?! (?:is|are|does|do|would|can)\b(?! (?:my|the|on)\b))|which|do i have|are there|show|list|tell me|check|is)\b.*|(?:kolik|jak dlouho|kdy|jake|jaky|mam|ukaz|bezi)\b.*")
+
+
+def _kind(w):
+    """Which of the three is meant; an alarm is a reminder at a time of the day."""
+    return "reminder" if w.startswith(("remind", "pripom")) else "alarm" if w.startswith(("alarm", "budik")) else "timer" if re.match("timer|casovac|minutk|minutc", w) else ""
 
 
 def _what(s):

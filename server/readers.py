@@ -3,10 +3,10 @@ import io
 from functools import lru_cache
 from pathlib import Path
 
-SLOW = {".pdf", ".docx", ".xlsx", ".xlsm"}  # these take up to seconds to read, so the last few stay in memory until the file changes
+SLOW = {".pdf", ".docx", ".xlsx", ".xlsm", ".pptx"}  # these take up to seconds to read, so the last few stay in memory until the file changes
 
 
-DOCS = {".pdf": "a PDF", ".docx": "a Word file", ".xlsx": "an Excel file", ".xlsm": "an Excel file"}  # read as text, but text written into them would destroy them
+DOCS = {".pdf": "a PDF", ".docx": "a Word file", ".xlsx": "an Excel file", ".xlsm": "an Excel file", ".pptx": "a PowerPoint file"}  # read as text, but text written into them would destroy them
 
 
 def encoding(raw):
@@ -113,6 +113,20 @@ def _of_bytes(ext, b):
             out.append(f"[sheet {ws.title}]")
             out += ["\t".join("" if v is None else str(v) for v in row) for row in ws.iter_rows(values_only=True)]
         return "\n".join(out)
+    if ext == ".pptx":
+        import re
+        import zipfile
+
+        from lxml import etree
+        try:
+            z = zipfile.ZipFile(io.BytesIO(b))
+        except zipfile.BadZipFile:
+            raise ValueError("This is not a PowerPoint file, although its name says so.") from None
+        out, a = [], "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        for n, name in sorted((int(m[1]), m[0]) for m in map(re.compile(r"ppt/slides/slide(\d+)\.xml").fullmatch, z.namelist()) if m):
+            root = etree.fromstring(z.read(name), etree.XMLParser(resolve_entities=False))
+            out.append(f"[slide {n}]\n" + "\n".join(t for p in root.iter(a + "p") if (t := "".join(x.text or "" for x in p.iter(a + "t")))))
+        return "\n\n".join(out)
     if b"\0" in b[:4096] and not b.startswith((b"\xff\xfe", b"\xfe\xff")):
         raise ValueError("This is not a text file.")
     for enc in (("utf-16",) if b.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "cp1250")):

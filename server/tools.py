@@ -14,7 +14,7 @@ I = lambda d: {"type": "integer", "description": d}
 
 FILES = [
     fn("list_files", "List files in a folder of the working folder.", {"path": S("'.' is the working folder")}),
-    fn("read_file", "Read a text file, PDF, Word or Excel file.", {"path": S(), "start": I("first line, from 1"), "lines": I("at most 400")}, ["path"]),
+    fn("read_file", "Read a text file, PDF, Word, Excel or PowerPoint file.", {"path": S(), "start": I("first line, from 1"), "lines": I("at most 400")}, ["path"]),
     fn("search_files", "Find text in the files of the working folder.", {"text": S()}),
     fn("write_file", "Create a file or replace its whole content.", {"path": S(), "content": S()}),
     fn("edit_file", "Replace one exact piece of text in a file. The old text must occur exactly once.",

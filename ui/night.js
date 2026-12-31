@@ -22,5 +22,6 @@ drawers.night = b => {
     h('p', {}, [many(b.files, 'file changed', 'files changed'), many(b.commands, 'command', 'commands'), b.tests && `last test run: ${b.tests}`, b.restarts ? `model started again ${many(b.restarts, 'time', 'times')}` : ''].filter(Boolean).join(', ') + '.'),
     b.skipped.length ? [h('h5', {}, 'Left out, because you had not allowed it'), h('ul', {}, b.skipped.map(x => h('li', {}, x.title.replace(/\?$/, ''), x.what && [x.title && ': ', h('code', {}, x.what.slice(0, 200))], x.times > 1 && ` (${x.times} times)`, h('small', {}, x.why))))] : h('p.t3', {}, 'Nothing had to be left out.'),
     b.decided.length ? [h('h5', {}, 'Decided without you'), h('ul', {}, b.decided.map(x => h('li', {}, inline(x.title), ' ', h('b', {}, x.answer))))] : null,
+    b.state === 'cut' && h('p.t2', {}, 'What was done until then is kept. Write "continue" and it goes on where it stopped; press "Night job" before you send it if you are leaving again.'),
     b.skipped.length ? h('div.acts', {}, h('button.btn.primary', { id: 'night-rest', disabled: !!S.live, onclick: say }, 'Do the left-out things now')) : null);
 };

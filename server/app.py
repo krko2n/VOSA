@@ -103,7 +103,8 @@ class App:
         try:
             asyncio.get_running_loop()
         except RuntimeError:  # called from a worker thread
-            self.loop.call_soon_threadsafe(self._spread, msg)
+            if self.sockets:  # before the start there is neither a window nor a loop, and an error here would keep VOSA closed
+                self.loop.call_soon_threadsafe(self._spread, msg)
         else:
             self._spread(msg)
             for f in self.watchers:
