@@ -18,8 +18,8 @@ PARTS = {
     "jarvis": "jarvis-soul jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears voices hints drawn-in-pieces command-memory thoughts-stay found-again thoughts-go-first same-words-again night-stuck make-room",
     "handling": "attach-kinds attach-odd back-while-compacting by-keyboard chess-edges dialogs guard-words library-page markdown mind-changed mode-midway night-plugins night-sends no-browser notes-and-names odd-files pages-by-keyboard plan-midway plugin-leaves projects-by-hand quick-hands settings-list stopped switched-off unload-while-working",
     "keeping": "as-written back-again call-cut-off closed-in-the-middle copy-of-chats copy-switched-off damaged-chats damaged-journal damaged-settings files-stay film-cut-off folder-back killed-in-a-command left-running links-and-names many-files model-files other-letter second-thoughts unsaved-text vault-mishaps",
-    # with VOSA's own small model (.github/workflows/real-model.yml): the tests that the tiny model cannot pass
-    "real-talk": "chat questions output projects read-aloud search-model compare-small memory",
+    # with VOSA's own models (.github/workflows/real-model.yml): the tests that the tiny one cannot pass. compare-small is left out: it wants two models side by side in graphics memory
+    "real-talk": "chat questions output projects read-aloud search-model memory",
     "real-work": "plan-model subagents code agent",
     "real-steer": "progress steer recovery stuck circles preload dashboard",
     "real-skills": "import skills-ui skills-model checker parts-model context browser-model understand",

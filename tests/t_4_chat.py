@@ -100,10 +100,10 @@ async def test_context(v):
 async def test_output(v):
     c = await new(v, model=MAIN, perm="auto")
     await v.say("Write a haiku about the river Vltava and save it as haiku.txt.")
-    await v.done(600)
+    m = await v.done(600)
     chat = await v.get(f"chat?id={c}")
     f = Path(chat["folder"] or "missing")
-    check(f.parent == OUT and (f / "haiku.txt").exists(), f"the chat's own folder in Output holds haiku.txt: {f}")
+    check(f.parent == OUT and (f / "haiku.txt").exists(), f"the chat's own folder in Output holds haiku.txt: {f}; it did {[(b['type'], b.get('text', '')[:150]) for b in m['blocks']]}")
     check(re.search(r"haiku|vltava|river|poem", f.name), f"the folder name describes the chat: {f.name}")
     check(await v.page.locator(f'.side [data-chat="{c}"]').inner_text() != "New chat", "the chat got a title")
     return f"folder {f.name}"
