@@ -20,6 +20,18 @@ A sentence in the prompt asks; it does not enforce. In "Control Illusion" (2025)
 3. A small rewording goes in directly. Anything that changes how VOSA behaves comes as a new `[name]` line, listed under `pending`, and is put to Matej one by one. Only accepted ideas leave the list.
 4. Before the merge: `python tools/prompt-check.py`, and when a PC with models is at hand, `tools/bench-code.py` with and without `VOSA_CRAFT_OFF=global`.
 
+## How a new version reaches a PC
+
+With its daily look for updates VOSA fetches `server/global-prompt.md` from the main branch of `krko2n/VOSA` on GitHub (one file, nothing about the PC is sent). A higher version number is offered on the update card, with the new or changed rules written out. Nothing is installed without a click.
+
+- The text is checked first: at most 8,000 characters, no characters that cannot be seen, only the known sections, and the same size limits as above. A file that fails is not offered.
+- It is put into the data folder; the file in the program folder stays as it came. The higher version number wins.
+- Settings, Updates, "Go back to the global prompt of before" takes it back, one step, and that version's card stays away for 30 days.
+- Ideas listed under `pending` are not sent, whichever way the file arrived. So what reaches the models is what was accepted and merged into main.
+- `python tools/prompt-selftest.py` plays this through against a stand-in for GitHub.
+
+Whoever can write to the main branch of that repository can change what every chat is told. Keep it to accounts you trust.
+
 ## Where each rule comes from (read 31 Dec 2026)
 
 | Rule | Source and what it says |
