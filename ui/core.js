@@ -63,7 +63,7 @@ export function when(t) {
   if (days <= 0) return 'today';
   if (days === 1) return 'yesterday';
   if (days < 7) return d.toLocaleDateString('en-GB', { weekday: 'short' });
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(days > 330 ? { year: 'numeric' } : {}) });
 }
 export const K = n => n >= 1048576 ? Math.round(n / 104857.6) / 10 + 'M' : Math.round(n / 1024) + 'K';
 export const gb = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0).replace('.0', '');

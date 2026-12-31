@@ -641,7 +641,7 @@ class Jarvis:
     async def do_reminder(self, at, text, once=False):
         self.timers(self.timers() + [{"at": at, "text": text, "kind": "reminder"}])
         days = round((time.mktime((*time.localtime(at)[:3], 12, 0, 0, 0, 0, -1)) - time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1))) / 86400)
-        day = "" if not days else "tomorrow " if days == 1 else time.strftime("%A " if days < 7 else "%A %d %B ", time.localtime(at))
+        day = "" if not days else "tomorrow " if days == 1 else orders.spoken_day(at, days > 6)
         return f"I will remind you {day}at {orders.spoken_time(at)}: {text}.{' Only this once: my reminders do not come back by themselves.' if once else ''}"
 
     def which(self, kind="", seconds=0):
@@ -668,7 +668,7 @@ class Jarvis:
         left = max(1, t["at"] - time.time())
         if t["kind"] == "timer":
             return f"{orders.length(left if left < 600 else round(left / 60) * 60)} left on the {'timer for ' + t['text'] if t['text'] else 'timer' if len(self.which('timer')) == 1 else t['long'].replace('minutes', 'minute').replace('hours', 'hour').replace('seconds', 'second') + ' timer'}"
-        return f"{t['text']}, {'' if left < 43200 else time.strftime('%A ' if left < 6 * 86400 else '%A %d %B ', time.localtime(t['at']))}at {orders.spoken_time(t['at'])}"
+        return f"{t['text']}, {'' if left < 43200 else orders.spoken_day(t['at'], left >= 6 * 86400)}at {orders.spoken_time(t['at'])}"
 
     async def do_timers_left(self, kind="", seconds=0):
         """How much time is left."""
@@ -705,8 +705,9 @@ class Jarvis:
                 continue
             self.timers(L[1:])
             late = time.time() - t["at"] > 90
-            text = (f"{'You wanted to be reminded at ' + orders.spoken_time(t['at']) if late else 'Reminder'}: {t['text']}." if t["kind"] == "reminder" else
-                    f"The timer for {t['text'] or t['long']} is over{' since ' + orders.spoken_time(t['at']) if late else ''}.")
+            when = (orders.spoken_day(t["at"], time.time() - t["at"] > 6 * 86400) if time.time() - t["at"] > 43200 else "") + "at " + orders.spoken_time(t["at"])  # the PC may have been off for days
+            text = (f"{'You wanted to be reminded ' + when if late else 'Reminder'}: {t['text']}." if t["kind"] == "reminder" else
+                    f"The timer for {t['text'] or t['long']} is over{' since ' + when.replace('at ', '') if late else ''}.")
             if self.cfg()["speak"]:
                 await asyncio.to_thread(self.mouth.play, chime())
             await self.say(text, buttons=[("ok", "OK")], id="timer")

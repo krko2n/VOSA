@@ -8,12 +8,12 @@ const MAY = [['files', 'Create and change files in this project', true], ['comma
 actions.night = () => new Promise(start => {
   const row = ([id, label, on, note]) => h('label.ck', {}, h('input', { type: 'checkbox', 'data-may': id, checked: on }), h('span', {}, label, note && h('small.t3', {}, ', ' + note)));
   dialog('Night job', [h('p.t2', {}, 'It works alone, without a time limit, and the PC stays awake. Nobody can answer at night, so choose now what it may do.'), h('div', { id: 'night-may' }, MAY.map(row)),
-    h('p.t3', { style: 'margin-top:14px;font-size:14px' }, 'Never at night: anything outside the project, Windows and the C: drive, passwords, payments, sending messages, git push and publishing. What is not allowed is left out and listed in the morning.')],
+    h('p.t3', { style: 'margin-top:14px;font-size:14px' }, 'Never at night: anything outside the project, Windows and the C: drive, passwords, payments, sending messages, git push and publishing, and tools of plugins that do more than look, unless you allowed them in this chat before. What is not allowed is left out and listed in the morning.')],
   [{ label: 'Start night job', run: () => { start([...document.querySelectorAll('#night-may input:checked')].map(i => i.dataset.may)); } }]);
 });
 
 const clock = t => new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-const long = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+const long = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : (m => `${Math.floor(m / 60)} h ${m % 60} min`)(Math.round(s / 60));
 const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
 const TITLE = { done: 'Night job finished', stopped: 'Night job stopped', failed: 'Night job ended with an error', cut: 'Night job broke off, because VOSA or the PC was closed. It is not finished' };
 drawers.night = b => {

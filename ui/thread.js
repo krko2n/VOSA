@@ -214,7 +214,7 @@ const go = guardErr(async now => {
     if (!id || S.view !== 'chat' || S.chat?.id !== (at || id) || !(S.text || '').trim() && !S.files.length) return;  // it failed, or he is somewhere else: the words stay in the box
   }
   if (loading) { waits = true; const all = await loading; waits = false; if (!all) return; }  // a file that did not arrive: nothing goes out without it
-  const t = (S.text || '').trim(), busy = S.live && S.view === 'chat';
+  const t = (S.text || '').replace(/^\s*\n/, '').trimEnd().replace(/^\s+(?=.*$)/, ''), busy = S.live && S.view === 'chat';
   if (busy && !t && !S.files.length) return post('stop', { chat: S.chat.id });
   if (!t && !S.files.length) return fire('call');
   if (!S.models.length) return toast('There is no language model yet. Open Models and press Get a new model.', true);  // the words stay in the box

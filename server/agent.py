@@ -1014,7 +1014,7 @@ class Agent:
     def _read_file(self, path, a, folder):
         if os.path.isfile(path) and os.path.getsize(path) > 100_000_000:
             raise ValueError(f"The file has {os.path.getsize(path) / 1e6:.0f} MB. Look at a part of it with head, tail or rg.")
-        lines = readers.as_text(path).splitlines()
+        lines = readers.lines(readers.as_text(path))
         s = max(int(a.get("start") or 1), 1)
         n = min(int(a.get("lines") or 400), 400)
         while n > 1 and sum(len(x) + 1 for x in lines[s - 1:s - 1 + n]) > TOOL_CAP - 100:  # whole lines instead of a hole in the middle
@@ -1345,11 +1345,12 @@ class Agent:
             b.update(text=f"Could not run `{cmd[:160]}`", status="failed", detail=r["error"])
             turn.push(b)
             return "Error: " + r["error"]
-        out = craft.plain(r["out"]).strip()
-        m = re.search(r"(?m)(\d+) pass(ed|ing)?|^# pass (\d+)|^Ran (\d+) tests?", out)
-        n = next((g for g in (m.group(1), m.group(3), m.group(4)) if g), None) if m and r["code"] == 0 else None
+        out = re.sub(r"\A(?:[^\S\n]*\n)+", "", craft.plain(r["out"])).rstrip()  # the first line keeps its spaces: " M a.py" of git status is not "M a.py", and code from sed -n goes into the next edit
+        n, f = craft.tested(out, r["code"])
         b.update(text=f"Ran `{cmd[:160]}`", status="done" if r["code"] == 0 else "failed", detail=out[-4000:],
-                 good=f"{n} passed" if n else None, bad=f"exit code {r['code']}" if r["code"] else None)
+                 good=f"{n} passed" if n and not f and r["code"] == 0 else None, bad=f"{f} failed" if f else f"exit code {r['code']}" if r["code"] else None)
+        if n is not None or f:
+            b["tests"] = f"{f} failed, {n or 0} passed" if f else f"{n} passed" if r["code"] == 0 else f"ended with exit code {r['code']} after {n} passed"  # for the report of a night job
         turn.push(b)
         await self._settle(chat, turn, *photo)
         if r.get("left") and not hung:

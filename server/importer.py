@@ -150,7 +150,7 @@ class Found:
     def folder(self, kind, d, name, about, to, note="", **more):
         skip = more.get("skip") or ()
         files, kept = files_of(d, kind == "plugin", self.links, skip)
-        if kind == "skill" and "SKILL.md" not in {n for n, _ in files}:
+        if kind == "skill" and "skill.md" not in {n.lower() for n, _ in files}:  # Windows reads skill.md as well
             return self.stay(name, "Its SKILL.md is only a link to another place. Give the folder it points to.")
         st = "new" if not to.exists() else "same" if same(files, to) else "differs"
         lost = sum(p.is_relative_to(d) for p in self.lost)
@@ -349,6 +349,7 @@ class Found:
         found, places, agents = [], 0, []
         for base, dirs, names in os.walk(r):
             places += 1
+            names = ["SKILL.md" if x.lower() == "skill.md" else x for x in names]
             dirs[:] = [] if len(Path(base).relative_to(r).parts) >= 8 or places > 20_000 or "SKILL.md" in names and Path(base) != r else sorted(x for x in dirs if x not in cf.SKIP)
             found += [Path(base)] if "SKILL.md" in names else []
             if "SKILL.md" not in names and re.search(r"(^|[\\/])(sub-?)?agents?([\\/]|$)", os.path.relpath(base, r), re.I) and len(agents) < 3000:

@@ -74,7 +74,7 @@ async def main():
             def __init__(s, d): s.d = d
             async def json(s): return s.d
         await u.post(Req({"do": "prompt_back"}))
-        ok(prompt.version() == 2 and prompt.can_go_back(), "back gives version 2")
+        ok(prompt.version() == 2 and prompt.can_go_back() and u.s["result"] is None, "back gives version 2, and no card says that 3 works")
         ok((await u.rules(http))[0]["to"] == "version 3", "3 is still found")
         u.put(found=await u.rules(http))
         ok(u.shown()["card"] == [], "but its card stays away after going back")

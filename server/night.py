@@ -97,6 +97,9 @@ class Night:
         elif module == "commands":
             if c in ("danger", "system"):
                 return False, "This command can destroy data or change Windows."
+            who = tuple(action.get("who") or ())  # a tool of a plugin: nobody can see from here whether it posts a message or only keeps a note
+            if who and not any(k[-len(who):] == who for k in self.agent.grants.get(self.chat["id"], ())):
+                return False, "A plugin's tool may send something in your name. It runs at night only when you have allowed it for this chat before."
             if sends(action.get("command") or ""):
                 return False, "This sends or publishes something in your name."
             need = {"install": "install", "network": "web", "delete": "delete"}.get(c, "commands")
@@ -174,7 +177,7 @@ def count(db, chat, mid, blocks):
     steps = [b for b in blocks if b["type"] == "step"]
     runs = [b for b in steps if b.get("kind") == "command"]
     files = {x["path"] for x in db.q("select path from changes where chat=? and turn=?", chat, mid)} | {b["path"] for b in steps if b.get("path") and b.get("kind") in ("create", "edit", "delete")}
-    return {"steps": len(steps), "commands": len(runs), "files": len(files), "tests": next((b["good"] for b in reversed(runs) if b.get("good")), None)}
+    return {"steps": len(steps), "commands": len(runs), "files": len(files), "tests": next((b["tests"] for b in reversed(runs) if b.get("tests")), None)}
 
 
 def morning(db):

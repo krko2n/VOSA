@@ -89,8 +89,15 @@ bodies.terminal = () => {
   return own(h('div', { style: 'display:contents', 'data-key': 'terminal' }, out, h('div.termin', {}, '>', i, h('button.btn.ghost', { id: 'term-stop', hidden: !S.running?.[id], title: 'End the commands and servers that run in this session', onclick: stop }, 'Stop'))), 'terminal ' + id);
 };
 on('running', d => { (S.running ??= {})[d.chat] = d.n; const b = document.getElementById('term-stop'); if (b && d.chat === S.chat?.id) b.hidden = !d.n; });
-const line = x => x.cmd ? h('div', {}, h('span.p', {}, `${x.cwd}> ${x.cmd}`)) : h('span', {}, x.text);
-on('terminal', d => { const t = S.term[d.chat] ??= []; if (d.text) d.text = d.text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n/g, '\n'); t.push(d); if (t.length > 3000) t.splice(0, 1000); const el = document.getElementById('term'); if (el && d.chat === S.chat?.id) { el.append(line(d)); el.scrollTop = el.scrollHeight; } });
+const line = x => x.cmd ? h('div', {}, h('span.p', {}, `${x.cwd}> ${x.cmd}`)) : h('span', {}, x.text.replace(/\r+$/, ''));
+/** No colours, and of a line that a program writes again and again (a progress bar) the last state. What is cut in the middle stays for the next piece. */
+const settled = s => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\r+\n/g, '\n').replace(/[^\n\r]*\r+(?=[^\r\n])/g, '');
+on('terminal', d => {
+  const t = S.term[d.chat] ??= [], last = t.at(-1), more = d.text && last?.text && !last.text.endsWith('\n'), el = d.chat === S.chat?.id && document.getElementById('term');
+  if (more) { last.text = settled(last.text + d.text); if (el) el.lastChild?.remove(); } else { if (d.text) d.text = settled(d.text); t.push(d); }
+  if (t.length > 3000) t.splice(0, 1000);
+  if (el) { el.append(line(t.at(-1))); el.scrollTop = el.scrollHeight; }
+});
 
 // ---------- preview of what the agent built ----------
 // A browser sends its cookies to every port of a host, so the previewed program would get the key of this window. "credentialless" gives the frame a cookie store of its own.

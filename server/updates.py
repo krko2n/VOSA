@@ -546,7 +546,7 @@ class Updates:
                     await self.app.models.unload(s)
                 await asyncio.to_thread(self.swap_back)
                 self.build = build
-            self.put(found=[f for f in self.s["found"] if f["id"] != "engine"])
+            self.put(result=None, found=[f for f in self.s["found"] if f["id"] != "engine"])
         elif do == "prompt_back":
             if self.task and not self.task.done():
                 raise ValueError("An update is running. Go back when it is done.")
@@ -556,7 +556,7 @@ class Updates:
             async with self.app.agent.alone():
                 await asyncio.to_thread(prompt.back)
             plan = self.s["plan"] and {**self.s["plan"], "ids": [i for i in self.s["plan"]["ids"] if i != "prompt"]}
-            self.put(plan=plan if plan and plan["ids"] else None, found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
+            self.put(result=None, plan=plan if plan and plan["ids"] else None, found=[f for f in self.s["found"] if f["id"] != "prompt"], hidden={**self.s["hidden"], f"promptversion {was}": time.time() + 30 * DAY})  # the version he took back is not offered again at once
         return web.json_response(self.shown())
 
 

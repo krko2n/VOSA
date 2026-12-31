@@ -38,6 +38,9 @@ async def test_markdown(v):
         "````md\n```js\nx\n```\n````": "<pre>```js\nx\n```</pre>",
         "3 * 4 * 5 and __init__ and D:\\_a_\\b": "<p>3 * 4 * 5 and __init__ and D:\\_a_\\b</p>",
         "##### Small": "<h4>Small</h4>",
+        "1. Make:\n   ```\n   all:\n   \tgcc\n   ```": "<ol><li>Make:<pre>all:\n\tgcc</pre></li></ol>",
+        "5 \\* 3 = \\$15&nbsp;&lt; D:\\_x and src\\*.py": "<p>5 * 3 = $15&nbsp;&lt; D:\\_x and src\\*.py</p>",
+        "*a **b** c* 2**3 + 4**5 `a\nb` `<br>`": "<p><em>a <strong>b</strong> c</em> 2**3 + 4**5 <code>a b</code> <code>&lt;br&gt;</code></p>",
         "$x^2$ costs $5 and $10": "<p><math><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow></math> costs $5 and $10</p>",
         "\\[\n\\frac{a}{\\pi}\n\\]": "<div><math><mrow><mfrac><mi>a</mi><mi>\u03c0</mi></mfrac></mrow></math></div>",
         "[w](https://a.b/P_(d)) <script>x</script>": '<p><a href="https://a.b/P_(d)">w</a> &lt;script&gt;x&lt;/script&gt;</p>'}
