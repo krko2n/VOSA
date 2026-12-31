@@ -96,6 +96,26 @@ async def main():
         ok("Name the file" not in f[0]["text"] and "stay as they are" in f[0]["text"], "an idea that still waits is not announced")
         u.put(found=f); u.job = {}; await u.run(["prompt"])
         ok(prompt.version() == 9 and "Name the file" not in prompt.part("helper"), "and not sent after the install")
+        # planned for the night with version 10 seen; then version 11 appears: it must not be installed unseen
+        updates.FAKE, updates.Updates.free = True, staticmethod(lambda: True)
+        App.agent.tasks = {}
+        v10 = base.replace("version: 1", "version: 10").replace("## helper", "## helper\nPlanned rule ten.")
+        served["text"] = v10
+        u.put(found=await u.rules(http))
+        await u.post(Req({"do": "schedule", "ids": ["prompt"]}))
+        served["text"] = v10.replace("version: 10", "version: 11").replace("rule ten", "rule eleven")
+        u.put(found=await u.rules(http), plan={**u.s["plan"], "at": 1})
+        import time
+        u.put(plan={**u.s["plan"], "at": time.time() - 5}, last=time.time())
+        clock = asyncio.create_task(u.clock())
+        await asyncio.sleep(2.5)
+        ok(prompt.version() == 9 and u.s["plan"] is None and u.shown()["card"] == ["prompt"], "a version that came after the plan is not installed unseen, and its card is there")
+        u.put(found=await u.rules(http))
+        await u.post(Req({"do": "schedule", "ids": ["prompt"]}))
+        u.put(plan={**u.s["plan"], "at": time.time() - 5})
+        await asyncio.sleep(2.5)
+        clock.cancel()
+        ok(prompt.version() == 11, "the planned version he saw is installed at night")
         u.build = 100
         for shape in ("[]", "null", '"text"', '{"content": null}', '{"content": 5}'):
             served["raw"] = shape
