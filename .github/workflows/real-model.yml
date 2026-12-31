@@ -1,0 +1,125 @@
+# VOSA's tests with one of its own language models, on a free Windows PC of GitHub. It has no graphics card, so this takes an hour or more:
+# it runs when it is started by hand (Actions, "Real model", Run workflow) and when a pull request changes this file or tools/prompt-compare.py.
+name: Real model
+on:
+  pull_request:
+    paths: [.github/workflows/real-model.yml, tools/prompt-compare.py]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [real-talk, real-work, real-steer, real-skills]
+    defaults:
+      run:
+        working-directory: AI/VOSA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AI/VOSA
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Programs and the model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/cloud-setup.py small
+      - name: A screen like the one of a PC
+        shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Tests
+        env:
+          VOSA_NO_BOARD: "1"
+          VOSA_TEST_PATIENCE: "5"
+        run: bin/python/python.exe -X utf8 -I tools/cloud-tests.py ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.part }}
+          path: |
+            AI/VOSA/logs
+            AI/VOSA/temp/cloud-tests.txt
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        idea: [sources, parallel]
+        first: [1, 4, 7]
+    defaults:
+      run:
+        working-directory: AI/VOSA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AI/VOSA
+          persist-credentials: false
+      - name: Programs and the model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/cloud-setup.py small
+      - name: The same jobs with and without the idea
+        env:
+          VOSA_NO_BOARD: "1"
+        run: bin/python/python.exe -X utf8 -I -u tools/prompt-compare.py run ${{ matrix.idea }} gemma-4-e4b runs=3 first=${{ matrix.first }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare-${{ matrix.idea }}-${{ matrix.first }}
+          path: AI/VOSA/logs
+  everyday-trial:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: AI/VOSA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AI/VOSA
+          persist-credentials: false
+      - name: Room
+        shell: powershell
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name,Used,Free; Get-CimInstance Win32_ComputerSystem | Format-List NumberOfLogicalProcessors,TotalPhysicalMemory; Get-CimInstance Win32_Processor | Format-List Name
+      - name: Programs and the everyday model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/cloud-setup.py everyday
+      - name: How fast it is here
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/trial.py" <<'EOF'
+          import json, subprocess, sys, time, urllib.request
+          from pathlib import Path
+          sys.path.insert(0, "server")
+          import catalog
+          exe = next(Path("bin/llama-cpu").rglob("llama-server.exe"))
+          for mid in ("gemma-4-e4b", "qwen4-small"):
+              log = open(f"temp/{mid}.log", "wb")
+              t = time.time()
+              p = subprocess.Popen([str(exe), "--port", "11799", "-c", "8192", "-np", "1", "-t", "4", "--jinja", "-m", str(Path("../Models/LLM") / catalog.KNOWN[mid][1])], stdout=log, stderr=log)
+              up = False
+              while p.poll() is None and time.time() - t < 900 and not up:
+                  try:
+                      up = urllib.request.urlopen("http://127.0.0.1:11799/health", timeout=3).status == 200
+                  except OSError:
+                      time.sleep(2)
+              print(mid, "up" if up else "NOT up", round(time.time() - t), "s", flush=True)
+              if up:
+                  for text, n in (("The river runs past the old mill. " * 250 + "What runs past the mill?", 60), ("Explain why it rains, in 100 words.", 150)):
+                      try:
+                          q = urllib.request.Request("http://127.0.0.1:11799/v1/chat/completions", json.dumps({"messages": [{"role": "user", "content": text}], "max_tokens": n, "chat_template_kwargs": {"enable_thinking": False}}).encode(), {"Content-Type": "application/json"})
+                          r = json.load(urllib.request.urlopen(q, timeout=1500))
+                          print(mid, {k: round(v, 1) for k, v in r["timings"].items()}, r["choices"][0]["message"]["content"][:300], flush=True)
+                      except OSError as e:
+                          print(mid, "no answer:", e, flush=True)
+              else:
+                  print(Path(f"temp/{mid}.log").read_text("utf8", "replace")[-2500:])
+              p.kill(); p.wait(); time.sleep(3)
+          EOF
+          bin/python/python.exe -X utf8 "$RUNNER_TEMP/trial.py"

@@ -5,7 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from harness import OUT, ROOT, check
+from harness import OUT, PATIENCE, ROOT, check
 import catalog  # noqa: E402  (harness puts the server folder on the path)
 from t_2_permissions import act
 
@@ -73,7 +73,7 @@ async def test_context(v):
     filler = "\n".join(f"Line {i}: the meeting room on floor {i % 7} was booked by team {i % 13}." for i in range(270))
     await v.say(f"Remember that the code word is PELICAN. Do not use tools. Reply only with OK.\n{filler}")
     bar = v.page.locator('.ctxbar[data-color="yellow"]')
-    await bar.wait_for(timeout=120000)
+    await bar.wait_for(timeout=120000 * PATIENCE)
     text = await bar.inner_text()
     await v.shot("context-full")
     pc = int(re.search(r"(\d+)%", text)[1])
@@ -89,7 +89,7 @@ async def test_context(v):
     c2 = await new(v, model=FAST, ctx=8192, title="context 2", thinking="off")
     await v.say(f"Do not use tools. Reply only with OK.\n{filler}")
     bar = v.page.locator('.ctxbar[data-color="yellow"]')
-    await bar.wait_for(timeout=120000)
+    await bar.wait_for(timeout=120000 * PATIENCE)
     await v.answer(await bar.get_attribute("data-q"), "enlarge")
     await v.done(180)
     check((await v.get(f"chat?id={c2}"))["ctx"] == 16384, "Enlarge doubles the context")
@@ -324,7 +324,7 @@ async def test_plan_model(v):
     await v.until("() => document.querySelector('#pick-perm').dataset.mode === 'plan'", timeout=10)
     await v.say("Sort the names in names.txt alphabetically into a new file sorted.txt, one name per line.")
     q = p.locator('[data-q][data-color="yellow"]:not(.answered)')
-    await q.wait_for(timeout=400000)
+    await q.wait_for(timeout=400000 * PATIENCE)
     check([x.name for x in d.iterdir()] == ["names.txt"], f"nothing is changed while planning: {[x.name for x in d.iterdir()]}")
     await v.shot("plan")
     await v.answer(await q.get_attribute("data-q"), "go")
