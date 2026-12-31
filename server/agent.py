@@ -528,7 +528,7 @@ class Agent:
             used -= lighter(msgs, earlier)  # the next message goes without them in any case
         for f in self.after_answer:
             await f(chat, turn, msgs)
-        if self.mode_for(chat) == "plan" and craft.plans(last["text"], turn.blocks):
+        if self.mode_for(chat) == "plan" and not turn.night and craft.plans(last["text"], turn.blocks):
             await self.approve_plan(chat, turn)
         self.pulse.phase(chat["id"], "finish")
         self.pulse.main = None  # the title is not part of the answer
