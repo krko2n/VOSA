@@ -13,6 +13,7 @@ PARTS = {
     "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room endless-loop uninvited thinks-aloud bash writes-in-circles dev-tools quick-settings craft self-check "
             "scene grow auto-learns model-info studio question-waits design",
     "jarvis": "jarvis-soul jarvis-orb jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words edges hints drawn-in-pieces command-memory thoughts-stay found-again night-stuck make-room",
+    "engine": "hw models agent questions output projects memory code subagents plan-model preload progress steer recovery stuck circles compare-small dashboard search-model",
 }
 
 

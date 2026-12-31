@@ -1,4 +1,4 @@
-"""Fills bin/ on an empty Windows PC with what VOSA's tests need, for .github/workflows/windows.yml. Everything comes from its maker; no language model.
+"""Fills bin/ on an empty Windows PC with what VOSA's tests need, for .github/workflows/windows.yml. Everything comes from its maker; the only language model is a tiny one.
 Runs with any Python; needs the program gh and GH_TOKEN."""
 import json
 import os
@@ -41,11 +41,14 @@ def unzip(f, to):
         z.extractall(to)
 
 
-def main():
+def first():
     for d in (BIN, DL):
         d.mkdir(exist_ok=True)
     run(shutil.which("tar", path=r"C:\Windows\System32"), "-xf", release("astral-sh/python-build-standalone", "cpython-3.12.*-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"), "-C", BIN)
     run(PY, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--only-binary=:all:", "-r", R / "requirements.txt")
+
+
+def main():
     wv = DL / "webview2.nupkg"
     run(PY, R / "tools/fetch_nuget.py", "Microsoft.Web.WebView2", wv)
     unzip(wv, R / "temp/wv2")
@@ -62,10 +65,20 @@ def main():
     tiny.parent.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen("https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf", timeout=300) as a, open(tiny, "wb") as b:
         shutil.copyfileobj(a, b, 2**20)
+    sys.path.insert(0, str(R / "server"))
+    import catalog
+    for i in ("qwen4-small", "gemma-4-e4b"):  # the tests expect the everyday and the quick model: here both are this tiny one, which answers badly but is real
+        f = R.parent / "Models/LLM" / catalog.KNOWN[i][1]
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.unlink(missing_ok=True)
+        os.link(tiny, f)
     (R.parent / "Output").mkdir(exist_ok=True)
     run(PY, "-I", R / "tools/build-window.py")
 
 
 if __name__ == "__main__":
     os.chdir(R)
-    sys.exit(main())
+    if Path(sys.executable).resolve() != PY.resolve():  # VOSA's own Python first: the rest needs its packages
+        first()
+        sys.exit(subprocess.run([str(PY), "-X", "utf8", str(Path(__file__).resolve())]).returncode)
+    main()
