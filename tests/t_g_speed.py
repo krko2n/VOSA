@@ -125,7 +125,7 @@ async def test_held_file_goes(v):
         raise models.LoadError("no")
 
     async def works(*a):
-        check(list(models.SAVED.glob("held*")), "nothing was held while the model loaded")
+        check(models.HELD.exists(), "nothing was held while the model loaded")
     db = DB(DATA / "speed-held.db")
     try:
         for name, saving, ensure in (("Stop while saving", 9, slow), ("Stop while loading", 0, slow), ("nothing loads", 0, fails), ("all well", 0, works)):
@@ -137,7 +137,7 @@ async def test_held_file_goes(v):
             await asyncio.sleep(0.2)
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
-            check(not list(models.SAVED.glob("held*")), f"{name}: the file is still there")
+            check(not models.HELD.exists(), f"{name}: the file is still there")
     finally:
         db.c.close()
     first, dead, stuck = models.SAVED / f"held-{psutil.Process().ppid()}.bin", models.SAVED / "held-999999999.bin", models.SAVED / "held-x.bin"
