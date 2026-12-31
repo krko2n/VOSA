@@ -11,7 +11,7 @@ R = Path(__file__).resolve().parent.parent
 # desktop-guard (Explorer there does not say which folder it shows), endless-loop, self-check (Git Bash does not start with low rights in a service of GitHub), edges (WebView2 shows nothing on a hidden desktop there).
 PARTS = {
     "basics": "window panes sandbox edge-window first-start modes-auto modes-manual modes-accept modes-plan modes-yolo protected permissions history preview review parts-ui",
-    "features": "chess-page chess-variants-1 browser-guard search-down canvas skills-ui import worktree connectors unlock updates getmodel zz-offline",
+    "features": "chess-page chess-variants-1 browser-guard search-down canvas skills-ui tables import worktree connectors unlock updates getmodel zz-offline",
     "long": "smooth cues queue rewind comments rules palette board silent-command thinking-room thinks-aloud bash writes-in-circles quick-settings craft "
             "grow model-info question-waits design",
     "jarvis": "jarvis-soul jarvis-orb jarvis-orders jarvis-talk jarvis-goodbye jarvis-hands jarvis-game jarvis-words jarvis-wake jarvis-hears jarvis-ears dictation voices call hints drawn-in-pieces command-memory thoughts-stay found-again night-stuck make-room",
