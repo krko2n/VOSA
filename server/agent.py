@@ -1015,7 +1015,7 @@ class Agent:
         return part + more
 
     def _search_files(self, path, a, folder):
-        return folders.search(path, a["text"].lower(), SKIP_DIRS, folder)
+        return folders.search(path, a["text"].lower(), SKIP_DIRS, str(guard.norm(folder, folder)))
 
     async def _change(self, chat, turn, name, a, label):
         folder = await self.folder(chat)
@@ -1317,29 +1317,6 @@ class Agent:
             out += (f"\nStopped, because it showed nothing for {quiet:.0f} seconds. Mostly that is an endless loop, or a program that waits for input. Find the reason in the code; only if it really needs longer, run it again with seconds, "
                     "or with background if it is a server.")
         return f"exit code {r['code']}{f' (stopped after {max(limit, quiet or 0) // 60:.0f} minutes)' if r['timeout'] else ''}\n{out}{craft.eaten(cmd) if 'bash' in sh else ''}{turn.work.ran(cmd, r['code'])}"
-
-    def _compare(self, chat, turn, folder, before, raw):
-        """What a command changed in the folder, for the review and for going back. False: too many files. Not in the event loop: a command can write a thousand files."""
-        after = folders.scan(folder, SKIP_DIRS)
-        if after is None:
-            return False
-        for p in set(before) | set(after):
-            if (before.get(p) or ())[:2] == (after.get(p) or ())[:2]:  # time and size
-                continue
-            if p not in before:
-                turn.work.made.add(p)
-            if Path(p).suffix.lower() in craft.SOURCE:  # written with a command instead of write_file: it counts as a change too
-                turn.work.changed = True
-            if p in raw or p not in before:
-                self.rewind.snap(chat["id"], turn.mid, p, raw.get(p), missing=p not in before)
-            if p not in before or p in raw:
-                try:
-                    old = readers.of_bytes(Path(p).suffix, raw[p]) if p in raw else None
-                    new = readers.as_text(p) if p in after else None
-                except Exception:
-                    continue
-                self.track(chat, turn, p, old, new)
-        return True
 
     async def _subagent(self, chat, turn, a, how=None, can=None):
         """how and can: the instructions and the tools of a helper of the user's own (skills.py)."""
