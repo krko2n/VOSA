@@ -97,6 +97,8 @@ class Call:
                         buf = buf[m.end():]
 
             async def think():
+                m = self.app.models
+                await m.ensure(catalog.here(m.models, TALKER), 8192, "main", tight=True)  # it may have stopped since the last words
                 r = await self.app.models.chat("main", [{"role": "system", "content": me.fill(SYSTEM.format(news=news))}] + self.talk[-16:], None, on_delta, temperature=0.4,
                                                max_tokens=110, chat_template_kwargs={"enable_thinking": False})
                 if buf.strip():
@@ -104,6 +106,7 @@ class Call:
                 queue.put_nowait(None)
                 return r["text"].strip()
             job = asyncio.create_task(think())
+            job.add_done_callback(lambda j: (j.cancelled() or j.exception()) and queue.put_nowait(None))  # without an end the call would stay silent for ever
             while (s := await queue.get()) is not None:
                 wav_out = await self.app.voice.speak(s)
                 if first is None:
@@ -113,7 +116,11 @@ class Call:
                 n += 1
                 spoken.append(s)
                 self.tell(state="say", text=s, audio=name, n=n)
-            answer = await job
+            try:
+                answer = await job
+            except Exception:
+                self.talk.pop()
+                raise
             self.talk.append({"role": "assistant", "content": answer})
             self.latency.append(first or 0)
             self.tell(state="said", first=round(first or 0, 2), heard=round(t_heard, 2))
