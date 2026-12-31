@@ -28,6 +28,8 @@ class Scenes:
 
     async def notice(self, chat, turn, msg):
         """The tool and its rules come into a chat only when 3D is wanted there, so that other chats stay short."""
+        if not BLENDER.exists() and msg["text"].startswith("Build a 3D scene"):  # the button on the home page
+            turn.add(type="note", text="Blender is not installed, so no 3D scene can be built and the answer is only words. It belongs into the folder bin\\blender; SETUP.md says where to get it.")
         if not chat["extra"].get("scene") and BLENDER.exists() and WISH.search(msg["text"]) and not any(b["type"] == "flow" for b in msg["blocks"]):
             chat["extra"] = {**chat["extra"], "scene": True}
             self.app.db.set_chat(chat["id"], extra=chat["extra"])
