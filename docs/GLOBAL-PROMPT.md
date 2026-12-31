@@ -7,7 +7,7 @@
 - **Short.** Every token is read by a small local model before its first answer. With every idea in, Chat gets about 170 tokens more and Code about 310. `python tools/prompt-check.py` shows the texts and their sizes and fails above the limits.
 - **Stable.** Nothing in it changes from message to message, so the state that VOSA keeps on the SSD after the first reading stays valid. A new version is read once, then kept again.
 - **One idea per line.** A line that starts with `[name]` is one idea. A name in the header's `pending` list is not sent to the models. To accept an idea, take its name out of the list; to refuse it, delete its line and its name.
-- **Measured, not believed.** `VOSA_CRAFT_OFF=global` switches the whole prompt off, so `tools/bench-code.py` can compare with and without it. Nothing here has been measured on a PC with a graphics card yet: the rules come from the sources below, and most of those tested large cloud models.
+- **Measured, not believed.** `VOSA_CRAFT_OFF=global` switches the whole prompt off, so `tools/bench-code.py` can compare with and without it. `VOSA_PROMPT_TRY=sources,parallel` sends ideas that still wait, so each can be measured alone before it is accepted. Nothing here has been measured on a PC with a graphics card yet: the rules come from the sources below, and most of those tested large cloud models.
 
 ## What only code can hold
 

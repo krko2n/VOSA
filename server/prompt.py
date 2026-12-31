@@ -1,11 +1,13 @@
 """The global prompt (global-prompt.md beside this file): rules every chat starts with, kept in one text file so that they can be looked over and renewed without touching the program.
-Switched off with VOSA_CRAFT_OFF=global, to measure what it is worth (tools/bench-code.py)."""
+Switched off with VOSA_CRAFT_OFF=global, to measure what it is worth (tools/bench-code.py). VOSA_PROMPT_TRY=sources,parallel sends ideas that still wait, to measure each one before it is accepted."""
+import os
 import re
 from pathlib import Path
 
 import craft
 
 FILE = Path(__file__).with_name("global-prompt.md")
+TRY = set(filter(None, os.environ.get("VOSA_PROMPT_TRY", "").split(",")))
 IDEA = re.compile(r"\[([a-z0-9-]+)\]\s+")
 _read = {}
 
@@ -38,5 +40,5 @@ def part(section, everything=False, path=FILE):
     if not craft.on("global"):
         return ""
     head, parts = load(path)
-    lines = [text for idea, text in parts.get(section, []) if everything or idea not in head["pending"]]
+    lines = [text for idea, text in parts.get(section, []) if everything or idea in TRY or idea not in head["pending"]]
     return "\n" + "\n".join(lines) if lines else ""
