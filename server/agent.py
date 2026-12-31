@@ -293,7 +293,7 @@ class Agent:
         self.emit("chat", self.db.chat(chat_id))
         self.emit("turn", {"chat": chat_id, "message": mid, "state": "start"})
         if chat["mode"] == "code":
-            turn.early = asyncio.create_task(self._early(chat_id, chat["folder"]))
+            turn.early = asyncio.create_task(self._early(chat["folder"]))
         state = "done"
         try:
             await self.gpu.acquire()
@@ -917,7 +917,7 @@ class Agent:
         folders.forget(folder, now or {})
         return now, raw
 
-    async def _early(self, cid, folder):
+    async def _early(self, folder):
         """At the start of a job in Code, while the model loads and reads: what its first command would wait for. If something goes wrong here, the command says so itself."""
         for part in (self.sandbox.ready(), asyncio.to_thread(self._photo, folder, True)) if folder else (self.sandbox.ready(),):
             with contextlib.suppress(Exception):
