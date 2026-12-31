@@ -1,6 +1,6 @@
 // The conversation: messages, live updates, the message box and the row of pickers under it.
 import { S, h, icon, get, post, on, fire, toast, guardErr, pop, closePop, opt, dialog, when, K, model, actions } from './core.js';
-import { block, question, markdown, withSources } from './blocks.js';
+import { block, grow as growText, question, markdown, withSources } from './blocks.js';
 import './parts.js';
 import { patch, own, rise, fade } from './smooth.js';
 import { pulse, line, goBack } from './live.js';
@@ -70,9 +70,27 @@ function redraw(id) {
     const box = document.getElementById('dock-asks'); if (box) patch(box, h('div', { id: 'dock-asks' }, dockAsk()), rise);
   });
 }
-on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else Object.assign(m.blocks[i], d.block); redraw(m.id); });
+// Only the words or the state of blocks that are on screen changed: those are drawn again, not the whole answer.
+let soft = {};
+function touch(m, id) {
+  if (raf[m.id]) return;
+  if (soft[m.id]) return void soft[m.id].add(id);
+  soft[m.id] = new Set([id]);
+  requestAnimationFrame(() => {
+    const ids = soft[m.id]; delete soft[m.id]; if (raf[m.id]) return;
+    const el = document.querySelector(`.turn[data-id="${m.id}"]`), sc = document.getElementById('scroll'), now = S.msgs.find(x => x.id === m.id); if (!el || !now) return;
+    const end = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80, how = S.live === m.id ? enter : null;
+    for (const i of ids) {
+      const b = now.blocks.find(x => x.id === i), old = b && el.querySelector(`[data-b="${CSS.escape(i)}"]`); if (!old) return redraw(m.id);
+      withSources(now.meta?.sources, () => b.type === 'text' ? growText(old, b, how) : patch(old, block(b, { message: now }), how));
+    }
+    if (end) sc.scrollTop = sc.scrollHeight;
+  });
+}
+const LIGHT = new Set(['text', 'think', 'step', 'plan']);
+on('block', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (!m) return; const i = m.blocks.findIndex(b => b.id === d.block.id); if (i < 0) m.blocks.push(d.block); else { const same = m.blocks[i].type === d.block.type; Object.assign(m.blocks[i], d.block); if (same && LIGHT.has(d.block.type)) return touch(m, d.block.id); } redraw(m.id); });
 on('blocks', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message); if (m) { m.blocks = d.blocks; redraw(m.id); } });
-on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; redraw(m.id); });
+on('delta', d => { const m = d.chat === S.chat?.id && S.msgs.find(x => x.id === d.message), b = m && m.blocks.find(x => x.id === d.id); if (!b) return; b.text += d.text; if (d.seconds != null) b.seconds = d.seconds; touch(m, b.id); });
 const ended = new Set();  // a short turn can end before its send call returns
 on('turn', async d => {
   if (d.state === 'end') ended.add(d.message);
