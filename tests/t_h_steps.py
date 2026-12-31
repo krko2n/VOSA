@@ -1,6 +1,5 @@
 """What VOSA does between two steps of a job in Code: quicker, and still right. No model needed."""
 import asyncio
-import json
 import os
 import random
 import time
@@ -41,40 +40,6 @@ async def test_diff_pieces(v):
     diffs.counts(code, "".join("  " + x for x in code.splitlines(True)))
     check(time.time() - t0 < 3, f"long files took {time.time() - t0:.1f} s")
     return f"300 comparisons are true, four long ones took {(time.time() - t0) * 1000:.0f} ms"
-
-
-async def test_saved_whole(v):
-    """A running answer writes only its new parts as JSON; what stands in the database is still exactly the answer."""
-    import agent
-    got = {}
-
-    class Box:
-        rows = {"m": 1}
-
-        def x(self, sql, *a):
-            if sql.startswith("update messages"):
-                got.update(blocks=a[1], llm=a[2])
-    turn = agent.Turn(type("A", (), {"db": Box(), "emit": lambda *a: None})(), {"id": "c"}, "m")
-    R = random.Random(3)
-    for n in range(400):
-        do = R.randrange(7)
-        if do < 2:
-            turn.blocks.append(R.choice([{"type": "step", "text": f"{n} \u017e", "add": n}, {"type": "plan", "steps": [{"text": "a"}]}, {"type": "text", "text": "x"}]))
-        elif do == 2:
-            turn.llm.append({"role": "tool", "content": str(n)})
-        elif turn.blocks and do == 3:
-            R.choice(turn.blocks).update(text=f"new {n}")
-        elif do == 4:
-            for b in turn.blocks:
-                if b["type"] == "plan":
-                    b["steps"].append({"text": str(n)})
-        elif turn.blocks and do == 5:
-            turn.blocks.remove(R.choice(turn.blocks))
-        elif turn.llm and do == 6:
-            turn.llm[0:1] = [dict(turn.llm[0], reasoning_content=str(n))]
-        turn.save()
-        check(json.loads(got["blocks"]) == turn.blocks and json.loads(got["llm"]) == turn.llm, f"after change {n} the saved answer is another one")
-    return "400 changes, each saved as it is"
 
 
 async def test_search_sees(v):

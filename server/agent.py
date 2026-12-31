@@ -67,7 +67,6 @@ class Turn:
         self.work = craft.Work()
         self.pictures = []  # (words, data address) a tool wants the model to see
         self.saved, self.night, self.began = 0, None, time.time()
-        self.written, self.said = {}, None  # what stands in the database already: id of a part -> (the part, a copy of it, its JSON); the text in the search index
         self.holds, self.tied, self.load, self.start = False, False, None, None  # it has the model; it uses the browser or the desktop, which all chats share; the model and the room it needs; the instructions its chat begins with
 
     def add(self, **b):
@@ -83,24 +82,8 @@ class Turn:
 
     def save(self):
         self.saved = time.time()
-        text, db = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text"), self.agent.db
-        was, self.written = self.written, {}
-        db.x("update messages set text=?,blocks=?,llm=?,meta=? where id=?", text, self._json(self.blocks, was), self._json(self.llm, was), json.dumps(self.meta), self.mid)
-        if text != self.said:
-            db.x("update fts set text=? where rowid=? and msg=?", text, db.rows[self.mid], self.mid)
-            self.said = text
-
-    def _json(self, parts, was):
-        """The parts as JSON. After hundreds of steps nearly all of them are as they were at the last save, and the window stood still while all of it was written out again."""
-        out = []
-        for m in parts:
-            have = was.get(id(m))
-            if not have or have[0] is not m or have[1] != m:
-                plain = parts is self.llm or all(v is None or type(v) in (str, int, float, bool) for v in m.values())  # a list inside, like the steps of a plan, could change without a trace
-                have = (m, dict(m) if plain else None, json.dumps(m))
-            self.written[id(m)] = have
-            out.append(have[2])
-        return "[" + ", ".join(out) + "]"
+        text = "\n\n".join(b["text"] for b in self.blocks if b["type"] == "text")
+        self.agent.db.save_message(self.mid, text, self.blocks, self.llm, self.meta)
 
 
 class Agent:
