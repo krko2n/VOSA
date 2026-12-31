@@ -56,8 +56,8 @@ READONLY = re.compile(r"^\s*(((dir|ls|type|cat|more|tree|where|which|whoami|ver|
                       r"Get-(ChildItem|Content|Item|Date|Location|Command)|Select-String|Test-Path|npm(\.cmd)?\s+(ls|list|outdated|explain|root|audit(?=\s*$))|env(?=\s*$)|sleep|docker\s+(ps|images|logs|inspect|version|compose\s+(ps|logs))|dotnet\s+--(info|list-sdks|list-runtimes)|cargo\s+tree|((python|py)(\.exe)?\s+-m\s+)?pip3?(\.exe)?\s+(list|show|freeze|check)|"
                       r"git\s+(status|log|diff|show|branch(?![^|]*\s(-\w*[dmcfut]|--(del|mov|cop|forc|edi|set|uns|tra|cre)))(?=\s*$|(\s+(-[avrl]+|--(all|list|remotes|show-current|merged|no-merged|contains|sort=\S+|format=\S+|verbose)))+(\s|$))|tag(?![^|]*\s(-\w*[dfasmu]|--(del|forc|ann|sig|mes|fil|loc|cre)))(?=\s*$|\s+(-l|-n\d*|--(list|sort|contains|points-at|merged|no-merged))\b)|stash\s+list|remote(?=\s*$|\s+(-v\s*$|get-url\b))|worktree\s+list|"
                       r"ls-files|ls-tree|rev-parse|rev-list|merge-base|describe|shortlog|check-ignore|cat-file\s+-[pts]|reflog(?!\s+(expire|delete))|config\s+(--(global|local|system)\s+)?(--get|--list|-l)|grep(?![^|]*\s((?-i:-\w*O)|--open))|blame)|"
-                      r"(python|py|node|npm|git|dotnet|tsc|gcc|cargo|go)(\.exe|\.cmd)?\s+(--version|-V|-v|version)(?=\s*$))\b)|\[\s|awk(\s+-F\s*\S+)*\s+'text'(?=\s|$)|"
-                      r"sed\s+-n\s+[\"']?(\d+(,(\d+|\$))?p;?)+[\"']?(?=\s)(?![^|]*\s-)|uniq(\s+-\S+)*(\s+[^-\s]\S*)?\s*$)([^&|;<>`$\n]|\$(\w+|\{\w+\}|\?))*$", re.I)  # uniq a b writes b, npm version patch makes a commit, python -v a.py runs a.py
+                      r"(python|py|node|npm|git|dotnet|tsc|gcc|cargo|go)(\.exe|\.cmd)?\s+(--version|-V|-v|version)(?=\s*$)|(java|javac|php|ruby|perl|mvn|gradle|cmake|make|pnpm|yarn|bun|deno|docker|rustc|rustup|pytest|code|gh|ffmpeg|tar|curl)(\.exe|\.cmd)?\s+(--version|-version|-V|-v)(?=\s*$)|nvidia-smi(?=\s*$))\b)|\[\s|awk(\s+-F\s*\S+)*\s+'text'(?=\s|$)|"
+                      r"sed\s+-n\s+[\"']?(\d+(,(\d+|\$))?p;?)+[\"']?(?=\s|$)(?![^|]*\s-)|uniq(\s+-\S+)*(\s+[^-\s]\S*)?\s*$)([^&|;<>`$\n]|\$(\w+|\{\w+\}|\?))*$", re.I)  # uniq a b writes b, npm version patch makes a commit, python -v a.py runs a.py
 HARMLESS = re.compile(r"^\s*(((\.?venv[\\/]Scripts[\\/])?(python3?|py)(\.exe)?\s+(-[uBI]\s+)*(-m\s+(unittest|pytest|compileall|json\.tool|doctest)\b|[\w .\\/:\-\"]+\.py\b))|"
                       r"node(\.exe)?\s+(--test\b|[\w.\\/\-]+\.(js|mjs|cjs|ts)\b)|pytest\b|(npm|pnpm|yarn)(\.cmd)?\s+(test|t|start|run\s+[\w:\-]+)\b|(pnpm|yarn)(\.cmd)?\s+(build|dev|lint)\b|"
                       r"git\s+(add|commit|init|switch|checkout -b|stash|tag(?!\s+(-d|--delete|-f|--force)))\b|tsc\b|dotnet\s+(build|test|run)|cargo\s+(build|test|run|check)|"
@@ -200,7 +200,8 @@ def without_words(cmd):
             says = MESSAGE.match(before) or WORDS.match(before) and not t.startswith(("-", "/")) and not SECRET_WORD.search(t) and not re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\.\.|~|\\\\\w|//", t)
             says = says or bash and c == "'" and re.match(r"\s*awk(\s+-F\s*\S+)*\s+$", before) and not re.search(r"[|>@]|system|getline|ENVIRON", t)  # a program of awk that only prints
             says = says or SAYS.match(before) and not SECRET_WORD.search(t) and (start == 0 or out[start - 1] not in "(`")
-            out.append(c + ("text" if whole and says and not (c == '"' and re.search(r"\$\(|`", t)) else t) + c)
+            runs = c == '"' and re.search(r"\$\(|`", re.sub(r"\\.", "", t, flags=re.S) if bash else t)  # `date` in a text is run, \`date\` is not
+            out.append(c + ("text" if whole and says and not runs else t) + c)
             i = j + 1
         else:
             out.append(c)

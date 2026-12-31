@@ -127,7 +127,7 @@ async def test_chess_edges(v):
     await v.stop()
     import sqlite3
     from harness import DATA
-    db = sqlite3.connect(next(DATA.glob("*.db")))
+    db = sqlite3.connect(DATA / "vosa.db")
     with db:
         db.execute("update chess set moves='e2e4', meta='[{}]' where id=?", (g["id"],))
     db.close()
