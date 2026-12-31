@@ -356,10 +356,14 @@ class Manager:
             return
         chat, body, used = s.last
         secret = lambda: chat in self.gone or not s.last or s.last[1] is not body or self._secret(body)
+        try:
+            free = shutil.disk_usage(SAVED).free
+        except OSError:  # somebody deleted the folder: the engine must end all the same
+            return
         size = used * (self.sizes.get(s.model) or self.models[s.model]["kv_bytes_per_token"] * 1.2)
         f = self._state(chat, [body["messages"][0], body.get("tools")])
         have = self.saved.get(f.name, 0) if f.exists() else 0
-        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or least and used - have < used / 4 or size > STATES or secret() or shutil.disk_usage(SAVED).free < size + SPARE:
+        if used < 4000 or (used - have) / (s.pace or 400) < max(least, 3 + 2 * size / 400e6) or least and used - have < used / 4 or size > STATES or secret() or free < size + SPARE:
             return
         self.writing = True
         try:
@@ -429,9 +433,11 @@ class Manager:
                 return await self._ensure(s, mid, ctx, slot, gpu, tight, low)
             except asyncio.CancelledError:  # Stop while it loads: nobody waits for this model any more
                 if s.state in ("loading", "stopping"):
-                    await self._stop(s)
-                    s.state, s.model = "empty", None
-                    self.emit("model", self.status())
+                    try:
+                        await self._stop(s)
+                    finally:  # also when Stop is pressed twice
+                        s.state, s.model = "empty", None
+                        self.emit("model", self.status())
                 raise
             except OSError as e:  # its program is gone or not allowed to run, or its log cannot be written: "Loading" must not stay for ever
                 with contextlib.suppress(OSError):
