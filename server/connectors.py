@@ -147,7 +147,7 @@ class Connectors:
                 kind = "text/csv" if "spreadsheet" in f["mimeType"] else "text/plain"
                 t = await self.call("google", "GET", url("drive", f"/files/{quote(a['id'])}/export"), params={"mimeType": kind})
             else:
-                ext = {"application/pdf": ".pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx"}.get(f["mimeType"], "")
+                ext = {"application/pdf": ".pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx", "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx"}.get(f["mimeType"], "")
                 if f["mimeType"].startswith(("image/", "video/", "audio/")):
                     return f"{f['name']} is no text ({f['mimeType']}), so it cannot be read here."
                 t = await asyncio.to_thread(readers.of_bytes, ext, await self.call("google", "GET", url("drive", f"/files/{quote(a['id'])}"), raw=True, params={"alt": "media"}))

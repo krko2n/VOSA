@@ -476,6 +476,8 @@ class Agent:
                         body = readers.start(f["path"], 24000)
                     except Exception as e:
                         body = f"(could not read it: {e})"
+                    if body.startswith("(could not read it") or "\n(Cut here: " in body:  # an archive to unpack or the rest of a long file: the tools need to know where it is
+                        body += f"\n(The file is stored at {f['path']})"
                 text += f"\n\n[Attached file: {f['name']}]\n{body}"
         return [{"type": "text", "text": text}, *images] if images else text
 
@@ -1470,7 +1472,12 @@ def _jpeg(path, _changed, _size):
 
     from PIL import Image, ImageOps
     with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im).convert("RGB")
+        im = ImageOps.exif_transpose(im)
+        if im.mode.startswith("I;16"):  # 16 bits for each point, from scanners and measuring: plain conversion makes nearly all of it white
+            im = im.point(lambda x: x / 256).convert("L")
+        if im.has_transparency_data:  # a logo with black letters on nothing would become black on black
+            im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im.convert("RGBA"))
+        im = im.convert("RGB")
         im.thumbnail((1536, 1536))
         b = io.BytesIO()
         im.save(b, "JPEG", quality=90)
