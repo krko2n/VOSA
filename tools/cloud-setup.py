@@ -1,6 +1,8 @@
 """Fills bin/ on an empty Windows PC with what VOSA's tests need, for .github/workflows/windows.yml. Everything comes from its maker; the only language model is a tiny one.
 Runs with any Python; needs the program gh and GH_TOKEN.
-cloud-setup.py voice: also hearing and speaking, 1 GB more."""
+cloud-setup.py voice: also hearing and speaking, 1 GB more.
+cloud-setup.py small: VOSA's own small model (Gemma 4 E4B, 6 GB) instead of the tiny one, for .github/workflows/real-model.yml. everyday: VOSA's everyday model in 3 bits, 28 GB."""
+import hashlib
 import json
 import os
 import shutil
@@ -42,6 +44,44 @@ def fetch(url, to):
     to.parent.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen(url, timeout=300) as a, open(to, "wb") as b:
         shutil.copyfileobj(a, b, 2**20)
+
+
+def model(repo, name, to):
+    """A file of a model, checked against the SHA-256 that its page names. The first part of the name is enough when only one file fits."""
+    page = f"https://huggingface.co/api/models/{repo}/tree/main?recursive=1"
+    print(">", page, flush=True)
+    all_ = [f for f in json.load(urllib.request.urlopen(page, timeout=60)) if f["type"] == "file"]
+    fits = [f for f in all_ if f["path"].split("/")[-1].lower() == name.lower()] or [f for f in all_ if name.lower() in f["path"].lower() and f["path"].endswith(".gguf")]
+    if len(fits) != 1:
+        raise SystemExit(f"{repo}: {len(fits)} files fit {name}: {[f['path'] for f in all_]}")
+    fetch(f"https://huggingface.co/{repo}/resolve/main/{fits[0]['path']}", to)
+    with open(to, "rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != fits[0]["lfs"]["oid"]:
+            raise SystemExit(f"{to.name} is not the file that its page describes")
+
+
+def real(everyday):
+    """Models that VOSA is used with. They also stand under the everyday name when the everyday one is not here, because the tests ask for it."""
+    import catalog
+    llm = R.parent / "Models/LLM"
+    small, eyes = (llm / x for x in catalog.KNOWN["gemma-4-e4b"][1:3])
+    repo = "google/gemma-4-E4B-it-qat-q4_0-gguf"
+    for f, name in ((small, small.name), (eyes, "mmproj")):
+        f.unlink(missing_ok=True)
+        model(repo, name, f)
+    big, sees = (llm / x for x in catalog.KNOWN["qwen4-35b"][1:3])
+    for f in (big, sees):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.unlink(missing_ok=True)
+    if everyday:
+        main_, see = (llm / x for x in catalog.KNOWN["qwen4-small"][1:3])
+        model("ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", main_.name, main_)
+        whole = "unsloth/Qwen4-35B-A3B-GGUF"  # the word table is the same file for every size, under the name each one expects
+        model(whole, big.name.replace("-00001-", "-00002-"), main_.with_name(main_.name.replace("-00001-", "-00002-")))
+        model(whole, "mmproj-F16.gguf", see)
+    else:
+        os.link(small, big)
+        os.link(eyes, sees)
 
 
 def unzip(f, to):
@@ -96,6 +136,8 @@ def main():
         f.parent.mkdir(parents=True, exist_ok=True)
         f.unlink(missing_ok=True)
         os.link(tiny, f)
+    if {"small", "everyday"} & set(sys.argv):
+        real("everyday" in sys.argv)
     if "voice" in sys.argv:
         voice()
     (R.parent / "Output").mkdir(exist_ok=True)

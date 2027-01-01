@@ -17,6 +17,7 @@ AI = ROOT.parent
 sys.path.insert(0, str(ROOT / "server"))
 SLOT = int(os.environ.get("VOSA_TEST_SLOT") or 0)  # runs side by side need their own ports, data and output; only slot 0 may load models
 PORT, CDP = 11750 + 2 * SLOT, 11751 + 2 * SLOT
+PATIENCE = float(os.environ.get("VOSA_TEST_PATIENCE") or 1)  # a real model on a PC without a graphics card writes a few words a second: how many times longer the tests wait for it
 DATA = ROOT / "temp" / f"test-data{SLOT or ''}"
 OUT = AI / "Output" / f"_vosa-tests{SLOT or ''}"
 
@@ -158,6 +159,7 @@ class Vosa:
 
     async def done(self, timeout=600, answers=None):
         """Wait for the end of the answer. Questions on the way get the given answer (or the main button, where a card has other ones), or fail the test."""
+        timeout *= PATIENCE
         t0 = time.time()
         while time.time() - t0 < timeout:
             q = self.page.locator('[data-q][data-color="red"]:not(.answered), [data-q][data-color="yellow"]:not(.answered)')
@@ -176,6 +178,7 @@ class Vosa:
 
     async def until(self, js, arg=None, timeout=60):
         """Poll from outside: the page's content policy forbids eval, so Playwright's own polling cannot run in it."""
+        timeout *= PATIENCE
         t0 = time.time()
         while time.time() - t0 < timeout:
             r = await self.page.evaluate(js, arg)
@@ -186,6 +189,7 @@ class Vosa:
 
     async def ask_red(self, timeout=240):
         """Wait for the next open red question; returns its id, or None when the turn ends without one."""
+        timeout *= PATIENCE
         t0 = time.time()
         while time.time() - t0 < timeout:
             q = self.page.locator('[data-q][data-color="red"]:not(.answered)')
@@ -354,7 +358,7 @@ async def run(names, board=True):
             for _ in range(2):  # a dialog or menu that a failed test left open
                 await v.page.keyboard.press("Escape")
             v.errors.clear()
-            note = await asyncio.wait_for(f(v), getattr(f, "limit", 1800))
+            note = await asyncio.wait_for(f(v), getattr(f, "limit", 1800) * PATIENCE)
             check(not v.errors, "errors in the window: " + "; ".join(v.errors)[:400])
             ok = True
         except Exception as e:

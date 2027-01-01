@@ -1,0 +1,83 @@
+# VOSA's tests with its own language models, the everyday one (3 bits) and the small one, on a free Windows PC of GitHub. Without a graphics card
+# the everyday model writes 3 words a second there, so this takes hours:
+# it runs when it is started by hand (Actions, "Real model", Run workflow) and when a pull request changes this file. The comparison of a waiting idea
+# of the global prompt (docs/GLOBAL-PROMPT.md) runs only by hand: write the name of the idea into the field.
+name: Real model
+on:
+  pull_request:
+    paths: [.github/workflows/real-model.yml]
+  workflow_dispatch:
+    inputs:
+      idea:
+        description: Compare this idea of the global prompt instead of running the tests (sources, parallel)
+        default: ""
+permissions:
+  contents: read
+jobs:
+  test:
+    if: ${{ !inputs.idea }}
+    runs-on: windows-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [real-talk, real-work, real-steer, real-skills]
+    defaults:
+      run:
+        working-directory: AI/VOSA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AI/VOSA
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Programs and the models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/cloud-setup.py everyday ${{ (matrix.part == 'real-talk' || matrix.part == 'real-skills') && 'voice' || '' }}
+      - name: A screen like the one of a PC
+        shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Tests
+        env:
+          VOSA_NO_BOARD: "1"
+          VOSA_TEST_PATIENCE: "8"
+        run: bin/python/python.exe -X utf8 -I tools/cloud-tests.py ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.part }}
+          path: |
+            AI/VOSA/logs
+            AI/VOSA/temp/cloud-tests.txt
+  compare:
+    if: ${{ inputs.idea }}
+    runs-on: windows-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [1, 3, 5, 7, 9, 11]
+    defaults:
+      run:
+        working-directory: AI/VOSA
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: AI/VOSA
+          persist-credentials: false
+      - name: Programs and the models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/cloud-setup.py everyday
+      - name: The same jobs with and without the idea
+        env:
+          VOSA_NO_BOARD: "1"
+          BENCH_LIMIT: "3000"
+          IDEA: ${{ inputs.idea }}
+        run: bin/python/python.exe -X utf8 -I -u tools/prompt-compare.py run "$env:IDEA" qwen4-small runs=2 first=${{ matrix.first }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare-${{ matrix.first }}
+          path: AI/VOSA/logs

@@ -140,7 +140,9 @@ class Manager:
 
     async def session(self):
         if self.http is None or self.http.closed:
-            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+            # A new connection for every request. The engine closes one that was quiet for some seconds; a request sent at that very moment came back as "disconnected",
+            # and VOSA then ended and loaded again a model that was healthy.
+            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10), connector=aiohttp.TCPConnector(force_close=True, limit=0))
         return self.http
 
     def note(self, event, slot, model, mb=0):
