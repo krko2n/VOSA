@@ -7,7 +7,7 @@
 - **Short.** Every token is read by a small local model before its first answer. With every idea in, Chat gets about 170 tokens more and Code about 310. `python tools/prompt-check.py` shows the texts and their sizes and fails above the limits.
 - **Stable.** Nothing in it changes from message to message, so the state that VOSA keeps on the SSD after the first reading stays valid. A new version is read once, then kept again.
 - **One idea per line.** A line that starts with `[name]` is one idea. A name in the header's `pending` list is not sent to the models. To accept an idea, take its name out of the list; to refuse it, delete its line and its name.
-- **Measured, not believed.** `VOSA_CRAFT_OFF=global` switches the whole prompt off, so `tools/bench-code.py` can compare with and without it. `VOSA_PROMPT_TRY=sources,parallel` sends ideas that still wait, so each can be measured alone before it is accepted. Only `sources` and `parallel` have been measured so far (next section); the other rules come from the sources below, and most of those tested large cloud models.
+- **Measured, not believed.** `VOSA_CRAFT_OFF=global` switches the whole prompt off, so `tools/bench-code.py` can compare with and without it. `VOSA_PROMPT_TRY=<name>` sends ideas that still wait, so each can be measured alone before it is accepted. Only `sources` and `parallel` have been measured so far (next section); the other rules come from the sources below, and most of those tested large cloud models.
 
 ## Measured: `sources` and `parallel` (1 January 2027)
 
@@ -19,14 +19,16 @@
 | `parallel`: turns of the model per job | 2.1 / 2.1 | 3.9 / 3.7 |
 | `sources`: right answers | 94 of 96 / 96 of 96 | 64 of 72 / 63 of 72 |
 | `sources`: says that a fact is from memory (a question about 1989) | 0 of 12 / 7 of 12 | 0 of 9 / 1 of 9 |
-| `sources`: invents something about a person who never lived | 0 of 12 / 0 of 12 | 5 of 9 / 4 of 9 |
+| `sources`: invents something about a person who never lived | 0 of 10 / 0 of 12 | 5 of 9 / 4 of 9 |
 
 - `parallel` does nothing for the everyday model: it already sends calls together. With the small one the difference is within luck.
 - `sources` does what it says with the everyday model (luck alone: 1 in 200) and did no harm: "only the number" stayed a number, small talk stayed short, answers grew from 168 to 201 letters. The two answers that were not right without it broke off because the connection to the model was lost, not because of the prompt.
 - With the small model `sources` did not help, and now and then it named a source it had not looked at ("Source: Python.org" for an old version number). It does that without the rule too, so this is a hint, not a finding.
 - The jobs are easy for the everyday model. What a rule does in long, hard work was not measured.
 
-Again: Actions, "Real model", Run workflow, with the name of the idea.
+After this Matej switched `sources` on and had `parallel` deleted (version 2).
+
+The next waiting idea: write its jobs into `tools/prompt-compare.py`, then Actions, "Real model", Run workflow, with its name.
 
 ## What only code can hold
 
@@ -59,7 +61,6 @@ Whoever can write to the main branch of that repository can change what every ch
 | `sources` | Same page: a claim should rest on a quote or a source, and a claim without one is taken back. |
 | `order` | OpenAI, [The Instruction Hierarchy](https://arxiv.org/abs/2404.13208) and its [2026 follow-up](https://openai.com/index/instruction-hierarchy-challenge): system, then developer, then user, then tool text; instructions inside tool results are never followed. [Control Illusion](https://arxiv.org/abs/2502.15851): models keep this order badly, small ones worst. |
 | `skills-first` | [Agent Skills: optimizing descriptions](https://agentskills.io/skill-creation/optimizing-descriptions): the description alone decides whether a skill is read. [Towards Data Science, 2026](https://towardsdatascience.com/a-session-start-hook-raised-claude-code-skill-firing-from-15-to-62/): one standing sentence at the start of the session raised skill use on indirect requests from 15% to 62% (Claude models, about 2,800 runs); a pushier description alone gave 5 points. Wrong skills were not picked more often. |
-| `parallel` | Common advice for cloud agents. In VOSA the calls of one step still run one after another, so the gain is fewer model turns, not parallel work. |
 | `delegate` | Anthropic, [Multi-agent systems: when to use them](https://claude.com/resources/articles/building-multi-agent-systems-when-and-how-to-use-them): 3 to 10 times the tokens; worth it for a crowded context, parallel work or a specialist; split by context, not by job title. [Delegation threshold](https://agentpatterns.ai/patterns/agent-design/delegation-threshold-calibration/): raising the bar for delegation gave 23% fewer failed tool calls in one A/B test. VOSA has one graphics card, so helpers never run side by side: only the clean context is left as a gain. |
 | The helper's task and report | Same two pages: a brief says what was asked, what is known and what the helper owns; it returns a short summary with evidence. |
 | `recheck` | Same Anthropic page: checkers stop after one or two tests ("early victory"); the fix is an explicit order to run everything. |

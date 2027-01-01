@@ -230,10 +230,19 @@ class Outside:
             try:
                 if time.time() - t > 1.5:
                     p = psutil.Process(self.pid)
-                    tree, t = {q.pid: q.name() for q in [p, *p.children(recursive=True)]}, time.time()
+                    tree, t = {q.pid: q.name() for q in [p, *p.children(recursive=True)] if q.is_running()}, time.time()  # Windows gives the number of a program that ended to the next one
                 for c in psutil.net_connections("inet"):
                     if c.pid in tree and c.raddr and not c.raddr.ip.startswith(("127.", "::1", "::ffff:127.")):
-                        Outside.seen.setdefault((tree[c.pid], f"{c.raddr.ip}:{c.raddr.port}"), self.test)
+                        if (k := (tree[c.pid], f"{c.raddr.ip}:{c.raddr.port}")) not in Outside.seen:
+                            how = "ended since"
+                            try:  # who started it, and with what
+                                q = psutil.Process(c.pid)
+                                if q.name() != tree[c.pid]:
+                                    continue  # by now another program has this number
+                                how = f"{' <- '.join(x.name() for x in [q, *q.parents()])}; {' '.join(q.cmdline())[:200]}"
+                            except psutil.Error:
+                                pass
+                            Outside.seen[k] = f"{self.test} ({how})"
             except (psutil.Error, OSError):
                 t = 0
 

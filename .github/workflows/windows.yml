@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [basics, features, long, handling, keeping, jarvis, engine]
+        part: [basics, features, long, handling, keeping, jarvis, engine, model]
     defaults:
       run:
         working-directory: AI/VOSA
@@ -35,13 +35,14 @@ jobs:
       - name: Programs into bin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/cloud-setup.py ${{ matrix.part == 'jarvis' && 'voice' || '' }}
+        run: python tools/cloud-setup.py ${{ matrix.part == 'jarvis' && 'voice' || matrix.part == 'model' && 'small' || '' }}
       - name: A screen like the one of a PC
         shell: powershell
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: Tests
         env:
           VOSA_NO_BOARD: "1"
+          VOSA_TEST_PATIENCE: ${{ matrix.part == 'model' && '5' || '1' }}
           NAMES: ${{ inputs.names }}
         run: bin/python/python.exe -X utf8 -I tools/cloud-tests.py ${{ matrix.part }}
       - uses: actions/upload-artifact@v4

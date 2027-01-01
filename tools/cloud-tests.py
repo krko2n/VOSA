@@ -23,7 +23,8 @@ PARTS = {
     "real-work": "plan-model subagents code agent",
     "real-steer": "progress steer recovery stuck circles",
     "real-skills": "import skills-ui skills-model checker parts-model context browser-model understand",
-    "engine": "questions subagents search-model "
+    "model": "subagents search-model",  # with VOSA's own small model: the tiny one called the reviewer on some PCs of GitHub and not on others
+    "engine": "questions "
               "read-state facts-leave pieces-go start-stays thoughts-go-once only-what-is-new jump opened-as-it-begins start-memory start-waits stays-open diff-pieces search-sees stop-command other-file-same-time case-rename case-undo quiet-engine too-long-grows stop-pressed-twice start-trial-stays answer-again-moves",
 }
 
