@@ -155,3 +155,37 @@ async def test_stop_command(v):
     await asyncio.sleep(1)
     check(await v.get(f"changes?chat={c}") == [], "something of the deleted chat stays")
     return "both files are in the review and were taken back; a chat deleted in the middle leaves nothing"
+
+
+async def test_quiet_engine(v):
+    """The engine closes a connection that was quiet for a while. A request at that very moment must not fail: VOSA took the model for dead then and loaded it again."""
+    import aiohttp
+    import models
+    idle = 0.2
+
+    async def engine(r, w):
+        try:
+            while True:
+                head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), idle)
+                await r.readexactly(next((int(x.split(b":")[1]) for x in head.split(b"\r\n") if x.lower().startswith(b"content-length")), 0))
+                w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                await w.drain()
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            pass
+        w.close()
+    server = await asyncio.start_server(engine, "127.0.0.1", 0)
+    url, m, bad = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/", type("Engine", (), {"http": None})(), 0
+    try:
+        for i in range(120):
+            for wait in (idle - 0.008 + 0.016 * (i % 40) / 40, 0):
+                try:
+                    async with (await models.Manager.session(m)).post(url, data=b"x") as r:
+                        await r.read()
+                except aiohttp.ClientError:
+                    bad += 1
+                await asyncio.sleep(wait)
+    finally:
+        await m.http.close()
+        server.close()
+    check(not bad, f"{bad} of 240 requests broke")
+    return "240 requests around the moment when the engine closes a quiet connection, none broke"

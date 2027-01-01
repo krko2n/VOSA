@@ -93,7 +93,7 @@ async def job(v, model, name, spec):
     # how many calls the model sent in each of its turns
     turns = [len(m["tool_calls"]) for m in (await v.get(f"test_prompt?chat={c['id']}"))["history"] if m.get("tool_calls")]
     return {"job": name, "right": bool(not late and good(text, d)), "named": bool(named(text, d)) if named else None, "seconds": round(sec, 1), "turns": turns, "letters": len(text), "text": text[:700],
-            "errors": [b["text"][:200] for b in last["blocks"] if b["type"] == "error"]}
+            "errors": (e := [b["text"][:200] for b in last["blocks"] if b["type"] == "error"]), **({"log": (ROOT / "logs/app/server.log").read_text("utf8", "replace")[-1200:]} if e else {})}
 
 
 async def run(idea, model, runs="3", first="1"):

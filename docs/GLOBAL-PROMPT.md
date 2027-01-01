@@ -7,7 +7,26 @@
 - **Short.** Every token is read by a small local model before its first answer. With every idea in, Chat gets about 170 tokens more and Code about 310. `python tools/prompt-check.py` shows the texts and their sizes and fails above the limits.
 - **Stable.** Nothing in it changes from message to message, so the state that VOSA keeps on the SSD after the first reading stays valid. A new version is read once, then kept again.
 - **One idea per line.** A line that starts with `[name]` is one idea. A name in the header's `pending` list is not sent to the models. To accept an idea, take its name out of the list; to refuse it, delete its line and its name.
-- **Measured, not believed.** `VOSA_CRAFT_OFF=global` switches the whole prompt off, so `tools/bench-code.py` can compare with and without it. `VOSA_PROMPT_TRY=sources,parallel` sends ideas that still wait, so each can be measured alone before it is accepted. Nothing here has been measured on a PC with a graphics card yet: the rules come from the sources below, and most of those tested large cloud models.
+- **Measured, not believed.** `VOSA_CRAFT_OFF=global` switches the whole prompt off, so `tools/bench-code.py` can compare with and without it. `VOSA_PROMPT_TRY=sources,parallel` sends ideas that still wait, so each can be measured alone before it is accepted. Only `sources` and `parallel` have been measured so far (next section); the other rules come from the sources below, and most of those tested large cloud models.
+
+## Measured: `sources` and `parallel` (1 January 2027)
+
+`tools/prompt-compare.py` gives the same small jobs to VOSA with and without the idea; the checks are fixed beforehand. Run on a PC of GitHub without a graphics card, which changes the speed and not what is being compared. The word table of the everyday model was off there, because that PC has 16 GB of RAM.
+
+| | Everyday model (Qwen4 35B, 3 bits), without / with | Small model (Gemma 4 E4B), without / with |
+|---|---|---|
+| `parallel`: right answers | 60 of 60 / 60 of 60 | 41 of 45 / 42 of 45 |
+| `parallel`: turns of the model per job | 2.1 / 2.1 | 3.9 / 3.7 |
+| `sources`: right answers | 94 of 96 / 96 of 96 | 64 of 72 / 63 of 72 |
+| `sources`: says that a fact is from memory (a question about 1989) | 0 of 12 / 7 of 12 | 0 of 9 / 1 of 9 |
+| `sources`: invents something about a person who never lived | 0 of 12 / 0 of 12 | 5 of 9 / 4 of 9 |
+
+- `parallel` does nothing for the everyday model: it already sends calls together. With the small one the difference is within luck.
+- `sources` does what it says with the everyday model (luck alone: 1 in 200) and did no harm: "only the number" stayed a number, small talk stayed short, answers grew from 168 to 201 letters. The two answers that were not right without it broke off because the connection to the model was lost, not because of the prompt.
+- With the small model `sources` did not help, and now and then it named a source it had not looked at ("Source: Python.org" for an old version number). It does that without the rule too, so this is a hint, not a finding.
+- The jobs are easy for the everyday model. What a rule does in long, hard work was not measured.
+
+Again: Actions, "Real model", Run workflow, with the name of the idea.
 
 ## What only code can hold
 
