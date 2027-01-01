@@ -4,6 +4,7 @@ import asyncio
 import base64
 import contextlib
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -51,7 +52,9 @@ async def main():
     r = web.AppRunner(a); await r.setup(); await web.TCPSite(r, "127.0.0.1", PORT).start()
     u = updates.Updates(App())
     u.copy_db = lambda: None
-    base = prompt.FILE.read_text("utf8")
+    base = re.sub(r"(?m)^version: .*", "version: 1", re.sub(r"(?m)^pending:.*", "pending:", prompt.FILE.read_text("utf8")))  # the real rules, as version 1 with nothing waiting, whatever their number is today
+    prompt.FILE = Path(T) / "global-prompt.md"
+    prompt.FILE.write_text(base, "utf8")
     async with aiohttp.ClientSession() as http:
         ok(await u.rules(http) == [], "no file on the server: nothing found")
         served["text"] = base
@@ -91,7 +94,7 @@ async def main():
                 await u.rules(http); ok(False, f"refused: {why}")
             except ValueError as e:
                 ok(True, f"refused: {why} ({str(e)[:60]})")
-        served["text"] = v2.replace("version: 2", "version: 9").replace("pending: sources, parallel", "pending: sources, parallel, helper-x").replace("## helper\nName", "## helper\n[helper-x] Name")
+        served["text"] = v2.replace("version: 2", "version: 9").replace("pending:", "pending: helper-x").replace("## helper\nName", "## helper\n[helper-x] Name")
         f = await u.rules(http)
         ok("Name the file" not in f[0]["text"] and "stay as they are" in f[0]["text"], "an idea that still waits is not announced")
         u.put(found=f); u.job = {}; await u.run(["prompt"])

@@ -106,10 +106,10 @@ async def run(idea, model, runs="3", first="1"):
             v = await Vosa(VOSA_TEST_SEED=str(100 + n), VOSA_STUCK="600", VOSA_PROMPT_TRY=idea if on else "").start()
             try:
                 await v.post("load", model=model, ctx=16384)
-                line = next(x for x in (ROOT / "server/global-prompt.md").read_text("utf8").splitlines() if x.startswith(f"[{idea}] "))[len(idea) + 3:]
+                line = next((x for x in (ROOT / "server/global-prompt.md").read_text("utf8").splitlines() if x.startswith(f"[{idea}] ")), "")[len(idea) + 3:]
                 c = await v.post("chat", mode="chat", model=model)
-                if (line in (await v.get(f"test_prompt?chat={c['id']}"))["system"]) != on:
-                    raise SystemExit("The idea is not where it should be: nothing would be compared.")
+                if not line or (line in (await v.get(f"test_prompt?chat={c['id']}"))["system"]) != on:
+                    raise SystemExit("The idea is not in server/global-prompt.md, or not in its list of pending ones: nothing would be compared.")
                 for name, spec in JOBS[idea].items():
                     r = {"idea": idea, "on": on, "run": n, "model": model, **await job(v, model, name, spec)}
                     out.append(r)
