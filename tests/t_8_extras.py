@@ -1080,7 +1080,7 @@ async def test_dashboard(v):
     s = (await v.get("state"))["slots"]["main"]
     used = (await asyncio.to_thread(hw.gpu_memory))[0] / 1024
     shown = float(re.search(r"Graphics memory\s+([\d.]+) of 12 GB", t)[1])
-    check(name in t and f"{s['speed']} tokens/s" in t and s["speed"] > 5, f"model and speed: {t[:200]}")
+    check(name in t and f"{s['speed']:g} tokens/s" in t and s["speed"] > 5, f"model and speed: {t[:200]}")
     check(abs(shown - used) < 0.6, f"graphics memory {shown} shown, {used:.1f} real")
     check(re.search(r"RAM\s+[\d.]+ of 32 GB", t) and re.search(r"Context\s+\d+% of", t) and "Working folder" in t, t)
     for k in ("desktop", "browser", "memory", "files", "web", "connectors"):
