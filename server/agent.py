@@ -67,6 +67,7 @@ class Turn:
 
     def __init__(self, agent, chat, mid):
         self.agent, self.chat, self.mid = agent, chat, mid
+        self.loop = asyncio.get_running_loop()
         self.blocks, self.llm, self.meta = [], [], {}
         self.stopped = False
         self.steers, self.job, self.crashes = [], None, 0  # messages that change the running answer; the model call they interrupt
@@ -97,8 +98,17 @@ class Turn:
         self.agent.emit("block", {"chat": self.chat["id"], "message": self.mid, "block": b})
         if time.time() - self.saved > 2:
             self.save()
-        elif not self.late:  # else the last steps before a long silent command are in no file, and are gone if the PC goes off
-            self.late = asyncio.get_running_loop().call_later(2, self.save)
+        else:
+            self.soon()
+
+    def soon(self):
+        """Saved within 2 seconds: else the last steps before a long silent command are in no file, and are gone if the PC goes off."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # a note from the thread that compares the folder after a command
+            self.loop.call_soon_threadsafe(self.soon)
+        else:
+            self.late = self.late or self.loop.call_later(2, self.save)
 
     def save(self, last=False):
         self.saved = time.time()
