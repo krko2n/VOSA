@@ -76,6 +76,15 @@ async def test_folder_back(v):
     return "a folder, a big file and a text came back, also after the chat alone went back"
 
 
+async def test_build_folder(v):
+    """A command that takes a few seconds and changes a folder that is left out of the review, such as build, ends neither the answer nor its next command."""
+    d = folder("built")
+    cid = await scripted(v, "go", ("run_command", {"command": "python -c \"import os,time;time.sleep(3);os.mkdir('build');open('build/a','w')\""}), ("run_command", {"command": "echo on > after.txt"}), folder=str(d))
+    check((d / "build/a").exists() and await v.page.locator(".err").count() == 0 and (d / "after.txt").exists(), "the answer broke off after the command")
+    check("also changed `build`" in str((await v.messages())[-1]["blocks"]), "no word about the folder that is not in the review")
+    return "the note comes and the work goes on"
+
+
 async def test_left_running(v):
     """A command that leaves a server behind ends; the server is stopped with the Stop button; what a stopped command wrote is in the review."""
     d = folder("left")
